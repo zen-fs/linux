@@ -154,7 +154,7 @@ export class Process {
 	}
 
 	public chdir(directory: string): void {
-		const target = fs.realpathSync.call(this.context, directory);
+		const target = fs.realpathSync.call(this.context, directory) as string;
 		if (!fs.statSync.call(this.context, target)!.isDirectory()) throw UV('ENOTDIR', { syscall: 'chdir', path: target });
 		this.context.pwd = target;
 		this.env.PWD = target;

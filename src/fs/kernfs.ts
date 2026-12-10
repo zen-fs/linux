@@ -28,7 +28,7 @@ export interface KFSLink {
 export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSFile, Link extends KFSLink> extends Sync(FileSystem) {
 	protected readonly initTime = Date.now();
 
-	protected _nextIno = 1;
+	protected _nextIno = 1n;
 
 	protected _inodes = new Map<string, Inode>();
 
@@ -119,21 +119,23 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 		return Array.from(node.keys());
 	}
 
-	public readSync(path: string, buffer: Uint8Array, start: number, end: number): void {
+	public readSync(path: string, buffer: Uint8Array, start: number, end: number): number {
 		const node = this._lookup(path);
 		if (this.is_dir(node)) throw withErrno('EISDIR');
 
 		const data = this.is_link(node) ? node.contents : node.show ? (node.show() ?? '') : _throw(withErrno('EIO'));
-		const encoded = (typeof data == 'string' ? encodeUTF8(data) : data).subarray(start, end);
-		buffer.set(encoded.subarray(0, buffer.byteLength));
+		const encoded = (typeof data == 'string' ? encodeUTF8(data) : data).subarray(start, end).subarray(0, buffer.byteLength);
+		buffer.set(encoded);
+		return encoded.byteLength;
 	}
 
-	public writeSync(path: string, buffer: Uint8Array, offset: number): void {
+	public writeSync(path: string, buffer: Uint8Array, offset: number): number {
 		const node = this._lookup(path);
 		if (this.is_dir(node)) throw withErrno('EISDIR');
 		if (offset) throw withErrno('EINVAL');
 
 		this.store(node, decodeUTF8(buffer));
+		return buffer.byteLength;
 	}
 
 	public syncSync(): void {

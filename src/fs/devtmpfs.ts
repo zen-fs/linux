@@ -180,53 +180,36 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 		return { path, inode, devt, ops: dev.ops };
 	}
 
-	public readSync(path: string, buffer: Uint8Array, start: number, end: number): void {
+	public readSync(path: string, buffer: Uint8Array, start: number, end: number): number {
 		const file = this._device(path);
 		if (!file) return super.readSync(path, buffer, start, end);
 
 		if (!file.ops.read) throw withErrno('EINVAL');
-		file.ops.read(file, buffer, start, end);
-	}
-
-	/**
-	 * Read from a device node and say how much came back.
-	 *
-	 * This is the same call `readSync` makes; it exists because a terminal handing over one line is a
-	 * short read, and going through the VFS loses the count.
-	 */
-	public read_device(file: DeviceFileWithOps, buffer: Uint8Array, start: number, end: number): number {
-		if (!file.ops.read) throw withErrno('EINVAL');
 		return file.ops.read(file, buffer, start, end) ?? end - start;
 	}
 
-	/** The write half of {@link read_device}, for a device that can take less than it was offered */
-	public write_device(file: DeviceFileWithOps, buffer: Uint8Array, offset: number): number {
-		if (!file.ops.write) throw withErrno('EINVAL');
-		return file.ops.write(file, buffer, offset) ?? buffer.byteLength;
-	}
-
-	public async read(path: string, buffer: Uint8Array, start: number, end: number): Promise<void> {
+	public async read(path: string, buffer: Uint8Array, start: number, end: number): Promise<number> {
 		const file = this._device(path);
 		if (!file) return await super.read(path, buffer, start, end);
 
 		if (!file.ops.read) throw withErrno('EINVAL');
-		file.ops.read(file, buffer, start, end);
+		return file.ops.read(file, buffer, start, end) ?? end - start;
 	}
 
-	public writeSync(path: string, buffer: Uint8Array, offset: number): void {
+	public writeSync(path: string, buffer: Uint8Array, offset: number): number {
 		const file = this._device(path);
 		if (!file) return super.writeSync(path, buffer, offset);
 
 		if (!file.ops.write) throw withErrno('EINVAL');
-		file.ops.write(file, buffer, offset);
+		return file.ops.write(file, buffer, offset) ?? buffer.byteLength;
 	}
 
-	public async write(path: string, buffer: Uint8Array, offset: number): Promise<void> {
+	public async write(path: string, buffer: Uint8Array, offset: number): Promise<number> {
 		const file = this._device(path);
 		if (!file) return await super.write(path, buffer, offset);
 
 		if (!file.ops.write) throw withErrno('EINVAL');
-		file.ops.write(file, buffer, offset);
+		return file.ops.write(file, buffer, offset) ?? buffer.byteLength;
 	}
 
 	public ioctlSync(context: IoctlContext, command: number, ...args: unknown[]): unknown {

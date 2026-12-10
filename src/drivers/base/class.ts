@@ -30,7 +30,7 @@ export class Class extends KObject {
 	constructor(name: string, init: ClassInit = {}) {
 		super(name, class_kobj);
 
-		assignWithDefaults(this as ClassInit, pick(init, 'class_attrs', 'dev_attrs', 'dev_node'), { class_attrs: {}, dev_attrs: {} });
+		assignWithDefaults(this as Required<ClassInit>, pick(init, 'class_attrs', 'dev_attrs', 'dev_node'), { class_attrs: {}, dev_attrs: {} });
 
 		for (const [attr_name, attr] of Object.entries(this.class_attrs)) this.children.set(attr_name, { ...attr, name: attr_name });
 	}

@@ -10,8 +10,8 @@ import { decodeUTF8, encodeUTF8 } from 'utilium';
 /**
  * A 64-bit field carried as a `number`.
  *
- * The ABI is 64 bits wide but nothing on either side of it is:
- * the VFS counts in `number`s and so does userspace, and none of these fields comes near 2^53.
+ * The ABI is 64 bits wide but most of it is counted in `number`s on both sides, and none of these fields comes near 2^53.
+ * Inode numbers use all 64 bits, so they are `bigint`s instead.
  * Doing the conversion in the type means neither side does it at every use.
  */
 function number64(name: string, of: Type<bigint>): FieldBuilder<Type<number>, { align: 8 }> {
@@ -99,7 +99,7 @@ export const defaultRegionSize = 1024 * 1024;
  */
 export class Stat extends struct('stat', {
 	dev: ulong,
-	ino: ulong,
+	ino: t.uint64,
 	nlink: ulong,
 	mode: t.uint32,
 	uid: t.uint32,
@@ -160,7 +160,7 @@ export class Stat extends struct('stat', {
 /** What a `struct stat` says, in the units the VFS keeps them in */
 export interface StatFields {
 	dev: bigint;
-	ino: number;
+	ino: bigint;
 	nlink: number;
 	mode: number;
 	uid: number;
@@ -182,7 +182,7 @@ export interface StatFields {
 export class Dirent64 extends struct(
 	'linux_dirent64',
 	{
-		ino: ulong,
+		ino: t.uint64,
 		off: long,
 		reclen: t.uint16,
 		type: t.uint8,
@@ -194,7 +194,7 @@ export class Dirent64 extends struct(
 const direntNameOffset = Dirent64.size;
 
 export interface DirentFields {
-	ino: number;
+	ino: bigint;
 	/** A `DT_*` */
 	type: number;
 	name: string;

@@ -59,11 +59,6 @@ function device_of(handle: Handle): DeviceFileWithOps | undefined {
 	return fs instanceof DevTmpFS || fs instanceof PipeFS ? fs._device(handle.internalPath) : undefined;
 }
 
-/** The file system a descriptor with its own operations is on, which knows how to run them */
-function ops_fs(handle: Handle): DevTmpFS | PipeFS {
-	return handle.fs as DevTmpFS | PipeFS;
-}
-
 /**
  * What a device is ready for, i.e. the mask `f_op->poll` gives back.
  * Anything without a `poll` is always ready, since a file always has an answer.
@@ -86,10 +81,7 @@ define_syscall('read', async (proc, fd, count, position) => {
 	const { region } = thread_of(proc);
 	const into = region.subarray(0, Math.min(count, region.byteLength));
 
-	// A terminal handing over one line is a short read, which only the device layer can report
-	const length = device
-		? ops_fs(handle).read_device(device, into, 0, into.byteLength)
-		: handle.readSync(into, 0, into.byteLength, position < 0 ? undefined : position);
+	const length = handle.readSync(into, 0, into.byteLength, position < 0 ? undefined : position);
 
 	return thread_of(proc).filled(length);
 });
@@ -104,7 +96,7 @@ define_syscall('write', async (proc, fd, data, position) => {
 		await wait_event(queue, () => !!(poll(device) & EPOLLOUT), proc);
 	}
 
-	return device ? ops_fs(handle).write_device(device, data, 0) : handle.writeSync(data, 0, data.byteLength, position < 0 ? undefined : position);
+	return handle.writeSync(data, 0, data.byteLength, position < 0 ? undefined : position);
 });
 
 define_syscall('lseek', (proc, fd, offset, whence) => {
@@ -271,7 +263,7 @@ define_syscall('rename', (proc, from, to) => vfs.rename.call(proc.context, from,
 define_syscall('link', (proc, target, path) => vfs.link.call(proc.context, target, path));
 define_syscall('symlink', (proc, target, path) => fs.symlinkSync.call(proc.context, target, path));
 define_syscall('readlink', (proc, path) => thread_of(proc).put(encodeUTF8(vfs.readlink.call(proc.context, path))));
-define_syscall('realpath', (proc, path) => thread_of(proc).put(encodeUTF8(fs.realpathSync.call(proc.context, path))));
+define_syscall('realpath', (proc, path) => thread_of(proc).put(encodeUTF8(fs.realpathSync.call(proc.context, path) as string)));
 
 define_syscall('truncate', (proc, path, length) => fs.truncateSync.call(proc.context, path, length));
 define_syscall('chmod', (proc, path, mode) => fs.chmodSync.call(proc.context, path, mode));

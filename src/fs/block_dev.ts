@@ -396,7 +396,7 @@ export class GenDisk {
 		if (!init.name || !init.major) throw withErrno('EINVAL');
 
 		assignWithDefaults(
-			this as GenDiskInit,
+			this as Required<GenDiskInit>,
 			pick(init, 'major', 'name', 'ops', 'first_minor', 'minors', 'capacity', 'removable', 'read_only', 'hidden', 'no_part', 'owner', 'parent'),
 			{
 				first_minor: 0,

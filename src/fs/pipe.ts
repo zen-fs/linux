@@ -117,26 +117,16 @@ export class PipeFS extends StoreFS<InMemoryStore> {
 		return { path, inode, devt: { major: 0, minor: end.pipe.id }, ops: pipe_ops };
 	}
 
-	/** The same call {@link readSync} makes, with the count a short read needs to report @internal */
-	public read_device(file: DeviceFileWithOps, buffer: Uint8Array, start: number, end: number): number {
+	public override readSync(path: string, buffer: Uint8Array, start: number, end: number): number {
+		const file = this._device(path);
+		if (!file) return super.readSync(path, buffer, start, end);
 		return pipe_ops.read!(file, buffer, start, end) ?? 0;
 	}
 
-	/** @internal */
-	public write_device(file: DeviceFileWithOps, buffer: Uint8Array, offset: number): number {
-		return pipe_ops.write!(file, buffer, offset) ?? buffer.byteLength;
-	}
-
-	public override readSync(path: string, buffer: Uint8Array, start: number, end: number): void {
-		const file = this._device(path);
-		if (!file) return super.readSync(path, buffer, start, end);
-		pipe_ops.read!(file, buffer, start, end);
-	}
-
-	public override writeSync(path: string, buffer: Uint8Array, offset: number): void {
+	public override writeSync(path: string, buffer: Uint8Array, offset: number): number {
 		const file = this._device(path);
 		if (!file) return super.writeSync(path, buffer, offset);
-		pipe_ops.write!(file, buffer, offset);
+		return pipe_ops.write!(file, buffer, offset) ?? buffer.byteLength;
 	}
 }
 

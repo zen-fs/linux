@@ -102,7 +102,7 @@ export function search_binary_handler(prm: BinPrm): BinFmt {
 export async function execve(proc: Process, path: string, argv: string[] = [path], env: Record<string, string> = proc.env): Promise<void> {
 	const $ = proc.context;
 
-	const prm: BinPrm = { proc, filename: fs.realpathSync.call($, path), buf: new Uint8Array(0), argv, env: { ...env } };
+	const prm: BinPrm = { proc, filename: (fs.realpathSync.call($, path) as string), buf: new Uint8Array(0), argv, env: { ...env } };
 
 	let fmt: BinFmt;
 	for (let depth = 0; ; depth++) {
@@ -122,7 +122,7 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 		if (!fmt.load) break;
 
 		fmt.load(prm);
-		prm.filename = fs.realpathSync.call($, prm.filename);
+		prm.filename = fs.realpathSync.call($, prm.filename) as string;
 	}
 
 	proc.argv = prm.argv;
@@ -145,7 +145,7 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 
 	proc.caps = capabilities_on_exec(proc.caps, proc.context.credentials.euid, caps);
 
-	const interpreter = fmt.interpreter ? fs.realpathSync.call($, fmt.interpreter) : prm.filename;
+	const interpreter = fmt.interpreter ? (fs.realpathSync.call($, fmt.interpreter) as string) : prm.filename;
 	fs.accessSync.call(proc.context, interpreter, X_OK);
 	const data = fs.readFileSync.call<FSContext, [string], Uint8Array>(proc.context, interpreter);
 
