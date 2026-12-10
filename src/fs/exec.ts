@@ -102,7 +102,7 @@ export function search_binary_handler(prm: BinPrm): BinFmt {
 export async function execve(proc: Process, path: string, argv: string[] = [path], env: Record<string, string> = proc.env): Promise<void> {
 	const $ = proc.context;
 
-	const prm: BinPrm = { proc, filename: (fs.realpathSync.call($, path) as string), buf: new Uint8Array(0), argv, env: { ...env } };
+	const prm: BinPrm = { proc, filename: fs.realpathSync.call($, path) as string, buf: new Uint8Array(0), argv, env: { ...env } };
 
 	let fmt: BinFmt;
 	for (let depth = 0; ; depth++) {
