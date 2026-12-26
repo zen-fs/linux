@@ -9,8 +9,7 @@ import { ioctl as ioctlAsync } from '@zenfs/core/vfs/ioctl';
 import * as vfs from '@zenfs/core/vfs/sync';
 import * as xattr from '@zenfs/core/vfs/xattr';
 import type { StatFsFields } from '@zenfs/linux/uapi/abi';
-import { capabilityXattr, FcntlCommand, Ioctl, O_CLOEXEC, Stat, StatFs, Whence, write_dirents } from '@zenfs/linux/uapi/abi';
-import type { IoctlLayout } from '@zenfs/linux/uapi/ioctl';
+import { capabilityXattr, FcntlCommand, O_CLOEXEC, Stat, StatFs, Whence, write_dirents } from '@zenfs/linux/uapi/abi';
 import { _IOC_SIZE, ioctl_layout, ioctl_size } from '@zenfs/linux/uapi/ioctl';
 import { withErrno } from 'kerium';
 import { encodeUTF8 } from 'utilium';
@@ -25,7 +24,6 @@ import { close_file, open_file } from '../fs/open.js';
 import { create_pipe } from '../fs/pipe.js';
 import { sock_from_file, sock_read, sock_write } from '../net/socket.js';
 import type { Process } from '../process.js';
-import { processes } from '../process.js';
 import { interruptible, wait_event, wait_event_any, watch_interrupts, watch_thread } from '../wait.js';
 import { define_syscall, thread_of } from './table.js';
 
@@ -106,6 +104,7 @@ async function read_device(proc: Process, handle: DeviceHandle, interrupted: () 
 
 	const { read, read_ready } = file.ops;
 	if (!read) throw withErrno('EINVAL');
+	file.ops.job_control?.(file, proc, false);
 
 	const can_start = read_ready && ((): boolean => read_ready(file, buffer.byteLength));
 
@@ -201,6 +200,7 @@ define_syscall('write', async (proc, fd, data, position) => {
 
 		await handle.file.opening;
 		if (!handle.file.ops.write) throw withErrno('EINVAL');
+		handle.file.ops.job_control?.(handle.file, proc, true);
 		const interrupted = watch_interrupts(proc);
 
 		while (true) {
@@ -266,15 +266,6 @@ define_syscall('dup2', async (proc, oldfd, newfd) => {
 	return newfd;
 });
 
-function ioctl_argument(request: Ioctl, argument: IoctlLayout['argument'], arg: unknown): unknown {
-	const value = arg instanceof Uint8Array && typeof argument == 'object' ? argument.decode(arg) : arg;
-	if (request != Ioctl.TIOCSPGRP) return value;
-
-	const target = processes.get(value as number);
-	if (!target) throw withErrno('ESRCH');
-	return target;
-}
-
 async function run_ioctl(proc: Process, fd: number, request: number, argument: unknown): Promise<unknown> {
 	const handle = fromFD(proc.context, fd);
 	const file = handle instanceof DeviceHandle ? handle.file : undefined;
@@ -292,7 +283,7 @@ async function run_ioctl(proc: Process, fd: number, request: number, argument: u
 define_syscall('ioctl', async (proc, fd, request, arg) => {
 	const replaced = watch_thread(proc);
 	const { argument, answer, returns, pointers, size } = ioctl_layout(request) ?? {};
-	const value = await run_ioctl(proc, fd, request, ioctl_argument(request, argument, arg));
+	const value = await run_ioctl(proc, fd, request, arg instanceof Uint8Array && typeof argument == 'object' ? argument.decode(arg) : arg);
 
 	if (replaced()) throw withErrno('EINTR');
 

@@ -228,6 +228,8 @@ define_ioctl(Ioctl.TCSETSF2, { argument: struct_codec(Termios2Abi) });
 define_ioctl(Ioctl.TCFLSH, { argument: 'value' });
 define_ioctl(Ioctl.TIOCGPGRP, { answer: int32_codec });
 define_ioctl(Ioctl.TIOCSPGRP, { argument: int32_codec });
+define_ioctl(Ioctl.TIOCGSID, { answer: int32_codec });
+define_ioctl(Ioctl.TIOCSCTTY, { argument: 'value' });
 define_ioctl(Ioctl.TIOCOUTQ, { answer: int32_codec });
 define_ioctl(Ioctl.TIOCGWINSZ, { answer: winsize_codec });
 define_ioctl(Ioctl.TIOCSWINSZ, { argument: winsize_codec });

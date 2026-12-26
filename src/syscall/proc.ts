@@ -5,7 +5,7 @@ import { withErrno } from 'kerium';
 import { Cap, cap_set, require_capable } from '../capability.js';
 import { execve, spawn } from '../fs/exec.js';
 import type { Process } from '../process.js';
-import { processes } from '../process.js';
+import { kill, processes } from '../process.js';
 import { signal_of } from '../signal.js';
 import { init_uts, set_domainname, set_hostname } from '../uts.js';
 import { define_syscall, thread_of } from './table.js';
@@ -50,13 +50,9 @@ define_syscall('setitimer', (proc, which, value, interval) => {
 });
 
 define_syscall('kill', (proc, pid, signal) => {
-	const target = processes.get(pid);
-	if (!target) throw withErrno('ESRCH');
-
 	// Linux checks that the sender is allowed to signal the target; here every process is the same user
 	// @todo have multi-user support
-	void proc;
-	target.kill(signal_of(signal));
+	kill(pid, signal && signal_of(signal), proc);
 });
 
 define_syscall('sigaction', (proc: Process, signal, caught) => {

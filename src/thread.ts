@@ -153,7 +153,7 @@ export class Thread {
 	protected _interrupts = 0;
 
 	/**
-	 * How many times something has interrupted the thread, i.e. signals.
+	 * How many times something has interrupted the thread, i.e. signals and being stopped.
 	 * This only ever goes up, so a wait can always tell that something arrived after it started.
 	 */
 	public get interrupts(): number {
@@ -240,11 +240,16 @@ export class Thread {
 
 	protected async syscall({ id, name, args, sync, interruptible }: SyscallMessage): Promise<void> {
 		const { proc } = this;
+		if (proc.stopped) await proc.continued();
+		if (!this.host) return;
+
 		this.control.length = 0;
 		const interrupts = this._interrupts;
 
 		let value = interruptible && this.pending_signals ? -ERESTARTSYS : await dispatch(proc, name, args, this.image?.syscalls);
 		if (value == -Errno.EINTR && sync && this._interrupts != interrupts) value = -ERESTARTSYS;
+
+		if (proc.stopped) await proc.continued();
 
 		// Nothing can return to a thread that exited or was replaced
 		if (!this.host) return;
@@ -266,6 +271,16 @@ export class Thread {
 	public raise(signal: Signal): void {
 		Atomics.or(this.control.signals, 0, 1 << signal);
 		this.interrupt();
+	}
+
+	/** Take the signal with the lowest number that was raised, i.e. `dequeue_signal` */
+	public take_signal(): Signal | undefined {
+		const pending = this.pending_signals;
+		if (!pending) return;
+
+		const signal: Signal = 31 - Math.clz32(pending & -pending);
+		Atomics.and(this.control.signals, 0, ~(1 << signal));
+		return signal;
 	}
 
 	/** Wake up a syscall that is sleeping, i.e. `signal_wake_up`. Syscalls that are doing something finish it first. */

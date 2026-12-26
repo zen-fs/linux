@@ -3,20 +3,21 @@ import type { FSContext } from '@zenfs/core';
 import { bindContext, boundContexts, defaultContext, fs } from '@zenfs/core';
 import { O_RDWR } from '@zenfs/core/constants';
 import { dupFD, toFD } from '@zenfs/core/vfs/file.js';
+import { SignalActionFlag, WaitOption } from '@zenfs/linux/uapi/abi';
 import { UV, withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import type { Capabilities } from './capability.js';
 import { copy_capabilities, initial_capabilities } from './capability.js';
-import { console_tty } from './drivers/tty/console.js';
+import { console_tty } from './console.js';
 import type { TTY } from './drivers/tty/tty.js';
 import { DeviceHandle } from './fs/file.js';
 import { remove_locks } from './fs/locks.js';
 import { open_file } from './fs/open.js';
-import type { SignalHandler, SignalLike } from './signal.js';
-import { default_action, sig_kernel_only, Signal, signal_name, signal_of } from './signal.js';
+import type { SignalDisposition, SignalHandler, SignalLike } from './signal.js';
+import { default_action, SIG_DFL, SIG_IGN, sig_kernel_only, Signal, signal_name, signal_of } from './signal.js';
 import type { ProcessMemory } from './mm/nommu.js';
 import type { Thread } from './thread.js';
-import { WaitQueue } from './wait.js';
+import { wait_event, wait_event_any, WaitQueue } from './wait.js';
 
 export interface ProcessInit {
 	argv?: string[];
@@ -69,8 +70,23 @@ export class Process {
 	 */
 	public readonly caught = new Set<Signal>();
 
+	/** The signals userspace asked not to get, i.e. the ones with `SIG_IGN` */
+	public readonly ignored = new Set<Signal>();
+
 	/** What a program with linear memory last gave `sigaction`, so that it can be given back */
 	public readonly sigactions = new Map<Signal, Uint8Array>();
+
+	/** What to do for signals, for programs that say more than whether they handle one */
+	public readonly actions = new Map<Signal, SignalDisposition>();
+
+	/** The signals that are held back, as `1 << sig` */
+	public blocked: number = 0;
+
+	/** The signals that arrived while they were blocked, as `1 << sig` */
+	public held: number = 0;
+
+	/** What to go back to blocking once a signal has been handled, i.e. `saved_sigmask` */
+	public saved_mask?: number;
 
 	/**
 	 * Woken when a signal is raised on the process, so a syscall the kernel is still working on can
@@ -83,6 +99,9 @@ export class Process {
 	/** Resolves with the exit code once the process has stopped */
 	public readonly exited: Promise<number> = this._exited.promise;
 
+	/** Whether everything the process had is released too, which is when it can be waited for, i.e. `exit_state` */
+	protected dead: boolean = false;
+
 	/** Whether the process has stopped but not yet been waited for */
 	public get zombie(): boolean {
 		return this.code !== undefined;
@@ -93,11 +112,29 @@ export class Process {
 
 	public readonly children = new Set<Process>();
 
+	/** Woken when something happens to a child, i.e. `wait_chldexit` */
+	public readonly child_wait = new WaitQueue();
+
+	/** The process group, which has the pid of its leader */
+	public pgid: number;
+
+	/** The session, which has the pid of its leader */
+	public sid: number;
+
+	/** Whether the process was given a program since it was forked, i.e. not `PF_FORKNOEXEC` */
+	public did_exec: boolean = false;
+
+	/**
+	 * Whether the process comes from `spawn`, whose callers don't do job control.
+	 * It is in front of the terminal until it exits, and nothing would continue it if it were stopped.
+	 */
+	public spawned: boolean = false;
+
 	public argv: string[];
 	public env: Record<string, string> = {};
 
 	/** The controlling terminal */
-	public readonly tty: TTY | null;
+	public tty: TTY | null;
 
 	/** The path of the program currently loaded */
 	public exe?: string;
@@ -113,6 +150,12 @@ export class Process {
 
 	/** Whether a job control signal has stopped the process, like `JOBCTL_STOPPED` */
 	public stopped: boolean = false;
+
+	/** What the parent can be told about the process being stopped or continued, as a wait status */
+	protected job_status?: number;
+
+	/** Woken when the process is continued or killed */
+	protected readonly continue_wait = new WaitQueue();
 
 	/**
 	 * What the process has asked to be told about, like `struct sighand_struct`.
@@ -147,7 +190,10 @@ export class Process {
 		this.env = init.env ?? {};
 		this.caps = init.parent ? copy_capabilities(init.parent.caps) : initial_capabilities();
 
-		this.tty = init.tty !== undefined ? init.tty : (init.parent?.tty ?? console_tty);
+		this.pgid = init.parent?.pgid ?? this.pid;
+		this.sid = init.parent?.sid ?? this.pid;
+		this.tty = init.tty !== undefined ? init.tty : init.parent ? init.parent.tty : console_tty;
+		if (!init.parent && this.tty && this.tty.session === undefined) this.tty.set_session(this);
 
 		if (init.parent)
 			for (const [fd, handle] of init.parent.context.descriptors) {
@@ -219,11 +265,89 @@ export class Process {
 		this.caught.delete(signal_of(signal));
 	}
 
+	/** Change what a signal does, i.e. `do_sigaction` */
+	public set_action(signal: Signal, action: SignalDisposition): void {
+		if (action.handler == SIG_DFL || action.handler == SIG_IGN) this.uncatch_signal(signal);
+		else this.catch_signal(signal);
+
+		if (action.handler == SIG_IGN) this.ignored.add(signal);
+		else this.ignored.delete(signal);
+
+		if (this.ignored.has(signal) || (action.handler == SIG_DFL && default_action(signal) == 'ign')) this.held &= ~(1 << signal);
+		this.actions.set(signal, action);
+	}
+
+	/** Go back to the default action for everything that isn't ignored, i.e. `flush_signal_handlers` */
+	public flush_signal_handlers(): void {
+		this.caught.clear();
+		for (const signal of [...this.actions.keys()]) if (!this.ignored.has(signal)) this.actions.delete(signal);
+	}
+
+	/** Whether nothing happens when a signal arrives, i.e. `is_ignored` */
+	public is_ignored(signal: Signal): boolean {
+		return this.ignored.has(signal) || !!(this.blocked & (1 << signal));
+	}
+
+	/** Change which signals are held back, and act on the ones that no longer are, i.e. `set_current_blocked` */
+	public set_blocked(mask: number): void {
+		this.blocked = mask & ~((1 << Signal.KILL) | (1 << Signal.STOP));
+
+		const released = this.held & ~this.blocked;
+		this.held &= this.blocked;
+		for (let signal = 1; signal < 32; signal++) if (released & (1 << signal)) this.kill(signal);
+	}
+
+	/** Take a signal that the program has to handle, i.e. `get_signal` */
+	public take_signal(): { signal: Signal; action: SignalDisposition; restore: number } | undefined {
+		while (true) {
+			const signal = this.thread?.take_signal();
+			if (!signal) return;
+
+			const action = this.actions.get(signal);
+			if (!action || !this.caught.has(signal)) continue;
+
+			const restore = this.saved_mask ?? this.blocked;
+			this.saved_mask = undefined;
+			this.blocked |= action.mask | (action.flags & SignalActionFlag.NoDefer ? 0 : 1 << signal);
+			if (action.flags & SignalActionFlag.ResetHandler) this.set_action(signal, { ...action, handler: SIG_DFL });
+			return { signal, action, restore };
+		}
+	}
+
+	protected stop(signal: Signal): void {
+		if (this.stopped) return;
+		this.stopped = true;
+		this.thread?.interrupt();
+		this.tell_parent(0x7f | (signal << 8));
+	}
+
+	protected continue(): void {
+		if (!this.stopped) return;
+		this.stopped = false;
+		this.continue_wait.wake_up();
+		this.tell_parent(0xffff);
+	}
+
+	/** Wait for the process to be continued after it was stopped */
+	public async continued(): Promise<void> {
+		await wait_event(this.continue_wait, () => !this.stopped);
+	}
+
+	/** i.e. `do_notify_parent_cldstop` */
+	protected tell_parent(status: number): void {
+		this.job_status = status;
+		if (!this.parent) return;
+		if (!((this.parent.actions.get(Signal.CHLD)?.flags ?? 0) & SignalActionFlag.NoChildStop)) this.parent.kill(Signal.CHLD);
+		this.parent.child_wait.wake_up();
+	}
+
 	/** Send a signal to the process */
 	public kill(signal: SignalLike): boolean {
 		const sig = signal_of(signal);
 
 		if (this.code !== undefined) return false;
+
+		if (sig == Signal.CONT) this.continue();
 
 		const handlers = sig_kernel_only(sig) ? undefined : this.sigHandlers.get(sig);
 
@@ -233,10 +357,19 @@ export class Process {
 			return true;
 		}
 
-		// Userspace asked for this one, so it goes to the thread and runs there
-		if (!sig_kernel_only(sig) && this.caught.has(sig) && this.thread) {
-			this.thread.raise(sig);
-			return true;
+		if (!sig_kernel_only(sig)) {
+			if (this.ignored.has(sig)) return false;
+
+			if (this.blocked & (1 << sig)) {
+				this.held |= 1 << sig;
+				return true;
+			}
+
+			// Userspace asked for this one, so it goes to the thread and runs there
+			if (this.caught.has(sig) && this.thread) {
+				this.thread.raise(sig);
+				return true;
+			}
 		}
 
 		if (this.pid == 1) return false;
@@ -245,10 +378,11 @@ export class Process {
 			case 'ign':
 				return false;
 			case 'stop':
-				this.stopped = true;
+				// Nothing would continue it
+				if (sig != Signal.STOP && is_orphaned_pgrp(this.pgid)) return false;
+				this.stop(sig);
 				return true;
 			case 'cont':
-				this.stopped = false;
 				return true;
 			case 'term':
 			case 'core':
@@ -272,6 +406,9 @@ export class Process {
 
 		this.thread?.kill();
 		this.thread = undefined;
+		this.stopped = false;
+		this.continue_wait.wake_up();
+		this.sigwait.wake_up();
 
 		const init = processes.get(1);
 
@@ -281,6 +418,7 @@ export class Process {
 				this.children.delete(child);
 				child.parent = init;
 				init.children.add(child);
+				if (child.dead) child.notify_parent();
 			}
 		}
 
@@ -296,14 +434,29 @@ export class Process {
 			if (handle instanceof DeviceHandle && handle.released) released.push(handle.released);
 		}
 
-		if (this.tty?.foreground === this) this.tty.foreground = this.parent;
+		if (this.spawned && this.tty?.foreground === this.pgid) this.tty.foreground = this.parent?.pgid;
+		if (this.sid == this.pid) this.tty?.leave_session(this.sid);
 
 		// Whoever waits for the process can count on its files being released, i.e. `exit_files` before `exit_notify`
-		if (released.length) void Promise.all(released).then(() => this._exited.resolve(code));
-		else this._exited.resolve(code);
+		if (released.length) void Promise.all(released).then(() => this.notify_parent());
+		else this.notify_parent();
 
 		// With no parent left to wait for it, there is nothing to keep the zombie around for
 		if (!this.parent) this.reap();
+	}
+
+	/** Let the parent know that the process can be waited for, i.e. `exit_notify` */
+	protected notify_parent(): void {
+		this.dead = true;
+		this._exited.resolve(this.code!);
+
+		const { parent } = this;
+		if (!parent) return;
+
+		const unwanted = parent.ignored.has(Signal.CHLD) || !!((parent.actions.get(Signal.CHLD)?.flags ?? 0) & SignalActionFlag.NoChildWait);
+		parent.kill(Signal.CHLD);
+		if (unwanted) this.reap();
+		parent.child_wait.wake_up();
 	}
 
 	/** Drop what is left of a stopped process, i.e. what a `wait` does once it has the exit code */
@@ -317,29 +470,51 @@ export class Process {
 	}
 
 	/**
-	 * Wait for a child to stop and take its exit code.
-	 * @param pid which child, or -1 for whichever stops first
+	 * Wait for something to happen to a child, i.e. `do_wait`.
+	 * @param pid which child, 0 for the ones in the same process group, -1 for any, or the negated id of a process group
+	 * @returns nothing when that would mean waiting and `options` has `NoHang`
+	 * @throws ECHILD when there is no such child
+	 */
+	public async wait_child(pid: number, options: number = 0): Promise<{ child: Process; status: number } | undefined> {
+		const pgid = pid ? -pid : this.pgid;
+		let found: { child: Process; status: number } | undefined;
+
+		const find = (): boolean => {
+			const children = [...this.children].filter(child => pid == -1 || (pid > 0 ? child.pid == pid : child.pgid == pgid));
+			if (!children.length) throw withErrno('ECHILD');
+
+			for (const child of children) {
+				const { job_status, dead, killed_by, code } = child;
+
+				if (dead) {
+					child.reap();
+					found = { child, status: killed_by ?? (code! & 0xff) << 8 };
+					return true;
+				}
+
+				if (job_status === undefined || !(options & (job_status == 0xffff ? WaitOption.Continued : WaitOption.Untraced))) continue;
+				child.job_status = undefined;
+				found = { child, status: job_status };
+				return true;
+			}
+
+			return false;
+		};
+
+		await wait_event_any([this.child_wait], find, this, options & WaitOption.NoHang ? 0 : -1);
+		return found;
+	}
+
+	/**
+	 * Wait for a child to exit and take its exit code.
+	 * @param pid which child, or -1 for whichever exits first
 	 * @throws ECHILD when there is no such child
 	 */
 	public async wait(pid: number = -1): Promise<number> {
-		if (pid >= 0) {
-			const child = processes.get(pid);
-			if (!child || child.parent !== this) throw withErrno('ECHILD');
-
-			const code = await child.exited;
-			child.reap();
-			return code;
-		}
-
-		if (!this.children.size) throw withErrno('ECHILD');
-
-		const child = await Promise.race([...this.children].map(async child => (await child.exited, child)));
-		const code = child.code!;
-		child.reap();
-		return code;
+		const { child } = (await this.wait_child(pid))!;
+		return child.code!;
 	}
 
-	/** Stop the process and drop what is left of it, without anyone waiting for its exit code */
 	/**
 	 * The interval timers, by `ITIMER_*`, i.e. `signal->real_timer` and the two that count CPU time.
 	 */
@@ -372,6 +547,7 @@ export class Process {
 		return { value: remaining, interval: previous?.interval ?? 0 };
 	}
 
+	/** Stop the process and drop what is left of it, without anyone waiting for its exit code */
 	public dispose(): void {
 		this.exit(this.code ?? 0);
 		if (this.code !== undefined && processes.get(this.pid) === this) this.reap();
@@ -384,12 +560,63 @@ export class Process {
 	static exit = Object.create(Object.assign(Object.create(null), { [kIsProcessExit]: true }));
 }
 
+/** Everything in a process group, including what has exited but not been waited for */
+export function process_group(pgid: number): Process[] {
+	return [...processes.values()].filter(proc => proc.pgid == pgid);
+}
+
+/** Send a signal to a whole process group, i.e. `kill_pgrp` @returns whether there was anything in it */
+export function kill_pgrp(pgid: number, signal: SignalLike): boolean {
+	const members = process_group(pgid);
+	for (const proc of members) proc.kill(signal);
+	return !!members.length;
+}
+
+/** Whether nothing outside of a process group does job control for it, i.e. `will_become_orphaned_pgrp` */
+export function is_orphaned_pgrp(pgid: number): boolean {
+	return !process_group(pgid).some(
+		({ parent, sid, spawned, zombie }) => !zombie && !spawned && parent && parent.pid != 1 && parent.pgid != pgid && parent.sid == sid
+	);
+}
+
 /**
- * Send a signal to a process by pid.
+ * Send a signal, i.e. `kill_something_info`.
+ * @param pid which process, 0 for the process group of `sender`, -1 for everything else, or the negated id of a process group
+ * @param signal 0 to only check that there is something to signal
  * @throws ESRCH when there is no such process
  */
-export function kill(pid: number, signal: SignalLike = Signal.TERM): boolean {
-	const proc = processes.get(pid);
-	if (!proc) throw UV('ESRCH', { syscall: 'kill' });
-	return proc.kill(signal);
+export function kill(pid: number, signal: SignalLike = Signal.TERM, sender: Process | undefined = current): void {
+	let targets: Process[];
+	if (pid > 0) targets = [...processes.values()].filter(proc => proc.pid == pid);
+	else if (pid == -1) targets = [...processes.values()].filter(proc => proc.pid > 1 && proc !== sender);
+	else targets = process_group(pid ? -pid : (sender?.pgid ?? 0));
+
+	if (!targets.length) throw UV('ESRCH', { syscall: 'kill' });
+	if (signal === 0) return;
+	for (const proc of targets) proc.kill(signal);
+}
+
+/**
+ * Move a process to another process group, i.e. `setpgid`.
+ * @param pid 0 for `proc` itself
+ * @param pgid 0 for a group of its own
+ */
+export function setpgid(proc: Process, pid: number, pgid: number): void {
+	const target = pid ? processes.get(pid) : proc;
+	if (pgid < 0) throw withErrno('EINVAL');
+	if (!target || (target !== proc && target.parent !== proc)) throw withErrno('ESRCH');
+	if (target !== proc && target.did_exec) throw withErrno(target.sid == proc.sid ? 'EACCES' : 'EPERM');
+	if (target.sid != proc.sid || target.sid == target.pid) throw withErrno('EPERM');
+
+	pgid ||= target.pid;
+	if (pgid != target.pid && !process_group(pgid).some(({ sid }) => sid == proc.sid)) throw withErrno('EPERM');
+	target.pgid = pgid;
+}
+
+/** Start a session without a terminal, i.e. `setsid` @returns its id */
+export function setsid(proc: Process): number {
+	if (process_group(proc.pid).length) throw withErrno('EPERM');
+	proc.sid = proc.pgid = proc.pid;
+	proc.tty = null;
+	return proc.sid;
 }

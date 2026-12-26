@@ -64,6 +64,19 @@ export function signal_of(signal: SignalLike): Signal {
 	return value;
 }
 
+export const SIG_DFL = 0,
+	SIG_IGN = 1;
+
+/** What a program with linear memory wants done with a signal, i.e. `struct k_sigaction` */
+export interface SignalDisposition {
+	/** Which function in the table of the program, `SIG_DFL` or `SIG_IGN` */
+	handler: number;
+	flags: number;
+	restorer: number;
+	/** What else to block while the handler runs, as `1 << sig` */
+	mask: number;
+}
+
 export type SignalHandler = (name: SignalName, signal: Signal) => void;
 
 export type SignalAction = 'term' | 'core' | 'ign' | 'stop' | 'cont';

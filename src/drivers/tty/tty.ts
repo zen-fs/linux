@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { O_NOCTTY } from '@zenfs/core/constants';
 import type { IoctlContext, IoctlOps } from '@zenfs/core/internal/ioctl';
 import type { Termios, Termios2 } from '@zenfs/linux/uapi/abi';
 import { cflags, iflags, lflags, oflags, tcflush } from '@zenfs/linux/uapi/abi';
@@ -12,7 +13,9 @@ import { CharDevice } from '../../fs/char_dev.js';
 import type { DeviceFile, DeviceIoctlContext, FileOperations } from '../../fs/devtmpfs.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../../fs/devtmpfs.js';
 import type { Module } from '../../module.js';
+import { Cap, require_capable } from '../../capability.js';
 import type { Process } from '../../process.js';
+import { current, is_orphaned_pgrp, kill_pgrp, process_group, processes } from '../../process.js';
 import { Signal } from '../../signal.js';
 import { interruptible, wait_event, wait_event_any, WaitQueue } from '../../wait.js';
 import { Class } from '../base/class.js';
@@ -95,8 +98,11 @@ export class TTY {
 	/** The device in sysfs, only set while the tty is registered */
 	public device?: Device;
 
-	/** What the terminal is in front of, i.e. `tty->pgrp`. */
-	public foreground?: Process;
+	/** The process group that the terminal is in front of, i.e. `tty->ctrl.pgrp` */
+	public foreground?: number;
+
+	/** The session that the terminal controls, i.e. `tty->ctrl.session` */
+	public session?: number;
 
 	public constructor(
 		public readonly driver: TTYDriver,
@@ -198,14 +204,65 @@ export class TTY {
 		if (this.hung_up) return;
 		this.hung_up = true;
 
-		const { foreground } = this;
-		foreground?.kill(Signal.HUP);
-		foreground?.kill(Signal.CONT);
-		this.foreground = undefined;
+		for (const proc of this.hangup_targets()) {
+			proc.kill(Signal.HUP);
+			proc.kill(Signal.CONT);
+		}
+		this.clear_session();
 
 		this.ldisc.flush();
 		this.break_wait.wake_up();
 		this.read_wait.wake_up();
+	}
+
+	/** The leader of the session and everything in the foreground */
+	protected hangup_targets(): Set<Process> {
+		const leader = processes.get(this.session ?? 0);
+		return new Set([...(leader ? [leader] : []), ...(this.foreground === undefined ? [] : process_group(this.foreground))]);
+	}
+
+	/** Stop controlling a session, i.e. `session_clear_tty` */
+	public clear_session(): void {
+		for (const proc of processes.values()) if (proc.tty === this && proc.sid == this.session) proc.tty = null;
+		this.session = undefined;
+		this.foreground = undefined;
+	}
+
+	/** Hang up on everything in the foreground because the leader of the session exited, i.e. `disassociate_ctty` */
+	public leave_session(session: number): void {
+		if (this.session != session) return;
+
+		const targets = this.hangup_targets();
+		this.clear_session();
+		for (const proc of targets) {
+			proc.kill(Signal.HUP);
+			proc.kill(Signal.CONT);
+		}
+	}
+
+	/** Become the controlling terminal of a session, i.e. `proc_set_tty` */
+	public set_session(leader: Process): void {
+		leader.tty = this;
+		this.session = leader.sid;
+		this.foreground = leader.pgid;
+	}
+
+	/**
+	 * Stop a process that uses the terminal from the background, i.e. `__tty_check_change`.
+	 * @param signal `TTIN` for reading, and `TTOU` for anything else
+	 * @throws EINTR if it was signaled, and EIO if there is nothing that could continue it
+	 */
+	public check_change(proc: Process | undefined, signal: Signal): void {
+		if (!proc || proc.tty !== this || this.foreground === undefined || proc.pgid == this.foreground) return;
+
+		if (proc.is_ignored(signal)) {
+			if (signal == Signal.TTIN) throw withErrno('EIO');
+			return;
+		}
+		if (is_orphaned_pgrp(proc.pgid)) throw withErrno('EIO');
+
+		kill_pgrp(proc.pgid, signal);
+		throw withErrno('EINTR');
 	}
 
 	/**
@@ -264,9 +321,7 @@ export class TTY {
 	 * @returns whether there was anything to signal
 	 */
 	public signal(signal: Signal): boolean {
-		if (!this.foreground) return false;
-		this.foreground.kill(signal);
-		return true;
+		return this.foreground !== undefined && kill_pgrp(this.foreground, signal);
 	}
 
 	/** Send bytes to the terminal, after output processing */
@@ -389,6 +444,7 @@ export enum TtyIoctl {
 	SetTermiosFlush = 0x5404,
 	SendBreak = 0x5409,
 	Flush = 0x540b,
+	SetControlling = 0x540e,
 	GetPgrp = 0x540f,
 	SetPgrp = 0x5410,
 	OutputQueue = 0x5411,
@@ -400,10 +456,12 @@ export enum TtyIoctl {
 	LowerModemLines = 0x5417,
 	SetModemLines = 0x5418,
 	InputQueue = 0x541b,
+	DropControlling = 0x5422,
 	GetSerial = 0x541e,
 	SendLongBreak = 0x5425,
 	StartBreak = 0x5427,
 	StopBreak = 0x5428,
+	GetSession = 0x5429,
 	WaitModemLines = 0x545c,
 	GetSerialCounts = 0x545d,
 	GetTermios2 = 0x802c542a,
@@ -432,7 +490,11 @@ export interface TTYIoctlOps extends IoctlOps {
 	[TtyIoctl.SetTermiosFlush]($: IoctlContext, termios: Partial<Termios>): void;
 	[TtyIoctl.Flush]($: IoctlContext, queue?: number): void;
 	[TtyIoctl.GetPgrp](): number;
-	[TtyIoctl.SetPgrp]($: IoctlContext, proc: Process): void;
+	[TtyIoctl.SetPgrp]($: IoctlContext, pgid: number): void;
+	[TtyIoctl.GetSession](): number;
+	/** @param steal 1 to take it from another session */
+	[TtyIoctl.SetControlling]($: IoctlContext, steal?: number): void;
+	[TtyIoctl.DropControlling](): void;
 	[TtyIoctl.OutputQueue](): number;
 	[TtyIoctl.SendInput]($: IoctlContext, text: string): void;
 	[TtyIoctl.GetWinsize](): WinSize;
@@ -518,11 +580,39 @@ export const tty_ioctls: Record<number, TTYIoctl> = {
 		return flushing;
 	},
 	[TtyIoctl.GetPgrp]: ($, tty): number => {
-		if (!tty.foreground) throw withErrno('ENOTTY');
-		return tty.foreground.pid;
+		if ($.process && $.process.tty !== tty) throw withErrno('ENOTTY');
+		return tty.foreground ?? 0;
 	},
-	[TtyIoctl.SetPgrp]: ($, tty, proc: Process): void => {
-		tty.foreground = proc;
+	[TtyIoctl.SetPgrp]: ({ process }, tty, pgid: number): void => {
+		if (pgid < 0) throw withErrno('EINVAL');
+		if (process && (process.tty !== tty || process.sid != tty.session)) throw withErrno('ENOTTY');
+
+		const [member] = process_group(pgid);
+		if (!member) throw withErrno('ESRCH');
+		if (process && member.sid != process.sid) throw withErrno('EPERM');
+		tty.foreground = pgid;
+	},
+	[TtyIoctl.GetSession]: ({ process }, tty): number => {
+		if ((process && process.tty !== tty) || tty.session === undefined) throw withErrno('ENOTTY');
+		return tty.session;
+	},
+	[TtyIoctl.SetControlling]: ({ process }, tty, steal: number = 0): void => {
+		if (!process) throw withErrno('EPERM');
+		const is_leader = process.sid == process.pid;
+		if (is_leader && process.tty === tty && tty.session == process.sid) return;
+		if (!is_leader || process.tty) throw withErrno('EPERM');
+
+		if (tty.session !== undefined) {
+			if (steal != 1) throw withErrno('EPERM');
+			require_capable(process, Cap.SYS_ADMIN);
+			tty.clear_session();
+		}
+		tty.set_session(process);
+	},
+	[TtyIoctl.DropControlling]: ({ process }, tty): void => {
+		if (!process || process.tty !== tty) throw withErrno('ENOTTY');
+		process.tty = null;
+		if (process.sid == process.pid) tty.leave_session(process.sid);
 	},
 	[TtyIoctl.OutputQueue]: ($, tty): number => tty.chars_in_buffer,
 	[TtyIoctl.SendInput]: ($, tty, text: string): void => tty.ldisc.push(text),
@@ -559,6 +649,13 @@ export const tty_ioctls: Record<number, TTYIoctl> = {
 		return tty.driver.ops.get_icount(tty);
 	},
 };
+
+/** What changes the terminal, which stops a process in the background, i.e. the first switch in `tty_ioctl` */
+const changing_ioctls = new Set<TtyIoctl>([
+	...[TtyIoctl.SetTermios, TtyIoctl.SetTermiosDrain, TtyIoctl.SetTermiosFlush, TtyIoctl.Flush, TtyIoctl.SetPgrp],
+	...[TtyIoctl.SetTermios2, TtyIoctl.SetTermios2Drain, TtyIoctl.SetTermios2Flush],
+	...[TtyIoctl.SendBreak, TtyIoctl.SendLongBreak, TtyIoctl.StartBreak, TtyIoctl.StopBreak],
+]);
 
 /** The line settings, in the shape `stty -a` prints them */
 function show_termios(termios: Termios2): string {
@@ -633,6 +730,7 @@ export class TTYDriver {
 			this.fops.ioctl[+command] = ($, file, ...args) => {
 				const tty = this.tty_of(file);
 				if (tty.hung_up) throw withErrno($.command == (TtyIoctl.SetPgrp as number) ? 'ENOTTY' : 'EIO');
+				if (changing_ioctls.has($.command)) tty.check_change($.process, Signal.TTOU);
 				return op($, tty, ...args);
 			};
 	}
@@ -660,7 +758,15 @@ export class TTYDriver {
 	/** What the character device layer sees. Reads drain the line discipline, writes go to the terminal. */
 	public readonly fops: FileOperations<TTY> = {
 		// What a file refers to can change while it is open, but it has to close the terminal it opened
-		open: file => (file.private_data = this.tty_of(file)).open(),
+		open: file => {
+			const tty = (file.private_data = this.tty_of(file));
+
+			// A leader without a terminal gets the first one it opens, i.e. `tty_open_proc_set_tty`
+			const can_control = !this.ops.redirect && !(file.flags & O_NOCTTY) && tty.session === undefined;
+			if (can_control && current && !current.tty && current.sid == current.pid) tty.set_session(current);
+
+			return tty.open();
+		},
 		release: file => file.private_data.close(),
 		read: (file, buffer, start, end) => {
 			const tty = this.tty_of(file);
@@ -669,6 +775,11 @@ export class TTYDriver {
 			return tty.ldisc.read(buffer.subarray(0, count));
 		},
 		write: (file, buffer, offset, nowait) => this.tty_of(file).write(buffer, nowait),
+		job_control: (file, proc, writing) => {
+			const tty = this.tty_of(file);
+			if (!writing) tty.check_change(proc, Signal.TTIN);
+			else if (tty.termios.lflag & lflags.TOSTOP) tty.check_change(proc, Signal.TTOU);
+		},
 		poll: file => this.poll(this.tty_of(file)),
 		poll_wait: file => this.tty_of(file).read_wait,
 		ioctl: {},

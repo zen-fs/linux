@@ -404,6 +404,7 @@ export const enum Ioctl {
 	TCSETSF = 0x5404,
 	TCSBRK = 0x5409,
 	TCFLSH = 0x540b,
+	TIOCSCTTY = 0x540e,
 	TIOCGPGRP = 0x540f,
 	TIOCSPGRP = 0x5410,
 	TIOCOUTQ = 0x5411,
@@ -414,10 +415,12 @@ export const enum Ioctl {
 	TIOCMBIC = 0x5417,
 	TIOCMSET = 0x5418,
 	FIONREAD = 0x541b,
+	TIOCNOTTY = 0x5422,
 	TIOCGSERIAL = 0x541e,
 	TCSBRKP = 0x5425,
 	TIOCSBRK = 0x5427,
 	TIOCCBRK = 0x5428,
+	TIOCGSID = 0x5429,
 	TCGETS2 = 0x802c542a,
 	TCSETS2 = 0x402c542b,
 	TCSETSW2 = 0x402c542c,
@@ -603,6 +606,8 @@ export const lflags = {
 	ECHOE: 0x0010,
 	/** Echo NL even when ECHO is off */
 	ECHONL: 0x0040,
+	/** Background processes that write are stopped */
+	TOSTOP: 0o400,
 } as const;
 
 /** The special characters, i.e. indices into `c_cc` */
@@ -654,6 +659,25 @@ export const O_CLOEXEC = 0o2000000;
  * Programs never see this: they get `EINTR`, or the syscall is made again.
  */
 export const ERESTARTSYS = 512;
+
+/** Flags of signal actions */
+export enum SignalActionFlag {
+	NoChildStop = 0x1,
+	NoChildWait = 0x2,
+	Restart = 0x10000000,
+	NoDefer = 0x40000000,
+	ResetHandler = 0x80000000,
+}
+
+/** Options of `wait4` */
+export enum WaitOption {
+	/** Return 0 instead of waiting */
+	NoHang = 1,
+	/** Children that were stopped count too */
+	Untraced = 2,
+	/** Children that were continued count too */
+	Continued = 8,
+}
 
 /** Flags of `mmap` */
 export enum MapFlag {

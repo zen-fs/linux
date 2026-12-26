@@ -68,6 +68,8 @@ export interface FileOperations<PrivateData = any> {
 	read?: (file: DeviceFile<PrivateData>, buffer: Uint8Array, start: number, end: number, nowait: boolean) => number | void | Promise<number | void>;
 	/** @returns how many bytes were written, or nothing if it was all of them */
 	write?: (file: DeviceFile<PrivateData>, buffer: Uint8Array, offset: number, nowait: boolean) => number | void | Promise<number | void>;
+	/** Called before a process reads or writes, for terminals to stop the ones in the background */
+	job_control?: (file: DeviceFile<PrivateData>, proc: Process, writing: boolean) => void;
 	sync?: (file: DeviceFile<PrivateData>, nowait: boolean) => void | Promise<void>;
 	/**
 	 * What the device is ready for right now as `EPOLL*`, i.e. the mask `f_op->poll` gives back.

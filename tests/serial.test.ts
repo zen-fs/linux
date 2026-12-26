@@ -498,7 +498,8 @@ suite('Web Serial', () => {
 		const line = await open(undefined, O_RDWR, { ...raw, iflag: iflags.BRKINT });
 		const signals: string[] = [];
 		line.proc.sig_action('SIGINT', name => signals.push(name));
-		await line.ioctl(TtyIoctl.SetPgrp, line.proc.pid);
+		line.proc.tty = null;
+		await line.ioctl(TtyIoctl.SetControlling, 0);
 		port.fail('BreakError');
 		await setTimeout(5);
 		assert.deepEqual(signals, ['SIGINT']);
@@ -617,7 +618,8 @@ suite('Web Serial', () => {
 		const [line, other] = [await open(), await open()];
 		const signals: string[] = [];
 		line.proc.sig_action('SIGHUP', name => signals.push(name));
-		await line.ioctl(TtyIoctl.SetPgrp, line.proc.pid);
+		line.proc.tty = null;
+		await line.ioctl(TtyIoctl.SetControlling, 0);
 
 		port.stuck = Promise.withResolvers();
 		const pending = [line.read(), other.read(), line.write('lost'), other.ioctl(TtyIoctl.WaitModemLines, modem_lines.DSR)];
@@ -647,6 +649,7 @@ suite('Web Serial', () => {
 		const previous = console_tty;
 		set_console(web_serial_driver.line(0));
 		const proc = make_process();
+		proc.sig_action('SIGHUP', () => {});
 		const fd = await syscall(proc, 'open', '/dev/tty', O_RDWR, 0);
 		const reading = syscall(proc, 'read', fd, 10, -1);
 		await setTimeout(5);
@@ -659,6 +662,7 @@ suite('Web Serial', () => {
 
 	test('unplugging without an event', async () => {
 		const line = await open();
+		line.proc.sig_action('SIGHUP', () => {});
 		const reading = line.read();
 		port.unplug();
 		assert.equal(await reading, '');

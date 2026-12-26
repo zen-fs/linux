@@ -159,20 +159,21 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 	proc.thread?.kill();
 	proc.thread = undefined;
 	proc.mm = undefined;
-	proc.caught.clear();
+	proc.flush_signal_handlers();
 	proc.sigactions.clear();
+	proc.did_exec = true;
 
 	await close_on_exec(proc);
 	if (proc.zombie) return;
 
 	proc.thread = new Thread(proc);
-	if (proc.tty) proc.tty.foreground = proc;
 
 	await proc.thread.start(image);
 }
 
 /**
- * Fork a child of `parent` and run a program in it.
+ * Start a program in a child of `parent`, for callers that don't do job control.
+ * The child gets a process group of its own, in front of the terminal if its parent was.
  * This comes back with the child, which is still running; `parent.wait(child.pid)` reaps it.
  */
 export async function spawn(
@@ -183,6 +184,11 @@ export async function spawn(
 	init: ProcessInit = {}
 ): Promise<Process> {
 	const proc = new Process({ ...init, parent, argv, env });
+	const { tty } = proc;
+
+	proc.spawned = true;
+	proc.pgid = proc.pid;
+	if (tty?.foreground === parent.pgid) tty.foreground = proc.pgid;
 
 	try {
 		await execve(proc, path, argv, env);

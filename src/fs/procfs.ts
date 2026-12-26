@@ -137,12 +137,14 @@ class FdInfoDir extends ProcDir {
  */
 function show_status(ctx: FSContext): string {
 	const { uid, gid, euid, egid, suid, sgid, groups } = ctx.credentials;
-	const caps = processes.get(ctx.id)?.caps ?? initial_capabilities();
+	const proc = processes.get(ctx.id);
+	const caps = proc?.caps ?? initial_capabilities();
+	const state = proc?.zombie ? 'Z (zombie)' : proc?.stopped ? 'T (stopped)' : 'R (running)';
 	const set = (value: bigint) => value.toString(16).padStart(16, '0');
 
 	return (
-		`Name:\t${processes.get(ctx.id)?.comm || 'context'}\n` +
-		`State:\tR (running)\n` +
+		`Name:\t${proc?.comm || 'context'}\n` +
+		`State:\t${state}\n` +
 		`Tgid:\t${ctx.id}\n` +
 		`Pid:\t${ctx.id}\n` +
 		`PPid:\t${ctx.parent?.id ?? 0}\n` +
@@ -152,6 +154,8 @@ function show_status(ctx: FSContext): string {
 		`Gid:\t${gid}\t${egid}\t${sgid}\t${egid}\n` +
 		`FDSize:\t${ctx.descriptors.size}\n` +
 		`Groups:\t${groups.map(id => id + ' ').join('')}\n` +
+		`NSpgid:\t${proc?.pgid ?? 0}\n` +
+		`NSsid:\t${proc?.sid ?? 0}\n` +
 		`CapInh:\t${set(caps.inheritable)}\n` +
 		`CapPrm:\t${set(caps.permitted)}\n` +
 		`CapEff:\t${set(caps.effective)}\n` +
