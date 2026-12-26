@@ -1,7 +1,23 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { FileSystem, FSContext, InodeLike } from '@zenfs/core';
 import { fs } from '@zenfs/core';
-import { O_DIRECTORY, O_NONBLOCK, O_WRONLY } from '@zenfs/core/constants';
+import {
+	O_CREAT,
+	O_DIRECTORY,
+	O_EXCL,
+	O_NOFOLLOW,
+	O_NONBLOCK,
+	O_RDWR,
+	O_WRONLY,
+	S_IFBLK,
+	S_IFCHR,
+	S_IFDIR,
+	S_IFIFO,
+	S_IFMT,
+	S_IFREG,
+	S_IFSOCK,
+} from '@zenfs/core/constants';
+import { isDirectory, isFIFO, isFile, isSymbolicLink } from '@zenfs/core/internal/inode';
 import type { StatsFs } from '@zenfs/core/node/stats';
 import type { Handle } from '@zenfs/core/vfs/file';
 import { toFD } from '@zenfs/core/vfs/file';
@@ -74,7 +90,15 @@ function give_stat(proc: Process, fs: FileSystem, inode: InodeLike): number {
 
 define_syscall('open', async (proc, path, flags, mode) => {
 	const interrupted = watch_interrupts(proc);
-	const { handle, opening } = open_file(proc.context, path, { flag: flags, mode, allowDirectory: !!(flags & O_DIRECTORY) });
+	const allowDirectory = !(flags & (O_WRONLY | O_RDWR | O_CREAT));
+
+	if (flags & (O_NOFOLLOW | O_DIRECTORY) && !path.endsWith('/')) {
+		const { stats } = vfs.resolve(proc.context, path, !!(flags & O_NOFOLLOW));
+		if (stats && flags & O_DIRECTORY && !isDirectory(stats)) throw withErrno('ENOTDIR');
+		if (stats && isSymbolicLink(stats)) throw withErrno('ELOOP');
+	}
+
+	const { handle, opening } = open_file(proc.context, path, { flag: flags, mode, allowDirectory });
 
 	try {
 		await opening;
@@ -186,6 +210,7 @@ export async function ksys_read(proc: Process, fd: number, into: Uint8Array, pos
 		return data.byteLength;
 	};
 
+	if (isDirectory(handle.inode)) throw withErrno('EISDIR');
 	if (handle.fs instanceof KernelFS) return give(await read_shown(proc, handle, handle.fs, length, start));
 	if (!(handle instanceof DeviceHandle)) return handle.readSync(into, 0, length, start);
 
