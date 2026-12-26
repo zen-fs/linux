@@ -17,7 +17,7 @@ const path = '/anon_inode';
 class AnonInodeFS extends StoreFS<InMemoryStore> {
 	public constructor() {
 		const store = new InMemoryStore(0x1000000, 'anon_inodefs');
-		Object.assign(store, { name: 'anon_inodefs' });
+		Object.assign(store, { name: 'anon_inodefs', type: 0x09041934 });
 		super(store);
 		this.readySync();
 		this.commitNewSync(path, { mode: 0o600, uid: 0, gid: 0 }, new Uint8Array());

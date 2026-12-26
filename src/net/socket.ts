@@ -267,7 +267,7 @@ export class SockFS extends StoreFS<InMemoryStore> {
 
 	public constructor() {
 		const store = new InMemoryStore(0x1000000, 'sockfs');
-		Object.assign(store, { name: 'sockfs' });
+		Object.assign(store, { name: 'sockfs', type: 0x534f434b });
 		super(store);
 		this.readySync();
 	}

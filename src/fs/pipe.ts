@@ -76,7 +76,7 @@ export class PipeFS extends StoreFS<InMemoryStore> {
 
 	public constructor() {
 		const store = new InMemoryStore(0x1000000, 'pipefs');
-		Object.assign(store, { name: 'pipefs' });
+		Object.assign(store, { name: 'pipefs', type: 0x50495045 });
 		super(store);
 		this.readySync();
 	}

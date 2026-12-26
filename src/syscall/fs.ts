@@ -21,7 +21,7 @@ import { isDirectory, isFIFO, isFile, isSymbolicLink } from '@zenfs/core/interna
 import type { StatsFs } from '@zenfs/core/node/stats';
 import type { Handle } from '@zenfs/core/vfs/file';
 import { toFD } from '@zenfs/core/vfs/file';
-import { chroot, flush } from '@zenfs/core/vfs/shared';
+import { _statfs, chroot, flush } from '@zenfs/core/vfs/shared';
 import { ioctl as ioctlAsync } from '@zenfs/core/vfs/ioctl';
 import * as vfs from '@zenfs/core/vfs/sync';
 import * as xattr from '@zenfs/core/vfs/xattr';
@@ -433,8 +433,8 @@ define_syscall('fstat', (proc, fd) => {
 /** `NAME_MAX`. The VFS doesn't cap names, so this is what Linux uses rather than a real limit. */
 const nameMax = 255;
 
-function give_statfs(proc: Process, path: string): number {
-	const { type, bsize, blocks, bfree, bavail, files, ffree, frsize } = fs.statfsSync.call(proc.context, path) as StatsFs;
+function give_statfs(proc: Process, stats: StatsFs): number {
+	const { type, bsize, blocks, bfree, bavail, files, ffree, frsize } = stats;
 
 	const { region } = thread_of(proc);
 	region.fill(0, 0, StatFs.size);
@@ -453,8 +453,8 @@ function give_statfs(proc: Process, path: string): number {
 	return thread_of(proc).filled(StatFs.size);
 }
 
-define_syscall('statfs', (proc, path) => give_statfs(proc, path));
-define_syscall('fstatfs', (proc, fd) => give_statfs(proc, fget(proc.context, fd).path));
+define_syscall('statfs', (proc, path) => give_statfs(proc, fs.statfsSync.call(proc.context, path) as StatsFs));
+define_syscall('fstatfs', (proc, fd) => give_statfs(proc, _statfs(fget(proc.context, fd).fs) as StatsFs));
 
 /** Lay out the entries of a directory that haven't been read yet @returns how many bytes they took */
 export function ksys_getdents(proc: Process, fd: number, into: Uint8Array): number {
