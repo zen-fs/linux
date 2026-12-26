@@ -6,7 +6,7 @@
  * Structures are laid out like on x86-64, except for the size of the pointers in them.
  */
 import { fromFD } from '@zenfs/core/vfs/file';
-import { isAbsolute } from '@zenfs/core/path';
+import { isAbsolute, join } from '@zenfs/core/path';
 import type { Syscalls } from '@zenfs/linux/uapi/abi';
 import { capabilityVersion, CapData, CapHeader, FcntlCommand, Flock, long, MapFlag, read_flock, ulong } from '@zenfs/linux/uapi/abi';
 import type { GuestMemory } from '@zenfs/linux/uapi/ioctl';
@@ -70,11 +70,12 @@ function path_of(proc: Process, pointer: number): string {
 	return memory_of(proc).read_string(pointer);
 }
 
-/** The path of an `*at` syscall, which can't be relative to an open directory yet */
+/** A path relative to an open directory, i.e. what `user_path_at` finds */
 function path_at(proc: Process, dirfd: number, pointer: number): string {
 	const path = path_of(proc, pointer);
-	if (dirfd != AT_FDCWD && !isAbsolute(path)) throw withErrno('ENOSYS');
-	return path;
+	if (dirfd == AT_FDCWD || isAbsolute(path)) return path;
+	if (!path) throw withErrno('ENOENT');
+	return join(fromFD(proc.context, dirfd).path, path);
 }
 
 /** Make a syscall that leaves its whole answer at a pointer */

@@ -131,6 +131,24 @@ suite('Syscalls', () => {
 		);
 	});
 
+	test('paths relative to a directory', async () => {
+		fs.mkdirSync('/relative/inner', { recursive: true });
+		fs.writeFileSync('/relative/inner/file', 'two');
+
+		const { results, memory } = await run(
+			[
+				{ name: 'SYS_open', args: [scratch, O_DIRECTORY, 0] },
+				{ name: 'SYS_openat', args: [opened, scratch + 32, O_RDONLY, 0] },
+				{ name: 'SYS_read', args: [opened + 1, scratch + 64, 16] },
+				{ name: 'SYS_openat', args: [99, scratch + 32, O_RDONLY, 0] },
+			],
+			memory_with({ [scratch]: '/relative', [scratch + 32]: 'inner/file' })
+		);
+
+		assert.deepEqual(results, [opened, opened + 1, 3, -Errno.EBADF]);
+		assert.equal(decodeUTF8(memory.subarray(scratch + 64, scratch + 67)), 'two');
+	});
+
 	test('interrupting', async () => {
 		const data = new Uint8Array(1024);
 		new Uint32Array(data.buffer)[scratch / 4] = 5; // the handler of a struct k_sigaction
