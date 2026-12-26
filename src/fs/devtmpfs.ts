@@ -94,8 +94,9 @@ export interface FileOperations<PrivateData = any> {
 	/**
 	 * What the device is ready for right now as `EPOLL*`, i.e. the mask `f_op->poll` gives back.
 	 * Without this a device is always taken to be ready.
+	 * @param events what the caller is waiting for, i.e. `poll_requested_events`
 	 */
-	poll?: (file: DeviceFile<PrivateData>, proc?: Process) => number;
+	poll?: (file: DeviceFile<PrivateData>, events: number, proc?: Process) => number;
 	/**
 	 * What to sleep on until that changes, i.e. the queue `poll_wait` registers on.
 	 * A device with one is a device a read can block on.

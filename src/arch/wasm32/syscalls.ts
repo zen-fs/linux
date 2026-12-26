@@ -41,6 +41,7 @@ import { decode_dev } from '../../device.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI } from '../../fs/devtmpfs.js';
 import { epoll_wait } from '../../fs/eventpoll.js';
 import { fget } from '../../fs/file.js';
+import { AnsweredError } from '../../fs/ioctl.js';
 import { KernelFS } from '../../fs/kernfs.js';
 import { timerfd_gettime, timerfd_settime } from '../../fs/timerfd.js';
 import type { ProcessMemory } from '../../mm/nommu.js';
@@ -819,7 +820,14 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	async SYS_ioctl(proc, fd, request, pointer) {
 		const memory = memory_of(proc);
 		const command = request >>> 0;
-		const value = await ksys(proc, 'ioctl', fd, command, gather_ioctl(command, pointer, memory));
+		const argument = gather_ioctl(command, pointer, memory);
+		let value;
+		try {
+			value = await ksys(proc, 'ioctl', fd, command, argument);
+		} catch (error) {
+			if (error instanceof AnsweredError) scatter_ioctl(command, pointer, thread_of(proc).answer, memory);
+			throw error;
+		}
 		scatter_ioctl(command, pointer, thread_of(proc).answer, memory);
 		return value;
 	},

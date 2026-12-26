@@ -63,6 +63,8 @@ export interface IoctlCodec<T, Input = T> {
 
 /** The memory of a program that passes pointers */
 export interface GuestMemory {
+	/** The memory itself, for what a driver goes on using after the ioctl. @throws EFAULT when the program doesn't have all of it */
+	range(pointer: number, length: number): Uint8Array;
 	/** @returns a copy */
 	read(pointer: number, length: number): Uint8Array;
 	write(pointer: number, data: Uint8Array): void;
@@ -180,10 +182,12 @@ export const string_codec: IoctlCodec<string> = {
 
 /**
  * What to hand a driver for an ioctl made with a pointer.
+ * @throws EFAULT when the command needs a pointer and there is none
  */
 export function gather_ioctl(command: number, pointer: number, memory: GuestMemory): unknown {
 	const layout = ioctl_layout(command);
 	if (layout?.argument == 'value') return pointer;
+	if (!pointer && layout && (layout.argument || layout.answer || layout.pointers)) throw withErrno('EFAULT');
 	if (!pointer) return undefined;
 	if (layout?.pointers) return layout.pointers.gather(pointer, memory, command);
 

@@ -47,6 +47,7 @@ import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../fs/devtmpfs.js';
 import type { OpenDeviceFile } from '../fs/file.js';
 import { fcntl, fcntl_lock } from '../fs/fcntl.js';
 import { DeviceHandle, fget } from '../fs/file.js';
+import { AnsweredError } from '../fs/ioctl.js';
 import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
 import { close_file, linked_handle, open_file } from '../fs/open.js';
@@ -113,8 +114,8 @@ define_syscall('close', (proc, fd) => close_file(proc.context, fd));
  * What a device is ready for, i.e. the mask `f_op->poll` gives back.
  * Anything without a `poll` is always ready, since a file always has an answer.
  */
-function poll(proc: Process, file: OpenDeviceFile | undefined): number {
-	return file?.ops.poll?.(file, proc) ?? EPOLLIN | EPOLLOUT;
+function poll(proc: Process, file: OpenDeviceFile | undefined, events: number): number {
+	return file?.ops.poll?.(file, events, proc) ?? EPOLLIN | EPOLLOUT;
 }
 
 /** Sleep until a device is ready for one of `events`, the way `n_tty_read` waits on `read_wait` */
@@ -122,8 +123,8 @@ async function wait_ready(proc: Process, { file }: DeviceHandle, events: number,
 	await file.opening;
 
 	const queue = file.ops.poll_wait?.(file, proc);
-	const ready = (): boolean =>
-		can_start ? can_start() || !!(poll(proc, file) & (EPOLLERR | EPOLLHUP)) : !!(poll(proc, file) & (events | EPOLLERR | EPOLLHUP));
+	const wanted = (can_start ? 0 : events) | EPOLLERR | EPOLLHUP;
+	const ready = (): boolean => !!can_start?.() || !!(poll(proc, file, wanted) & wanted);
 
 	if (!queue || ready()) return;
 	if (file.flags & O_NONBLOCK) throw withErrno('EAGAIN');
@@ -333,16 +334,26 @@ async function run_ioctl(proc: Process, fd: number, request: number, argument: u
 define_syscall('ioctl', async (proc, fd, request, arg) => {
 	const replaced = watch_thread(proc);
 	const { argument, answer, returns, pointers, size } = ioctl_layout(request) ?? {};
-	const value = await run_ioctl(proc, fd, request, arg instanceof Uint8Array && typeof argument == 'object' ? argument.decode(arg) : arg);
+	const give = (value: unknown): number => {
+		if (!answer) return 0;
+		// Where the answer goes is up to `pointers`, so the size of the argument says nothing about it
+		const into = thread_of(proc).region.subarray(0, pointers ? undefined : (size ?? ioctl_size(request, answer)));
+		into.fill(0);
+		return thread_of(proc).filled(answer.encode(value, into));
+	};
+
+	let value: unknown;
+	try {
+		value = await run_ioctl(proc, fd, request, arg instanceof Uint8Array && typeof argument == 'object' ? argument.decode(arg) : arg);
+	} catch (error) {
+		if (error instanceof AnsweredError && !replaced()) give(error.answer);
+		throw error;
+	}
 
 	if (replaced()) throw withErrno('EINTR');
 
 	if (answer) {
-		// Where the answer goes is up to `pointers`, so the size of the argument says nothing about it
-		const into = thread_of(proc).region.subarray(0, pointers ? undefined : (size ?? ioctl_size(request, answer)));
-		into.fill(0);
-		const length = answer.encode(value, into);
-		thread_of(proc).filled(length);
+		const length = give(value);
 		return returns?.(length, value) ?? 0;
 	}
 
@@ -370,7 +381,7 @@ define_syscall('poll', async (proc, fds, timeout) => {
 		})
 	);
 
-	const masks = (): number[] => entries.map(e => ('invalid' in e ? POLLNVAL : poll(proc, e.file) & e.events));
+	const masks = (): number[] => entries.map(e => ('invalid' in e ? POLLNVAL : poll(proc, e.file, e.events) & e.events));
 
 	const ready = (): number => masks().filter(Boolean).length;
 

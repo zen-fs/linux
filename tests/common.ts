@@ -104,6 +104,7 @@ export function make_memory(size: number = 1024): GuestMemory & { bytes: Uint8Ar
 	const bytes = new Uint8Array(size);
 	return {
 		bytes,
+		range: (pointer, length) => bytes.subarray(pointer, pointer + length),
 		read: (pointer, length) => bytes.slice(pointer, pointer + length),
 		write: (pointer, data) => bytes.set(data, pointer),
 	};

@@ -31,7 +31,7 @@ interface EpollItem {
 
 /** What a file is ready for out of what an item asks for, i.e. `ep_item_poll` */
 function poll_item({ file, event }: EpollItem, proc?: Process): number {
-	return (file.ops.poll?.(file, proc) ?? EPOLLIN | EPOLLOUT) & event.events;
+	return (file.ops.poll?.(file, event.events, proc) ?? EPOLLIN | EPOLLOUT) & event.events;
 }
 
 /** `struct eventpoll` */
@@ -121,7 +121,7 @@ const eventpoll_ops: FileOperations<EventPoll> = {
 	release({ private_data: { items } }) {
 		for (const item of [...items]) item.remove();
 	},
-	poll: ({ private_data }, proc) => (private_data.available(proc) ? EPOLLIN : 0),
+	poll: ({ private_data }, events, proc) => (private_data.available(proc) ? EPOLLIN : 0),
 	poll_wait: ({ private_data }) => private_data.wait,
 };
 

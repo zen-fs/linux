@@ -35,7 +35,7 @@ const signalfd_ops: FileOperations<SignalFd> = {
 		return length;
 	},
 	read_ready: ({ private_data: { mask } }, length, proc) => length < SignalFdInfo.size || !!((proc?.held ?? 0n) & mask),
-	poll: ({ private_data: { mask } }, proc) => ((proc?.held ?? 0n) & mask ? EPOLLIN : 0),
+	poll: ({ private_data: { mask } }, events, proc) => ((proc?.held ?? 0n) & mask ? EPOLLIN : 0),
 	poll_wait: (file, proc) => proc?.held_wait,
 };
 

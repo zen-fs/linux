@@ -4,8 +4,24 @@ import type { IoctlContext } from '@zenfs/core/internal/ioctl';
 import { ioctl_default_ops_async, ioctl_default_ops_sync } from '@zenfs/core/internal/ioctl';
 import type { FsxattrFields } from '@zenfs/linux/uapi/abi';
 import { Ioctl, XFlag } from '@zenfs/linux/uapi/abi';
+import type { Exception } from 'kerium';
 import { withErrno } from 'kerium';
 import { KObject, sysfs_lookup } from '../kobject.js';
+
+/** How an ioctl fails that has an answer anyway, i.e. one with `INFO_FL_ALWAYS_COPY` */
+export class AnsweredError extends Error {
+	public readonly errno: Exception['errno'];
+	public readonly code: Exception['code'];
+
+	public constructor(
+		{ errno, code, message }: Exception,
+		public readonly answer: unknown
+	) {
+		super(message);
+		this.errno = errno;
+		this.code = code;
+	}
+}
 
 /** Each {@link XFlag} beside the inode flag that means the same thing */
 const xFlagPairs = [
