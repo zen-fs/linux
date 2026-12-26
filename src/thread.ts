@@ -250,7 +250,7 @@ export class Thread {
 
 	protected async syscall({ id, name, args, sync, interruptible }: SyscallMessage): Promise<void> {
 		const { proc } = this;
-		if (proc.stopped) await proc.continued();
+		await proc.hold();
 		if (!this.host) return;
 
 		this.control.length = 0;
@@ -259,7 +259,7 @@ export class Thread {
 		let value = interruptible && this.signal_pending ? -ERESTARTSYS : await dispatch(proc, name, args, this.image?.syscalls);
 		if (value == -Errno.EINTR && sync && this._interrupts != interrupts) value = -ERESTARTSYS;
 
-		if (proc.stopped) await proc.continued();
+		await proc.hold();
 
 		// Nothing can return to a thread that exited or was replaced
 		if (!this.host) return;

@@ -46,6 +46,7 @@ const { InfoFlag } = pidfd;
 const supported =
 	InfoFlag.Pid |
 	InfoFlag.Credentials |
+	InfoFlag.ControlGroup |
 	InfoFlag.Exit |
 	InfoFlag.CoreDump |
 	InfoFlag.SupportedMask |
@@ -63,12 +64,14 @@ function get_info(proc: Process, wanted: number, size: number): Partial<pidfd.In
 	const { uid, gid, euid, egid, suid, sgid } = proc.context.credentials;
 	const has_core_dump = !exited && wanted & InfoFlag.CoreDump && size >= core_dump_size;
 	const mask =
+		InfoFlag.ControlGroup |
 		(exited ? InfoFlag.Exit : InfoFlag.Pid | InfoFlag.Credentials) |
 		(has_core_dump ? InfoFlag.CoreDump : 0) |
 		(has_supported ? InfoFlag.SupportedMask : 0);
 
 	return {
 		mask: BigInt(mask),
+		cgroupid: proc.cgroup.id,
 		...(has_supported && { supported_mask: BigInt(supported) }),
 		...(has_core_dump && { coredump_mask: proc.dumpable ? pidfd.CoreDumpFlag.User : pidfd.CoreDumpFlag.Skipped }),
 		...(exited

@@ -7,7 +7,7 @@
  */
 import { O_APPEND } from '@zenfs/core/constants';
 import { isFIFO, isFile, isSymbolicLink } from '@zenfs/core/internal/inode';
-import { isAbsolute, join } from '@zenfs/core/path';
+import { isAbsolute } from '@zenfs/core/path';
 import type { ProgramState, Syscalls } from '@zenfs/linux/uapi/abi';
 import {
 	AtFlag,

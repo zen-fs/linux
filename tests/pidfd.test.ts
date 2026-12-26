@@ -161,19 +161,21 @@ suite('Signals', () => {
 });
 
 suite('Information', () => {
+	const always = BigInt(pidfd.InfoFlag.Pid | pidfd.InfoFlag.Credentials | pidfd.InfoFlag.ControlGroup);
+
 	test('about a process that is running', async () => {
 		const fd = await syscall(proc, 'pidfd_open', child.pid, 0);
 		const found = (await info(fd, pidfd.InfoFlag.Exit)) as pidfd.Info;
-		assert.deepEqual([found.mask, found.pid, found.tgid, found.ppid], [3n, child.pid, child.pid, proc.pid]);
+		assert.deepEqual([found.mask, found.cgroupid, found.pid, found.tgid, found.ppid], [always, 1n, child.pid, child.pid, proc.pid]);
 	});
 
 	test('about how it ended', async () => {
 		const fd = await syscall(proc, 'pidfd_open', child.pid, 0);
 		child.exit(3);
-		assert.equal(((await info(fd, pidfd.InfoFlag.Exit)) as pidfd.Info).mask, 3n);
+		assert.equal(((await info(fd, pidfd.InfoFlag.Exit)) as pidfd.Info).mask, always);
 		await syscall(proc, 'wait', child.pid);
 		const found = (await info(fd, pidfd.InfoFlag.Exit)) as pidfd.Info;
-		assert.deepEqual([found.mask, found.exit_code, found.pid], [BigInt(pidfd.InfoFlag.Exit), 0x300, 0]);
+		assert.deepEqual([found.mask, found.exit_code, found.pid], [BigInt(pidfd.InfoFlag.Exit | pidfd.InfoFlag.ControlGroup), 0x300, 0]);
 		assert.equal(await info(fd, 0), -Errno.ESRCH);
 	});
 
@@ -181,9 +183,9 @@ suite('Information', () => {
 		const fd = await syscall(proc, 'pidfd_open', child.pid, 0);
 		const wanted = pidfd.InfoFlag.SupportedMask | pidfd.InfoFlag.CoreDump;
 		assert.equal(await info(fd, wanted, 56), -Errno.EINVAL);
-		assert.equal(((await info(fd, wanted, 64)) as pidfd.Info).mask, 3n);
+		assert.equal(((await info(fd, wanted, 64)) as pidfd.Info).mask, always);
 		const found = (await info(fd, wanted)) as pidfd.Info;
-		assert.equal(found.mask, 3n | BigInt(wanted));
+		assert.equal(found.mask, always | BigInt(wanted));
 		assert.equal(found.coredump_mask, pidfd.CoreDumpFlag.User);
 	});
 });

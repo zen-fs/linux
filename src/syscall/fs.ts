@@ -298,6 +298,7 @@ define_syscall('read', async (proc, fd, count, position) => {
 /** Write to a file that is made up as it is read */
 async function store_shown(handle: Handle, data: Uint8Array, position?: number): Promise<number> {
 	if (!(handle.flag & (O_WRONLY | O_RDWR))) throw withErrno('EBADF');
+	if (!data.byteLength) return 0;
 	const start = position ?? handle.position;
 	const count = await handle.vnode.write(data, start);
 	if (position === undefined) handle.position = start + count;

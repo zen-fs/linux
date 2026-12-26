@@ -63,6 +63,8 @@ export { BlkIoctl, block_class, block_kobj, BlockDevice, GenDisk } from './fs/bl
 export type { BlockDeviceOperations, BlockIoctlOps, GenDiskInit } from './fs/block_dev.js';
 export { CharDevice } from './fs/char_dev.js';
 
+export { Cgroup, cgroup_root, CgroupFS, cgroupfs } from './cgroup/cgroup.js';
+
 export * from './fs/configfs.js';
 export * from './fs/debugfs.js';
 export * from './fs/devtmpfs.js';

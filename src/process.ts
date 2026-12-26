@@ -8,6 +8,8 @@ import { ChildCode, SignalCode } from '@zenfs/linux/uapi/signal';
 import { UV, withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import type { Capabilities } from './capability.js';
+import type { Cgroup } from './cgroup/cgroup.js';
+import { cgroup_root } from './cgroup/cgroup.js';
 import { copy_capabilities, initial_capabilities } from './capability.js';
 import { console_tty } from './console.js';
 import type { TTY } from './drivers/tty/tty.js';
@@ -186,7 +188,13 @@ export class Process {
 	/** What the parent can be told about the process being stopped or continued, as a wait status */
 	protected job_status?: number;
 
-	/** Woken when the process is continued or killed */
+	/** The cgroup that the process is in. `Cgroup.attach` changes this. */
+	public cgroup: Cgroup;
+
+	/** Whether the process is held up because it is stopped or its cgroup is frozen */
+	public frozen: boolean = false;
+
+	/** Woken when the process is continued, thawed or killed */
 	protected readonly continue_wait = new WaitQueue();
 
 	/**
@@ -231,7 +239,10 @@ export class Process {
 	/** What to send to the process when its parent exits */
 	public death_signal?: Signal;
 
+	/** @throws EAGAIN when its cgroup can't have any more */
 	public constructor(init: ProcessInit = {}) {
+		this.cgroup = init.parent?.cgroup ?? cgroup_root;
+		this.cgroup.can_fork();
 		this.parent = init.parent;
 
 		const parent = init.parent?.context ?? defaultContext;
@@ -269,6 +280,7 @@ export class Process {
 
 		this.parent?.children.add(this);
 		processes.set(this.pid, this);
+		this.cgroup.add(this);
 	}
 
 	public get cwd(): string {
@@ -412,9 +424,22 @@ export class Process {
 		this.tell_parent(0xffff, ChildCode.Continued, Signal.CONT);
 	}
 
-	/** Wait for the process to be continued after it was stopped */
-	public async continued(): Promise<void> {
-		await wait_event(this.continue_wait, () => !this.stopped);
+	/** Act on the cgroup of the process having to freeze or thaw, i.e. `cgroup_freeze_task` */
+	public update_freezing(): void {
+		if (this.cgroup.freezing) this.thread?.interrupt();
+		else this.continue_wait.wake_up();
+	}
+
+	/** Wait for as long as the process is stopped or frozen, i.e. `do_signal_stop` and `do_freezer_trap` */
+	public async hold(): Promise<void> {
+		const can_continue = (): boolean => this.zombie || (!this.stopped && !this.cgroup.freezing);
+		if (can_continue()) return;
+
+		this.frozen = true;
+		this.cgroup.update();
+		await wait_event(this.continue_wait, can_continue);
+		this.frozen = false;
+		this.cgroup.update();
 	}
 
 	/** What a signal about the process says */
@@ -563,6 +588,7 @@ export class Process {
 	/** Let the parent know that the process can be waited for, i.e. `exit_notify` */
 	protected notify_parent(): void {
 		this.dead = true;
+		this.cgroup.update();
 		this._exited.resolve(this.code!);
 		this.exit_wait.wake_up();
 
@@ -584,6 +610,7 @@ export class Process {
 		this.parent?.children.delete(this);
 		this.parent = undefined;
 		processes.delete(this.pid);
+		this.cgroup.remove(this);
 		if (this.context !== defaultContext) boundContexts.delete(this.pid);
 		this.reaped = true;
 		this.exit_wait.wake_up();

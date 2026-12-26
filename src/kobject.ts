@@ -168,6 +168,9 @@ export const sysfs_root: KObject = (root = new KObject(''));
 /** `/sys/kernel`, which debugfs and configfs are mounted under */
 export const kernel_kobj: KObject = new KObject('kernel');
 
+/** `/sys/fs`, which cgroups are mounted under */
+export const fs_kobj: KObject = new KObject('fs');
+
 export interface Attribute {
 	/** The name of the attribute, set when it is added to a kobject. */
 	name?: string;

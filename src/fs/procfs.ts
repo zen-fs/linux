@@ -19,6 +19,7 @@ import { DeviceHandle } from './file.js';
 import type { FileEvents, KFSContents } from './kernfs.js';
 import { KernelFS } from './kernfs.js';
 import { get_anon_bdev } from './super.js';
+import { proc_cgroup_show, proc_cgroupstats_show } from '../cgroup/cgroup.js';
 import type { Mount } from './namespace.js';
 import { mount_namespace_of } from './namespace.js';
 import { file_systems, register_filesystem, single_filesystem } from './filesystems.js';
@@ -241,6 +242,10 @@ class ContextDir extends ProcDir {
 			status: file(() => show_status(ctx)),
 			mounts: { ...file(() => show_mounts(ctx)), events: mount_namespace_of(ctx).events },
 			mountinfo: { ...file(() => show_mountinfo(ctx)), events: mount_namespace_of(ctx).events },
+			cgroup: file(() => {
+				const process = proc();
+				return process ? proc_cgroup_show(process) : '';
+			}),
 			comm: file(() => (proc()?.comm || 'context') + '\n'),
 			cmdline: file(() => proc()?.argv.join('\0') ?? ''),
 			environ: file(() =>
@@ -342,6 +347,7 @@ class ProcRoot extends ProcDir {
  */
 export const proc_root: ProcRoot = new ProcRoot({
 	self: new ProcLink(() => String(self().id)),
+	cgroups: file(proc_cgroupstats_show),
 	cmdline: file(() => initConfig._saved + '\n'),
 	devices: file(show_devices),
 	filesystems: file(() => show_filesystems(self())),
@@ -368,6 +374,8 @@ export const proc_root: ProcRoot = new ProcRoot({
  * @see https://www.kernel.org/doc/html/latest/filesystems/proc.html
  */
 export class ProcFS extends KernelFS<ProcDir, ProcFile, ProcLink> {
+	protected override readonly gone_error = 'ESRCH';
+
 	public constructor() {
 		super(0x9fa0, 'proc', true);
 	}

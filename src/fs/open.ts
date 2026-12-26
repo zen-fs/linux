@@ -129,6 +129,7 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
 		if (isFIFO(opened.inode)) return open_fifo($, opened);
 		if (isSocket(opened.inode)) throw withErrno('ENXIO');
 		if (opened.fs instanceof KernelFS) {
+			opened.fs.assert_open?.(opened.internalPath, opened.flag);
 			const events = opened.fs.events_of(opened.internalPath);
 			return { handle: events ? open_events($, opened, events) : opened };
 		}

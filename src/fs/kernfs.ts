@@ -97,11 +97,23 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 		return entry;
 	}
 
+	/** What using a file that is open but gone fails with */
+	protected readonly gone_error: 'ENODEV' | 'ESRCH' = 'ENODEV';
+
+	protected _lookup_open(path: string): Dir | File | Link {
+		const entry = this.lookup(path);
+		if (!entry) throw withErrno(this.gone_error);
+		return entry;
+	}
+
 	/** The open file that the link at `path` is to, if it is that kind of link */
 	public linked_handle(path: string): Handle | undefined {
 		const node = this._lookup(path);
 		return this.is_link(node) ? node.handle : undefined;
 	}
+
+	/** Check whether a file can be opened in some way, beyond what its permissions say */
+	public assert_open?(path: string, flags: number): void;
 
 	/** What the file at `path` can be polled for */
 	public events_of(path: string): FileEvents | undefined {
@@ -190,7 +202,7 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 	 * @internal
 	 */
 	public show(path: string, nowait: boolean): Uint8Array | Promise<Uint8Array> {
-		const node = this._lookup(path);
+		const node = this._lookup_open(path);
 		if (this.is_dir(node)) throw withErrno('EISDIR');
 		if (this.is_link(node)) return encode(node.contents);
 
@@ -211,7 +223,7 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 	};
 
 	protected start_store(path: string, buffer: Uint8Array, offset: number, nowait: boolean): void | Promise<void> {
-		const node = this._lookup(path);
+		const node = this._lookup_open(path);
 		if (this.is_dir(node)) throw withErrno('EISDIR');
 		if (offset) throw withErrno('EINVAL');
 
