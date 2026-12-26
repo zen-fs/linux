@@ -130,7 +130,8 @@ function mmap(length: number): number {
 	return address;
 }
 
-const sigactionSize = 32;
+/** `struct k_sigaction`, which is packed */
+const sigactionSize = 24;
 
 /** What each signal was last given, so `sigaction` can report the old disposition. */
 const dispositions = new Map<number, Uint8Array>();
