@@ -164,6 +164,7 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 
 	proc.thread?.kill();
 	proc.thread = undefined;
+	proc.mm?.release();
 	proc.mm = undefined;
 	proc.flush_signal_handlers();
 	proc.delete_timers();

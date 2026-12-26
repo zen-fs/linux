@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { fs } from '@zenfs/core';
-import { O_DIRECTORY, O_RDONLY } from '@zenfs/core/constants';
+import { O_DIRECTORY, O_RDONLY, O_RDWR } from '@zenfs/core/constants';
+import type { DeviceMapping } from '@zenfs/linux';
 import { execve, Process, Signal, spawn } from '@zenfs/linux';
 import { MapFlag, MremapFlag, read_dirents } from '@zenfs/linux/uapi/abi';
-import { Errno } from 'kerium';
+import { Errno, withErrno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
 import { before, suite, test } from 'node:test';
-import { boot, make_process } from './common.ts';
+import { boot, make_process, register_device } from './common.ts';
 import type { Call } from './guest/wasm.ts';
 import { process_program } from './guest/process.ts';
 import { assemble, run_program, start_program } from './guest/wasm.ts';
@@ -287,6 +288,51 @@ suite('Memory', () => {
 		);
 		assert.deepEqual(results, [opened, wasm_page, opened + 1, 4, 4, -Errno.ENODEV, -Errno.ENODEV, -Errno.EINVAL, -Errno.EBADF]);
 		assert.deepEqual([...memory.subarray(scratch + 64, scratch + 68)], [2, 2, 0, 0]);
+	});
+
+	test('devices', async () => {
+		const areas: DeviceMapping[] = [];
+		let closed = 0;
+		const { path } = register_device('mapped', {
+			mmap(file, area) {
+				if (area.offset) throw withErrno('EINVAL');
+				areas.push(area);
+				area.memory.set([1, 2, 3, 4]);
+				return () => void closed++;
+			},
+			ioctl: { 0x1234: () => void areas[0].memory.fill(9, 0, 2) },
+			release: () => void closed++,
+		});
+
+		const { results, memory } = await run(
+			[
+				{ name: 'SYS_open', args: [scratch, O_RDWR, 0] },
+				map(page, MapFlag.Shared, opened),
+				map(page, MapFlag.Shared, opened, page),
+				{ name: 'SYS_ioctl', args: [opened, 0x1234, 0] },
+				{ name: 'SYS_mremap', args: [wasm_page, page, 2 * page, MremapFlag.MayMove] },
+				{ name: 'SYS_munmap', args: [wasm_page, 2 * page] },
+				{ name: 'SYS_close', args: [opened] },
+				{ name: 'SYS_open', args: [scratch + 32, 0o102, 0o644] },
+				{ name: 'SYS_write', args: [opened, wasm_page, 4] },
+				{ name: 'SYS_munmap', args: [wasm_page, page] },
+				{ name: 'SYS_pread64', args: [opened, scratch + 64, 4, 0n] },
+			],
+			memory_with({ [scratch]: path, [scratch + 32]: '/from_device' })
+		);
+		assert.deepEqual(results, [opened, wasm_page, -Errno.EINVAL, 0, -Errno.EINVAL, -Errno.EINVAL, 0, opened, 4, 0, 4]);
+		assert.deepEqual([...memory.subarray(scratch + 64, scratch + 68)], [9, 9, 3, 4]);
+		assert.deepEqual([areas[0].memory.byteLength, areas[0].shared, closed], [page, true, 2]);
+	});
+
+	test('devices are let go of when a program exits', async () => {
+		const events: string[] = [];
+		const { path } = register_device('mapped_at_exit', {
+			mmap: () => () => void events.push('closed'),
+			release: () => void events.push('released'),
+		});
+		await run([{ name: 'SYS_open', args: [scratch, O_RDWR, 0] }, map(page, MapFlag.Shared, opened)], memory_with({ [scratch]: path }));
+		assert.deepEqual(events, ['closed', 'released']);
 	});
 
 	test('reads bigger than the region', async () => {

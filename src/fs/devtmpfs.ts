@@ -51,6 +51,16 @@ export interface DeviceIoctlContext extends IoctlContext {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type DeviceIoctl<PrivateData = any> = (context: DeviceIoctlContext, file: DeviceFile<PrivateData>, ...args: any[]) => any;
 
+/** Memory of a program that is mapped to a device, i.e. `struct vm_area_struct` */
+export interface DeviceMapping {
+	/** The memory itself, which is zeroed at first. The program sees every change to it, and the other way around. */
+	readonly memory: Uint8Array;
+	/** What part of the device is mapped, in bytes. Drivers can give this any meaning. */
+	readonly offset: number;
+	/** Whether changes are for the device and not only for the program, i.e. `VM_SHARED` */
+	readonly shared: boolean;
+}
+
 /**
  * The operations a device driver provides, like Linux's `struct file_operations`.
  *
@@ -88,6 +98,12 @@ export interface FileOperations<PrivateData = any> {
 	 * This takes care of `O_NONBLOCK` itself.
 	 */
 	read_ready?: (file: DeviceFile<PrivateData>, count: number) => boolean;
+	/**
+	 * Use part of the memory of a program for the device, i.e. `f_op->mmap` along with `get_unmapped_area`.
+	 * Memory that the device already has can't be mapped, so this has to work with what it is given for as long as the mapping is there.
+	 * @returns what to call once the mapping is gone, i.e. `vm_ops->close`
+	 */
+	mmap?: (file: DeviceFile<PrivateData>, area: DeviceMapping) => void | (() => void);
 	/** By command. One with a size of 0 handles every size of it, see `_IOC` in `uapi/ioctl`. */
 	ioctl?: Record<number, DeviceIoctl<PrivateData>>;
 }

@@ -29,7 +29,16 @@ export class ProcessMemory extends WebAssemblyMemory implements GuestMemory {
 		this.map = sections;
 	}
 
-	/** Copy everything for another process, i.e. `dup_mm` */
+	/** What is mapped to devices, by address */
+	protected readonly device_areas = new Map<number, { length: number; close: () => void }>();
+
+	/** Let go of every device, i.e. `exit_mmap` */
+	public release(): void {
+		for (const { close } of this.device_areas.values()) close();
+		this.device_areas.clear();
+	}
+
+	/** Copy everything for another process, i.e. `dup_mm`. What is mapped to a device is only a copy there. */
 	public duplicate(): { memory: SharedArrayBuffer; sections: Section[] } {
 		const memory = new SharedArrayBuffer(this.byteLength);
 		new Uint8Array(memory).set(new Uint8Array(this.buffer));
@@ -83,8 +92,10 @@ export class ProcessMemory extends WebAssemblyMemory implements GuestMemory {
 		if (file) {
 			if (file.flag & O_WRONLY) throw withErrno('EACCES');
 
+			if (file instanceof DeviceHandle) return this.map_device(page_align(length), type, file, offset);
+
 			// Nothing can make changes to a file show up in linear memory, or the other way around
-			const can_copy = (file.inode.mode & S_IFMT) == S_IFREG && !(file instanceof DeviceHandle) && !(file.fs instanceof KernelFS);
+			const can_copy = (file.inode.mode & S_IFMT) == S_IFREG && !(file.fs instanceof KernelFS);
 			if (type == MapFlag.Shared || !can_copy) throw withErrno('ENODEV');
 		}
 
@@ -101,9 +112,41 @@ export class ProcessMemory extends WebAssemblyMemory implements GuestMemory {
 		return address;
 	}
 
+	protected map_device(length: number, type: MapFlag, handle: DeviceHandle, offset: number): number {
+		const { file } = handle;
+		if (!file.ops.mmap) throw withErrno('ENODEV');
+
+		const address = this.alloc(length).valueOf();
+		const memory = this.range(address, length).fill(0);
+
+		let closed: void | (() => void);
+		try {
+			closed = file.ops.mmap(file, { memory, offset, shared: type == MapFlag.Shared });
+		} catch (error) {
+			this.free(address);
+			throw error;
+		}
+
+		// The device stays open for as long as it is mapped
+		handle.ref();
+		this.device_areas.set(address, {
+			length,
+			close() {
+				closed?.();
+				handle.closeSync();
+			},
+		});
+		return address;
+	}
+
 	public munmap(address: number, length: number): void {
 		if (address % pageSize || length <= 0) throw withErrno('EINVAL');
+
+		const area = this.device_areas.get(address >>> 0);
+		if (area && area.length != page_align(length)) throw withErrno('EINVAL');
 		this.free(address >>> 0, page_align(length));
+		this.device_areas.delete(address >>> 0);
+		area?.close();
 	}
 
 	/** @returns where the mapping is now */
@@ -111,7 +154,7 @@ export class ProcessMemory extends WebAssemblyMemory implements GuestMemory {
 		const old_size = page_align(old_length);
 		const size = page_align(length);
 		if (address % pageSize || old_size <= 0 || size <= 0 || flags & MremapFlag.Fixed) throw withErrno('EINVAL');
-		if (this.map[address >>> 0]?.size !== old_size) throw withErrno('EINVAL');
+		if (this.map[address >>> 0]?.size !== old_size || this.device_areas.has(address >>> 0)) throw withErrno('EINVAL');
 		if (size > old_size && !(flags & MremapFlag.MayMove)) throw withErrno('ENOMEM');
 
 		const moved = this.realloc(address >>> 0, size).valueOf();

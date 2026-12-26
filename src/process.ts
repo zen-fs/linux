@@ -436,6 +436,8 @@ export class Process {
 
 		this.thread?.kill();
 		this.thread = undefined;
+		this.mm?.release();
+		this.mm = undefined;
 		this.stopped = false;
 		this.continue_wait.wake_up();
 		this.sigwait.wake_up();
