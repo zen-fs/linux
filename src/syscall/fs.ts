@@ -8,12 +8,13 @@ import { dupFD, fromFD, toFD } from '@zenfs/core/vfs/file';
 import { ioctlSync } from '@zenfs/core/vfs/ioctl';
 import * as vfs from '@zenfs/core/vfs/sync';
 import * as xattr from '@zenfs/core/vfs/xattr';
-import type { FsxattrFields, StatFsFields, Termios } from '@zenfs/linux/uapi/abi';
-import { capabilityXattr, FsSysfsPath, Fsxattr, Ioctl, Stat, StatFs, TermiosAbi, Whence, Winsize, write_dirents } from '@zenfs/linux/uapi/abi';
+import type { StatFsFields } from '@zenfs/linux/uapi/abi';
+import { capabilityXattr, Ioctl, Stat, StatFs, Whence, write_dirents } from '@zenfs/linux/uapi/abi';
+import type { IoctlLayout } from '@zenfs/linux/uapi/ioctl';
+import { _IOC_SIZE, ioctl_layout, ioctl_size } from '@zenfs/linux/uapi/ioctl';
 import { withErrno } from 'kerium';
 import { encodeUTF8 } from 'utilium';
 import { Cap, require_capable } from '../capability.js';
-import type { WinSize } from '../drivers/tty/index.js';
 import type { DeviceFileWithOps } from '../fs/devtmpfs.js';
 import { DevTmpFS, EPOLLIN, EPOLLOUT } from '../fs/devtmpfs.js';
 import { KernelFS } from '../fs/kernfs.js';
@@ -138,49 +139,33 @@ define_syscall('dup2', (proc, oldfd, newfd) => {
 	return newfd;
 });
 
-/**
- * The ioctls whose answer is a structure rather than a number, i.e. the ones Linux gives an out
- * pointer. The return value can only carry a number, so these leave theirs in the region instead.
- */
-const ioctl_answers: Record<number, (into: Uint8Array, value: never) => number> = {
-	[Ioctl.TIOCGWINSZ]: (into, value: WinSize) => {
-		into.fill(0, 0, Winsize.size);
-		const size = new Winsize(into.buffer, into.byteOffset);
-		size.row = value.rows;
-		size.col = value.cols;
-		return Winsize.size;
-	},
-	[Ioctl.TCGETS]: (into, value: Termios) => {
-		into.fill(0, 0, TermiosAbi.size);
-		Object.assign(new TermiosAbi(into.buffer, into.byteOffset), value);
-		return TermiosAbi.size;
-	},
-	[Ioctl.FSGETXATTR]: (into, value: FsxattrFields) => {
-		into.fill(0, 0, Fsxattr.size);
-		Object.assign(new Fsxattr(into.buffer, into.byteOffset), value);
-		return Fsxattr.size;
-	},
-	[Ioctl.GETFSSYSFSPATH]: (into, value: string) => {
-		into.fill(0, 0, FsSysfsPath.size);
-		new FsSysfsPath(into.buffer, into.byteOffset).path = value;
-		return FsSysfsPath.size;
-	},
-};
+function ioctl_argument(request: Ioctl, argument: IoctlLayout['argument'], arg: unknown): unknown {
+	const value = arg instanceof Uint8Array && typeof argument == 'object' ? argument.decode(arg) : arg;
+	if (request != Ioctl.TIOCSPGRP) return value;
 
-function ioctl_argument(request: Ioctl, arg: unknown): unknown {
-	if (request != Ioctl.TIOCSPGRP) return arg;
-
-	const target = processes.get(arg as number);
+	const target = processes.get(value as number);
 	if (!target) throw withErrno('ESRCH');
 	return target;
 }
 
 define_syscall('ioctl', (proc, fd, request, arg) => {
-	const ioctl = ioctlSync as unknown as (this: FSContext, fd: number, command: number, ...args: unknown[]) => unknown;
-	const value = ioctl.call(proc.context, fd, request, ioctl_argument(request, arg));
+	const { argument, answer, returns } = ioctl_layout(request) ?? {};
 
-	const answer = ioctl_answers[request];
-	if (answer) return thread_of(proc).filled(answer(thread_of(proc).region, value as never));
+	const ioctl = ioctlSync as unknown as (this: FSContext, fd: number, command: number, ...args: unknown[]) => unknown;
+	const value = ioctl.call(proc.context, fd, request, ioctl_argument(request, argument, arg));
+
+	if (answer) {
+		const into = thread_of(proc).region.subarray(0, ioctl_size(request, answer));
+		into.fill(0);
+		const length = answer.encode(value, into);
+		thread_of(proc).filled(length);
+		return returns?.(length, value) ?? 0;
+	}
+
+	if (value instanceof Uint8Array) {
+		thread_of(proc).put(value.subarray(0, _IOC_SIZE(request) || undefined));
+		return 0;
+	}
 
 	return typeof value == 'number' ? value : 0;
 });

@@ -394,10 +394,7 @@ export class VfsCapData extends struct('vfs_cap_data', {
 /** What a file says its program may have */
 export type FileCapabilities = Pick<VfsCapData, 'permitted' | 'inheritable' | 'effective'>;
 
-/**
- * The terminal ioctls, from `<asm-generic/ioctls.h>`.
- * These are the ones with an answer that doesn't fit in the return value.
- */
+/** The terminal ioctls, from `<asm-generic/ioctls.h>`, and the file system ones. */
 export const enum Ioctl {
 	TCGETS = 0x5401,
 	TCSETS = 0x5402,
@@ -585,6 +582,7 @@ export interface Syscalls {
 	fdatasync(fd: number): number;
 	dup(fd: number): number;
 	dup2(oldfd: number, newfd: number): number;
+	/** Leaves the answer in the region, for a command that has one. See `./ioctl.js` for what each takes and gives. */
 	ioctl(fd: number, request: number, arg: unknown): number;
 
 	// Metadata. These leave a `struct stat` in the region.

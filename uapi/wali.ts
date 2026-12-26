@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { Errno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
-import { capabilityVersion, CapData, CapHeader, Ioctl, TermiosAbi, Winsize } from './abi.js';
+import { capabilityVersion, CapData, CapHeader } from './abi.js';
 import type { Syscalls } from './abi.js';
 import { pending, returned, syscall_raw } from './base.js';
+import type { GuestMemory } from './ioctl.js';
+import { gather_ioctl, scatter_ioctl } from './ioctl.js';
 import { environ, argv as get_argv, getpid } from './process.js';
 
 /** The flags `__get_init_envfile` needs to leave the environment somewhere musl can read it */
@@ -62,6 +64,14 @@ function read_at(ptr: number, length: number): Uint8Array {
 	sync();
 	return bytes.slice(ptr, ptr + length);
 }
+
+const linear_memory: GuestMemory = {
+	read: read_at,
+	write(pointer, data) {
+		sync();
+		bytes.set(data, pointer);
+	},
+};
 
 function struct_at<T>(Type: { new (buffer: ArrayBufferLike, offset: number): T; size: number }, ptr: number): T {
 	const copy = read_at(ptr, Type.size);
@@ -241,21 +251,12 @@ export const wali = {
 	SYS_dup: (fd: number) => sys('dup', fd),
 	SYS_dup2: (from: number, to: number) => sys('dup2', from, to),
 	SYS_fcntl: (fd: number, cmd: number) => (cmd == 0 ? sys('dup', fd) : 0n),
-	SYS_ioctl: (fd: number, request: Ioctl, ptr: number) => {
-		const value = syscall_raw('ioctl', fd, request, ioctl_argument(request, ptr));
-		if (value < 0) return BigInt(value);
+	SYS_ioctl: (fd: number, request: number, ptr: number) => {
+		// Wasm hands over an `i32`, so the numbers with the top bit set arrive negative
+		const command = request >>> 0;
 
-		if (request == Ioctl.TCGETS || request == Ioctl.TIOCGWINSZ) {
-			give(ptr);
-			return 0n;
-		}
-
-		if (ptr && (request == Ioctl.TIOCGPGRP || request == Ioctl.FIONREAD || request == Ioctl.TIOCOUTQ)) {
-			sync();
-			view.setInt32(ptr, value, true);
-			return 0n;
-		}
-
+		const value = syscall_raw('ioctl', fd, command, gather_ioctl(command, ptr, linear_memory));
+		if (value >= 0) scatter_ioctl(command, ptr, returned, linear_memory);
 		return BigInt(value);
 	},
 
@@ -569,32 +570,6 @@ function filled_at<K extends keyof Syscalls>(name: K, ptr: number, ...args: Para
 function at(dirfd: number, path: number, call: () => bigint): bigint {
 	if (dirfd != AT_FDCWD && !getString(path).startsWith('/')) return -BigInt(Errno.ENOSYS);
 	return call();
-}
-
-/**
- * What to hand the kernel for an `ioctl` that carries a structure in.
- *
- * The syscall takes a value rather than a pointer, so these are read out of linear memory here.
- * Anything that only answers, or answers with a number, has nothing to pass along.
- */
-function ioctl_argument(request: Ioctl, ptr: number): unknown {
-	if (request == Ioctl.TCFLSH) return ptr;
-
-	if (!ptr) return undefined;
-	sync();
-
-	switch (request) {
-		case Ioctl.TCSETS:
-		case Ioctl.TCSETSW:
-		case Ioctl.TCSETSF:
-			return { ...struct_at(TermiosAbi, ptr) };
-		case Ioctl.TIOCSWINSZ:
-			return { ...struct_at(Winsize, ptr) };
-		case Ioctl.TIOCSPGRP:
-			return view.getInt32(ptr, true);
-		default:
-			return undefined;
-	}
 }
 
 const POLLIN = 1,

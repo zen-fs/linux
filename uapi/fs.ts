@@ -9,6 +9,7 @@ import { decodeUTF8 } from 'utilium';
 import type { DirentFields, Termios, Whence } from './abi.js';
 import { Ioctl, read_dirents, Stat, StatFs, TermiosAbi, Winsize } from './abi.js';
 import { copyOut, returned, syscall, syscall_64 } from './base.js';
+import { ioctl_layout } from './ioctl.js';
 
 export function open(path: string, flags: number, mode: number = 0o644): number {
 	return syscall('open', path, flags, mode);
@@ -64,11 +65,13 @@ export function dup2(oldfd: number, newfd: number): number {
 }
 
 /**
- * An ioctl whose answer is a number. The ones that answer with a structure have their own wrappers,
- * since the return value can't carry one.
+ * @param arg a value, or the bytes of one
+ * @returns what the command answers with, or what it returned when it has no answer
  */
-export function ioctl(fd: number, request: number, arg?: unknown): number {
-	return syscall('ioctl', fd, request, arg);
+export function ioctl<Answer = number>(fd: number, request: number, arg?: unknown): Answer {
+	const value = syscall('ioctl', fd, request, arg);
+	const codec = ioctl_layout(request)?.answer;
+	return (codec && returned.byteLength ? codec.decode(returned.slice()) : value) as Answer;
 }
 
 /** `tcgetattr`, i.e. `TCGETS` */
