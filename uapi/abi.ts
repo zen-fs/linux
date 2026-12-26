@@ -6,6 +6,7 @@
 import type { Type } from 'memium';
 import { array, FieldBuilder, packed, primitive, registerType, struct, types as t } from 'memium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
+import type { EpollEventFields, EpollOp } from './event.js';
 import type { Message } from './socket.js';
 
 /**
@@ -710,6 +711,9 @@ export enum Clock {
 	RealtimeCoarse = 5,
 	MonotonicCoarse = 6,
 	Boottime = 7,
+	RealtimeAlarm = 8,
+	BoottimeAlarm = 9,
+	Tai = 11,
 }
 
 /** Commands of `futex`, and the flag they can have */
@@ -954,6 +958,26 @@ export interface Syscalls {
 	sigaction(signal: number, caught: boolean): number;
 	poll(fds: readonly { fd: number; events: number }[], timeout: number): number;
 	pipe(flags: number): number;
+
+	// Events
+	/** @param flags some of `EventFdFlag` */
+	eventfd(count: number, flags: number): number;
+	/** @param flags some of `TimerFdFlag` */
+	timerfd_create(clock: Clock, flags: number): number;
+	/**
+	 * Leaves what the timer was set to in the region, like `setitimer`
+	 * @param flags some of `TimerFlag`
+	 * @param value when the timer goes off in milliseconds, or 0 to disarm it
+	 * @param interval how long it takes to go off again after that in milliseconds, or 0 if it doesn't
+	 */
+	timerfd_settime(fd: number, flags: number, value: number, interval: number): number;
+	timerfd_gettime(fd: number): number;
+	/** @param flags `O_CLOEXEC` or 0 */
+	epoll_create(flags: number): number;
+	/** @param event what to wait for, and what to give back when it happens */
+	epoll_ctl(fd: number, op: EpollOp, target: number, event?: EpollEventFields): number;
+	/** @param timeout in milliseconds, or -1 to wait forever @returns how many `struct epoll_event` it left in the region */
+	epoll_wait(fd: number, count: number, timeout: number): number;
 
 	// Sockets. An address is the bytes of a `sockaddr`.
 	/** @param type can have `SOCK_NONBLOCK` and `SOCK_CLOEXEC` in it */

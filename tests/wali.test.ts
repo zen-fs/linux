@@ -133,6 +133,32 @@ suite('Syscalls', () => {
 		);
 	});
 
+	test('waiting for events', async () => {
+		const setting = new Uint8Array(new BigInt64Array([0n, 0n, 0n, 1_000_000n]).buffer);
+		const event = Uint8Array.of(1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8);
+		const data = new Uint8Array(1024);
+		data.set(setting, scratch);
+		data.set(event, scratch + 32);
+
+		const { results, memory } = await run(
+			[
+				{ name: 'SYS_timerfd_create', args: [1, 0] },
+				{ name: 'SYS_timerfd_settime', args: [opened, 0, scratch, 0] },
+				{ name: 'SYS_epoll_create1', args: [0] },
+				{ name: 'SYS_epoll_ctl', args: [opened + 1, 1, opened, scratch + 32] },
+				{ name: 'SYS_epoll_pwait', args: [opened + 1, 512, 4, -1, 0, 8] },
+				{ name: 'SYS_read', args: [opened, 600, 8] },
+				{ name: 'SYS_timerfd_gettime', args: [opened, 512 + 32] },
+			],
+			data
+		);
+
+		assert.deepEqual(results, [opened, 0, opened + 1, 0, 1, 8, 0]);
+		assert.deepEqual(memory.slice(512, 512 + 12), event);
+		assert.equal(memory[600], 1);
+		assert.ok(memory.subarray(544, 544 + 32).every(byte => !byte));
+	});
+
 	test('paths relative to a directory', async () => {
 		fs.mkdirSync('/relative/inner', { recursive: true });
 		fs.writeFileSync('/relative/inner/file', 'two');

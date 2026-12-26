@@ -248,8 +248,11 @@ define_syscall('write', async (proc, fd, data, position) => {
 		handle.file.ops.job_control?.(handle.file, proc, true);
 		const interrupted = watch_interrupts(proc);
 
+		const { write_ready } = handle.file.ops;
+		const can_start = write_ready && ((): boolean => write_ready(handle.file, data));
+
 		while (true) {
-			await wait_ready(proc, handle, EPOLLOUT);
+			await wait_ready(proc, handle, EPOLLOUT, can_start);
 
 			try {
 				return await handle.write(data, 0, data.byteLength, start);

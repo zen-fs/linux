@@ -8,6 +8,7 @@ import type { Process } from '../process.js';
 import { kill, processes } from '../process.js';
 import { signal_of } from '../signal.js';
 import { init_uts, set_domainname, set_hostname } from '../uts.js';
+import { give_setting } from './event.js';
 import { define_syscall, thread_of } from './table.js';
 
 define_syscall('getpid', proc => proc.pid);
@@ -37,17 +38,7 @@ define_syscall('execve', async (proc, path, argv, env) => {
 
 define_syscall('wait', (proc, pid) => proc.wait(pid));
 
-define_syscall('setitimer', (proc, which, value, interval) => {
-	const previous = proc.setitimer(which, value, interval);
-
-	const { region } = thread_of(proc);
-	const answer = new DataView(region.buffer, region.byteOffset);
-	answer.setFloat64(0, previous.value, true);
-	answer.setFloat64(8, previous.interval, true);
-	thread_of(proc).filled(16);
-
-	return 0;
-});
+define_syscall('setitimer', (proc, which, value, interval) => give_setting(proc, proc.setitimer(which, value, interval)));
 
 define_syscall('kill', (proc, pid, signal) => {
 	// Linux checks that the sender is allowed to signal the target; here every process is the same user

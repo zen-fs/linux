@@ -24,6 +24,9 @@ export class OpenDeviceFile implements DeviceFile {
 	/** Set while the driver is opening the file */
 	public opening?: Promise<void>;
 
+	/** What to call when the file is closed, which is how everything that waits for it stops */
+	public readonly closing = new Set<() => void>();
+
 	protected opened: boolean = false;
 
 	public constructor(
@@ -63,6 +66,7 @@ export class OpenDeviceFile implements DeviceFile {
 
 		if (!this.opened) return;
 		this.opened = false;
+		for (const closed of [...this.closing]) closed();
 
 		const failed = (error: unknown): void => void err(`${this.path}: failed to release: ${String(error)}`);
 

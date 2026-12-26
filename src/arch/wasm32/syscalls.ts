@@ -27,6 +27,7 @@ import {
 	Stat,
 	ulong,
 } from '@zenfs/linux/uapi/abi';
+import { EpollEvent, EpollOp, TimerFlag } from '@zenfs/linux/uapi/event';
 import type { GuestMemory } from '@zenfs/linux/uapi/ioctl';
 import { gather_ioctl, scatter_ioctl } from '@zenfs/linux/uapi/ioctl';
 import { read_received, Timeval } from '@zenfs/linux/uapi/socket';
@@ -36,8 +37,10 @@ import { decodeUTF8, encodeUTF8 } from 'utilium';
 import { setgid, setgroups, setregid, setresgid, setresuid, setreuid, setuid } from '../../cred.js';
 import { decode_dev } from '../../device.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI } from '../../fs/devtmpfs.js';
+import { epoll_wait } from '../../fs/eventpoll.js';
 import { fget } from '../../fs/file.js';
 import { KernelFS } from '../../fs/kernfs.js';
+import { timerfd_gettime, timerfd_settime } from '../../fs/timerfd.js';
 import type { ProcessMemory } from '../../mm/nommu.js';
 import { execve } from '../../fs/exec.js';
 import { fork } from '../../fork.js';
@@ -179,6 +182,26 @@ function put_sigset(memory: ProcessMemory, pointer: number, size: number, mask: 
 	const set = new DataView(new ArrayBuffer(sigset_size));
 	set.setUint32(0, mask >>> 1, true);
 	memory.write(pointer, new Uint8Array(set.buffer, 0, size));
+}
+
+/** How `pselect6` gets a `sigset_t`, i.e. `struct sigset_argpack` with 64-bit members */
+class SigsetArgument extends struct('sigset_argpack', { mask: ulong, size: ulong }) {}
+
+/** Do something that waits while blocking other signals, i.e. `set_user_sigmask` and `restore_saved_sigmask_unless` */
+async function with_sigmask<T>(proc: Process, pointer: number, size: number, wait: () => Promise<T>): Promise<T> {
+	if (!pointer) return await wait();
+
+	const mask = get_sigset(memory_of(proc), pointer, size);
+	const previous = proc.blocked;
+	proc.set_blocked(mask);
+
+	try {
+		return await wait();
+	} finally {
+		// A handler runs with the new mask, and puts the old one back when it is done
+		if (proc.thread?.pending_signals) proc.saved_mask = previous;
+		else proc.set_blocked(previous);
+	}
 }
 
 /** The memory of a process, which it has as long as it can make these syscalls */
@@ -536,6 +559,12 @@ function put_itimerspec(memory: ProcessMemory, pointer: number, { value, interva
 	Object.assign(setting.interval, timespec_of(interval));
 }
 
+function read_itimerspec(memory: ProcessMemory, pointer: number): TimerSetting {
+	const { value, interval } = memory.struct(Itimerspec, pointer);
+	for (const { sec, nsec } of [value, interval]) if (sec < 0 || nsec < 0 || nsec >= 1e9) throw withErrno('EINVAL');
+	return { value: time_of(value), interval: time_of(interval) };
+}
+
 function timer_settime(proc: Process, id: number, flags: number, pointer: number, old_pointer: number): number {
 	const memory = memory_of(proc);
 	const previous = timer_of(proc, id).set(flags, read_itimerspec(memory, pointer));
@@ -554,12 +583,6 @@ async function sleep(proc: Process, duration: number, remaining: number): Promis
 	} catch (error) {
 		if (remaining) {
 			Object.assign(memory.struct(Timespec, remaining), timespec_of(Math.max(0, end - Date.now())));
-function read_itimerspec(memory: ProcessMemory, pointer: number): TimerSetting {
-	const { value, interval } = memory.struct(Itimerspec, pointer);
-	for (const { sec, nsec } of [value, interval]) if (sec < 0 || nsec < 0 || nsec >= 1e9) throw withErrno('EINVAL');
-	return { value: time_of(value), interval: time_of(interval) };
-}
-
 		}
 		throw error;
 	}
@@ -645,6 +668,13 @@ async function do_select(proc: Process, count: number, pointers: number[], timeo
 		}
 	}
 	return ready;
+}
+
+async function do_epoll_wait(proc: Process, fd: number, pointer: number, count: number, timeout: number): Promise<number> {
+	const memory = memory_of(proc);
+	const events = await epoll_wait(proc, fd, count, timeout);
+	for (const [i, event] of events.entries()) Object.assign(memory.struct(EpollEvent, pointer + i * EpollEvent.size), event);
+	return events.length;
 }
 
 function capabilities_header(proc: Process, pointer: number): CapHeader {
@@ -735,9 +765,42 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		return value;
 	},
 	SYS_poll: do_poll,
-	SYS_ppoll: (proc, fds, count, timeout) => do_poll(proc, fds, count, timeout_of(proc, Timespec, timeout)),
+	SYS_ppoll: (proc, fds, count, timeout, mask, size) =>
+		with_sigmask(proc, mask, size, () => do_poll(proc, fds, count, timeout_of(proc, Timespec, timeout))),
 	SYS_select: (proc, count, read, write, except, timeout) => do_select(proc, count, [read, write, except], timeout_of(proc, Timeval, timeout)),
-	SYS_pselect6: (proc, count, read, write, except, timeout) => do_select(proc, count, [read, write, except], timeout_of(proc, Timespec, timeout)),
+	SYS_pselect6(proc, count, read, write, except, timeout, signals) {
+		const { mask, size } = signals ? memory_of(proc).struct(SigsetArgument, signals) : { mask: 0, size: 0 };
+		return with_sigmask(proc, mask, size, () => do_select(proc, count, [read, write, except], timeout_of(proc, Timespec, timeout)));
+	},
+
+	// Events
+	SYS_eventfd: (proc, count) => ksys(proc, 'eventfd', count, 0),
+	SYS_eventfd2: (proc, count, flags) => ksys(proc, 'eventfd', count, flags),
+	SYS_timerfd_create: (proc, clock, flags) => ksys(proc, 'timerfd_create', clock, flags),
+	SYS_timerfd_settime(proc, fd, flags, pointer, old_pointer) {
+		const memory = memory_of(proc);
+		const previous = timerfd_settime(proc, fd, flags, read_itimerspec(memory, pointer));
+		if (old_pointer) put_itimerspec(memory, old_pointer, previous);
+		return 0;
+	},
+	SYS_timerfd_gettime(proc, fd, pointer) {
+		put_itimerspec(memory_of(proc), pointer, timerfd_gettime(proc, fd));
+		return 0;
+	},
+	SYS_epoll_create(proc, size) {
+		if (size <= 0) throw withErrno('EINVAL');
+		return ksys(proc, 'epoll_create', 0);
+	},
+	SYS_epoll_create1: (proc, flags) => ksys(proc, 'epoll_create', flags),
+	SYS_epoll_ctl(proc, epfd, op: EpollOp, fd, pointer) {
+		const { events, data } = op == EpollOp.Delete ? { events: 0, data: 0n } : memory_of(proc).struct(EpollEvent, pointer);
+		return ksys(proc, 'epoll_ctl', epfd, op, fd, { events, data });
+	},
+	SYS_epoll_wait: do_epoll_wait,
+	SYS_epoll_pwait: (proc, fd, pointer, count, timeout, mask, size) =>
+		with_sigmask(proc, mask, size, () => do_epoll_wait(proc, fd, pointer, count, timeout)),
+	SYS_epoll_pwait2: (proc, fd, pointer, count, timeout, mask, size) =>
+		with_sigmask(proc, mask, size, () => do_epoll_wait(proc, fd, pointer, count, timeout_of(proc, Timespec, timeout))),
 
 	// Metadata
 	SYS_stat: (proc, path, pointer) => fill(proc, pointer, 'stat', path_of(proc, path)),
@@ -934,7 +997,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_nanosleep: (proc, pointer, remaining) => sleep(proc, time_of(memory_of(proc).struct(Timespec, pointer)), remaining),
 	SYS_clock_nanosleep(proc, clock, flags, pointer, remaining) {
 		const time = time_of(memory_of(proc).struct(Timespec, pointer));
-		if (!(flags & TIMER_ABSTIME)) return sleep(proc, time, remaining);
+		if (!(flags & TimerFlag.Absolute)) return sleep(proc, time, remaining);
 
 		return sleep(proc, Math.max(0, time - clock_now(clock)), 0);
 	},
@@ -1009,20 +1072,12 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		put_sigset(memory_of(proc), pointer, size, proc.held);
 		return 0;
 	},
-	async SYS_rt_sigsuspend(proc, pointer, size) {
-		const mask = get_sigset(memory_of(proc), pointer, size);
+	SYS_rt_sigsuspend(proc, pointer, size) {
 		const interrupted = watch_interrupts(proc);
-		const previous = proc.blocked;
-		proc.set_blocked(mask);
-
-		try {
+		return with_sigmask(proc, pointer, size, async () => {
 			await wait_event_any([], interrupted, proc);
 			throw withErrno('EINTR');
-		} finally {
-			// A handler runs with the new mask, and puts the old one back when it is done
-			if (thread_of(proc).pending_signals) proc.saved_mask = previous;
-			else proc.set_blocked(previous);
-		}
+		});
 	},
 	SYS_pause: proc => wait_event_any([], () => false, proc).then(nothing),
 	/** Handlers run on the usual stack */

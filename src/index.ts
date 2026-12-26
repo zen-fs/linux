@@ -13,6 +13,7 @@ export * from './uts.js';
 export * from './wait.js';
 
 export * from './syscall/table.js';
+import './syscall/event.js';
 import './syscall/fs.js';
 import './syscall/net.js';
 import './syscall/proc.js';

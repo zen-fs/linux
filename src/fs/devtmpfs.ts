@@ -98,6 +98,8 @@ export interface FileOperations<PrivateData = any> {
 	 * This takes care of `O_NONBLOCK` itself.
 	 */
 	read_ready?: (file: DeviceFile<PrivateData>, count: number) => boolean;
+	/** Whether a write of `data` can go ahead, for devices where that isn't the same as `EPOLLOUT` */
+	write_ready?: (file: DeviceFile<PrivateData>, data: Uint8Array) => boolean;
 	/**
 	 * Use part of the memory of a program for the device, i.e. `f_op->mmap` along with `get_unmapped_area`.
 	 * Memory that the device already has can't be mapped, so this has to work with what it is given for as long as the mapping is there.
