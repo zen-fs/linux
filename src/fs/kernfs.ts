@@ -2,6 +2,7 @@
 import type { CreationOptions, InodeLike } from '@zenfs/core';
 import { FileSystem, Inode, InodeFlags, Sync } from '@zenfs/core';
 import { S_IFDIR, S_IFLNK, S_IFREG } from '@zenfs/core/constants';
+import type { Handle } from '@zenfs/core/vfs/file';
 import { withErrno } from 'kerium';
 import { _throw, decodeUTF8, encodeUTF8 } from 'utilium';
 import { finish_nowait } from '../wait.js';
@@ -30,6 +31,8 @@ export interface KFSFile {
 export interface KFSLink {
 	readonly mode: number;
 	readonly contents: string;
+	/** The open file that the link is to, for one that isn't just a path, i.e. what `nd_jump_link` goes to */
+	readonly handle?: Handle;
 }
 
 /** How big a file says it is when nobody has worked out how big it is, i.e. `PAGE_SIZE` */
@@ -72,6 +75,12 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 		const entry = this.lookup(path);
 		if (!entry) throw withErrno('ENOENT');
 		return entry;
+	}
+
+	/** The open file that the link at `path` is to, if it is that kind of link */
+	public linked_handle(path: string): Handle | undefined {
+		const node = this._lookup(path);
+		return this.is_link(node) ? node.handle : undefined;
 	}
 
 	/**

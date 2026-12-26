@@ -49,7 +49,7 @@ import { fcntl, fcntl_lock } from '../fs/fcntl.js';
 import { DeviceHandle, fget } from '../fs/file.js';
 import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
-import { close_file, open_file } from '../fs/open.js';
+import { close_file, linked_handle, open_file } from '../fs/open.js';
 import { create_pipe } from '../fs/pipe.js';
 import { sock_from_file, sock_read, sock_write } from '../net/socket.js';
 import type { Process } from '../process.js';
@@ -101,7 +101,7 @@ define_syscall('open', async (proc, path, flags, mode) => {
 	const { handle, opening } = open_file(proc.context, path, { flag: flags, mode, allowDirectory });
 
 	try {
-		await opening;
+		if (opening) await interruptible(opening, proc);
 		if (interrupted()) throw withErrno('EINTR');
 	} catch (error) {
 		handle.closeSync();
@@ -404,6 +404,11 @@ define_syscall('pipe', (proc, flags) => {
 });
 
 function stat_path(proc: Process, path: string, lstat: boolean): number {
+	// A slash at the end means the directory that a link is to
+	lstat &&= !path.endsWith('/');
+	const linked = lstat ? undefined : linked_handle(proc.context, path);
+	if (linked) return give_stat(proc, linked.fs, linked.inode);
+
 	const inode = vfs.stat.call(proc.context, path, lstat);
 	return give_stat(proc, vfs.resolve(proc.context, path, lstat).fs, inode);
 }

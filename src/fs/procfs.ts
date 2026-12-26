@@ -2,6 +2,7 @@
 import type { FSContext } from '@zenfs/core';
 import { boundContexts, defaultContext } from '@zenfs/core';
 import { O_CLOEXEC } from '@zenfs/linux/uapi/abi';
+import type { Handle } from '@zenfs/core/vfs/file';
 import { withErrno } from 'kerium';
 import { cap_last, initial_capabilities } from '../capability.js';
 import { initConfig } from '../init.js';
@@ -30,7 +31,10 @@ export interface ProcFile {
  */
 export class ProcLink {
 	public readonly mode = 0o777;
-	public constructor(public readonly target: () => string) {}
+	public constructor(
+		public readonly target: () => string,
+		public readonly handle?: Handle
+	) {}
 
 	public get contents(): string {
 		return this.target();
@@ -101,7 +105,7 @@ class FdDir extends ProcDir {
 		const handle = this.ctx.descriptors.get(Number(name));
 		if (!handle || !/^\d+$/.test(name)) return;
 
-		return new ProcLink(() => handle.path);
+		return new ProcLink(() => handle.path, handle);
 	}
 
 	public keys(): Iterable<string> {
