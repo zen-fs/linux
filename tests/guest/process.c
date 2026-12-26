@@ -155,7 +155,7 @@ static void test_signals(void) {
 	rt_sigprocmask(2, &set, 0, 8);
 	print("unblocked", counter);
 
-	on_signal(SIGUSR1, (void (*)(int))1, 0);
+	on_signal(SIGUSR1, (void (*)(int))-2, 0);
 	kill(getpid(), SIGUSR1);
 	print("ignored", counter);
 }

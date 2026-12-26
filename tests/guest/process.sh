@@ -7,8 +7,7 @@ built=$(mktemp)
 trap 'rm "$built"' EXIT
 
 # Exporting the table keeps `wasm-opt` from removing signal handlers, which nothing in the program calls.
-# A function at the start of the table would have the same pointer as `SIG_IGN`.
-clang --target=wasm32 -O1 -nostdlib -matomics -mbulk-memory -Wl,--shared-memory,--max-memory=16777216,--export-memory,--export-table,--table-base=2 process.c -o "$built"
+clang --target=wasm32 -O1 -nostdlib -matomics -mbulk-memory -Wl,--shared-memory,--max-memory=16777216,--export-memory,--export-table process.c -o "$built"
 ${WASM_OPT:-wasm-opt} --enable-threads --enable-bulk-memory --enable-mutable-globals --enable-sign-ext "$built" \
 	--asyncify --pass-arg=asyncify-imports@wali.SYS_fork,wali.sigsetjmp -Oz --strip-debug --strip-producers -o "$built"
 

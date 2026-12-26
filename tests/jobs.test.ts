@@ -9,6 +9,7 @@ import { decodeUTF8, encodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
 import { before, suite, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { SIG_IGN } from '@zenfs/linux/signal';
 import { boot, make_process, region_of, syscall } from './common.ts';
 import { assemble } from './guest/wasm.ts';
 
@@ -104,7 +105,7 @@ suite('Waiting', () => {
 
 	test('children nobody wants to wait for', async () => {
 		const parent = make_process();
-		parent.set_action(Signal.CHLD, { handler: 1, flags: 0, restorer: 0, mask: 0 });
+		parent.set_action(Signal.CHLD, { handler: SIG_IGN, flags: 0, restorer: 0, mask: 0 });
 		const child = make_process({ parent });
 		const waiting = parent.wait_child(-1);
 		child.exit();

@@ -65,7 +65,8 @@ export function signal_of(signal: SignalLike): Signal {
 }
 
 export const SIG_DFL = 0,
-	SIG_IGN = 1;
+	/** WALI's, since a function can be at 1 in the table of a program */
+	SIG_IGN = 0xfffffffe;
 
 /** What a program with linear memory wants done with a signal, i.e. `struct k_sigaction` */
 export interface SignalDisposition {
