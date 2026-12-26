@@ -20,7 +20,7 @@ import {
 	sock_shutdown,
 } from '../net/socket.js';
 import type { Process } from '../process.js';
-import { watch_interrupts } from '../wait.js';
+import { watch_thread } from '../wait.js';
 import { define_syscall, thread_of } from './table.js';
 
 /**
@@ -54,14 +54,14 @@ define_syscall('connect', (proc, fd, address) => sock_connect(socket_of(proc, fd
 define_syscall('listen', (proc, fd, backlog) => sock_listen(socket_of(proc, fd), backlog));
 
 define_syscall('accept', async (proc, fd, flags) => {
-	const interrupted = watch_interrupts(proc);
+	const replaced = watch_thread(proc);
 	const socket = socket_of(proc, fd);
 	assert_socket_flags(flags);
 
 	const accepted = await sock_accept(socket, proc);
 
 	try {
-		if (interrupted()) throw withErrno('EINTR');
+		if (replaced()) throw withErrno('EINTR');
 		thread_of(proc).put(sock_getname(accepted, true));
 	} catch (error) {
 		await sock_release(accepted);
@@ -74,14 +74,14 @@ define_syscall('accept', async (proc, fd, flags) => {
 define_syscall('sendmsg', (proc, fd, message, flags) => sock_sendmsg(socket_of(proc, fd), message, flags, proc));
 
 define_syscall('recvmsg', async (proc, fd, length, controllen, flags) => {
-	const interrupted = watch_interrupts(proc);
+	const replaced = watch_thread(proc);
 	const { region } = thread_of(proc);
 
 	const room = region.byteLength - ReceivedHeader.size - maxAddressSize - controllen;
 	if (length < 0 || controllen < 0 || room < 0) throw withErrno('EINVAL');
 
 	const message = await sock_recvmsg(socket_of(proc, fd), Math.min(length, room), flags, proc);
-	if (interrupted()) throw withErrno('EINTR');
+	if (replaced()) throw withErrno('EINTR');
 
 	if (message.control && message.control.byteLength > controllen) {
 		message.control = message.control.subarray(0, controllen);

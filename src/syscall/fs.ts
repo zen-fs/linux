@@ -26,7 +26,7 @@ import { create_pipe } from '../fs/pipe.js';
 import { sock_from_file, sock_read, sock_write } from '../net/socket.js';
 import type { Process } from '../process.js';
 import { processes } from '../process.js';
-import { interruptible, wait_event, wait_event_any, watch_interrupts } from '../wait.js';
+import { interruptible, wait_event, wait_event_any, watch_interrupts, watch_thread } from '../wait.js';
 import { define_syscall, thread_of } from './table.js';
 
 /** Leave a `struct stat` in the region, which is where `stat` and friends put their answer */
@@ -167,18 +167,19 @@ export async function ksys_read(proc: Process, fd: number, into: Uint8Array, pos
 
 	handle.assert_readable();
 	const interrupted = watch_interrupts(proc);
+	const replaced = watch_thread(proc);
 
 	const socket = sock_from_file(handle);
 	if (socket) {
 		const data = await sock_read(socket, length, proc);
-		if (interrupted()) throw withErrno('EINTR');
+		if (replaced()) throw withErrno('EINTR');
 		return give(data);
 	}
 
 	// The memory of processes is shared, which most web APIs refuse to fill
 	const buffer = new Uint8Array(length);
 	const got = await read_device(proc, handle, interrupted, buffer, start);
-	if (interrupted()) throw withErrno('EINTR');
+	if (replaced()) throw withErrno('EINTR');
 
 	return give(buffer.subarray(0, got));
 }
@@ -289,11 +290,11 @@ async function run_ioctl(proc: Process, fd: number, request: number, argument: u
 }
 
 define_syscall('ioctl', async (proc, fd, request, arg) => {
-	const interrupted = watch_interrupts(proc);
+	const replaced = watch_thread(proc);
 	const { argument, answer, returns, pointers, size } = ioctl_layout(request) ?? {};
 	const value = await run_ioctl(proc, fd, request, ioctl_argument(request, argument, arg));
 
-	if (interrupted()) throw withErrno('EINTR');
+	if (replaced()) throw withErrno('EINTR');
 
 	if (answer) {
 		// Where the answer goes is up to `pointers`, so the size of the argument says nothing about it

@@ -8,7 +8,7 @@
  */
 import { Errno, UV } from 'kerium';
 import type { InitMessage, Syscalls } from './abi.js';
-import { regionOffset, SyscallData, SyscallStatus } from './abi.js';
+import { ERESTARTSYS, regionOffset, SyscallData, SyscallStatus } from './abi.js';
 import { receive, send } from './port.js';
 
 /** The control block of this thread's shared page, once the kernel has handed it over */
@@ -54,16 +54,23 @@ receive(message => {
 	}
 });
 
-/**
- * Run the handlers for every signal in a pending mask.
- * The kernel raises these while the thread is blocked, so they run when it comes back up, the same
- * way Linux delivers a signal on the way back to userspace.
- */
-function deliver(pending: number): void {
+/** Runs the handlers of every signal that was raised @returns whether the syscall they interrupted should be made again */
+export type SignalDelivery = () => boolean;
+
+let deliver: SignalDelivery = () => {
+	const pending = Atomics.exchange(control!.signals, 0, 0);
+
 	for (let signal = 1; signal < 32; signal++) {
 		if (!(pending & (1 << signal))) continue;
 		for (const handler of [...(signalHandlers.get(signal) ?? [])]) handler(signal);
 	}
+
+	return !pending;
+};
+
+/** Handle signals some other way than with {@link on_signal} */
+export function set_signal_delivery(delivery: SignalDelivery): void {
+	deliver = delivery;
 }
 
 /** Ask to be told when a signal arrives. The kernel is told too, so it stops taking the default action. */
@@ -89,31 +96,52 @@ export function off_signal(signal: number, handler?: SignalHandler): void {
 
 let _nextId = 1;
 
-/** Enter the kernel and block until it is done, i.e. the `syscall` instruction */
+/** Syscalls that a signal always cuts short, even if the program asked for them to be restarted */
+const never_restarted = new Set([
+	...['SYS_poll', 'SYS_ppoll', 'SYS_select', 'SYS_pselect6', 'SYS_epoll_wait', 'SYS_epoll_pwait'],
+	...['SYS_nanosleep', 'SYS_clock_nanosleep', 'SYS_pause', 'SYS_rt_sigsuspend'],
+]);
+
+/** Make a syscall, and handle signals the way Linux does before going back to userspace */
 export function trap(name: string, args: unknown[]): bigint {
+	while (true) {
+		const result = enter_kernel(name, args, true);
+		const interrupted = result == -BigInt(ERESTARTSYS);
+
+		if (!interrupted && !Atomics.load(control!.signals, 0)) return result;
+
+		// Handlers can make syscalls of their own, which use the same region
+		const answer = returned.slice();
+		const handled = !!Atomics.load(control!.signals, 0);
+		const restart = deliver();
+
+		if (!interrupted || (handled && (!restart || never_restarted.has(name)))) {
+			returned = answer;
+			value = interrupted ? -BigInt(Errno.EINTR) : result;
+			return value;
+		}
+	}
+}
+
+/**
+ * Enter the kernel and block until it is done, i.e. the `syscall` instruction.
+ * @param interruptible whether signals that arrived since the last syscall come first
+ */
+export function enter_kernel(name: string, args: unknown[], interruptible: boolean): bigint {
 	if (!control) throw UV('ENOSYS', { syscall: name });
 
 	const id = _nextId++;
 	control.id = id;
 	control.length = 0;
-	control.signals = 0;
 	Atomics.store(control.status, 0, SyscallStatus.Pending);
 
-	send({ $: 'syscall', id, name, args, sync: true });
+	send({ $: 'syscall', id, name, args, sync: true, interruptible });
 
 	// `not-equal` means the kernel answered before we got here, so either way the page has the result
 	Atomics.wait(control.status, 0, SyscallStatus.Pending);
 
 	value = control.value;
 	returned = new Uint8Array(control.buffer, regionOffset, control.length);
-
-	// A handler can make syscalls of its own, so nothing may be read out of the page after this
-	const pending = control.signals;
-	if (pending) {
-		control.signals = 0;
-		deliver(pending);
-	}
-
 	return value;
 }
 

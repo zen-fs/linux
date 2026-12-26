@@ -45,8 +45,17 @@ export class WaitQueue {
 }
 
 /**
- * Watch for the process being signaled, stopped, or given another program.
- * After any of those nothing is waiting for the syscall that was running, and the region isn't its to fill.
+ * Watch for the process exiting or being given another program.
+ * After either of those nothing is waiting for the syscall that was running, and the region isn't its to fill.
+ */
+export function watch_thread(proc: Process): () => boolean {
+	const { thread } = proc;
+	return () => proc.thread !== thread;
+}
+
+/**
+ * Watch for the process being signaled or stopped, along with everything {@link watch_thread} does.
+ * A syscall that already did something it can't undo has to finish anyway.
  */
 export function watch_interrupts(proc: Process): () => boolean {
 	const { thread } = proc;
@@ -90,11 +99,11 @@ export async function wait_event(queue: WaitQueue, condition: () => boolean, pro
  */
 export async function wait_event_any(queues: readonly WaitQueue[], condition: () => boolean, proc?: Process, timeout: number = -1): Promise<boolean> {
 	const deadline = timeout < 0 ? Infinity : Date.now() + timeout;
+	const interrupted = proc && watch_interrupts(proc);
 
 	while (!condition()) {
 		if (Date.now() >= deadline) return false;
 
-		const interrupts = proc?.thread?.interrupts;
 		const { promise, resolve } = Promise.withResolvers<void>();
 
 		const remove = [...queues.map(queue => queue.wait_with(resolve)), proc?.sigwait.wait_with(resolve)];
@@ -108,7 +117,7 @@ export async function wait_event_any(queues: readonly WaitQueue[], condition: ()
 			clearTimeout(timer);
 		}
 
-		if (proc?.thread && proc.thread.interrupts !== interrupts) throw withErrno('EINTR');
+		if (interrupted?.()) throw withErrno('EINTR');
 	}
 
 	return true;

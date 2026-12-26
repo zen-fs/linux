@@ -82,8 +82,8 @@ export class SyscallData extends struct('syscall_data', {
 	id: t.uint32,
 	/** What the syscall returned. Negative is `-errno`, the way a Linux syscall returns. */
 	value: t.int64,
-	/** Signals raised while the thread was blocked, as `1 << sig` */
-	signals: t.uint32,
+	/** Signals that were raised and not taken yet, as `1 << sig` */
+	signals: t.uint32(1).$type<Uint32Array>(),
 	/** How much of the region the syscall filled */
 	length: t.uint32,
 }) {}
@@ -649,6 +649,12 @@ export const enum Whence {
 
 export const O_CLOEXEC = 0o2000000;
 
+/**
+ * What the kernel returns to a thread when a signal cut a syscall short.
+ * Programs never see this: they get `EINTR`, or the syscall is made again.
+ */
+export const ERESTARTSYS = 512;
+
 /** Flags of `mmap` */
 export enum MapFlag {
 	Shared = 0x1,
@@ -890,6 +896,8 @@ export interface SyscallMessage {
 	args: unknown[];
 	/** Whether the caller is blocked on the shared page rather than waiting for a reply */
 	sync: boolean;
+	/** Whether a signal that arrived since the last syscall comes first, which it does unless this is part of handling one */
+	interruptible?: boolean;
 }
 
 /**

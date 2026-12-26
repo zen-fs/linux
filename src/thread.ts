@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { FromThread, SyscallMessage, ToThread } from '@zenfs/linux/uapi/abi';
-import { defaultRegionSize, regionOffset, SyscallData, SyscallStatus } from '@zenfs/linux/uapi/abi';
+import { defaultRegionSize, ERESTARTSYS, regionOffset, SyscallData, SyscallStatus } from '@zenfs/linux/uapi/abi';
 import { Errno, withErrno } from 'kerium';
 import { err, warn } from 'kerium/log';
 import { ProcessMemory } from './mm/nommu.js';
@@ -137,10 +137,8 @@ export class Thread {
 
 	protected host?: HostThread;
 
-	protected syscalls?: SyscallTable;
-
-	/** The syscall the thread is blocked on, so a result that arrives after it gave up can be dropped */
-	protected blockedOn?: number;
+	/** What is running on the thread, once it has started */
+	public image?: ThreadImage;
 
 	protected readonly _exited = Promise.withResolvers<number>();
 
@@ -149,17 +147,14 @@ export class Thread {
 
 	/** The signals raised but not yet taken, as `1 << sig` */
 	public get pending_signals(): number {
-		return this.control.signals;
+		return Atomics.load(this.control.signals, 0);
 	}
 
 	protected _interrupts = 0;
 
 	/**
-	 * How many signals have been raised on the thread.
-	 *
-	 * The thread clears {@link pending_signals} as soon as it wakes, and it does that on its own core,
-	 * so the kernel can lose the race to see the flag. This only ever goes up, so a wait that started
-	 * before a signal can always tell one arrived.
+	 * How many times something has interrupted the thread, i.e. signals.
+	 * This only ever goes up, so a wait can always tell that something arrived after it started.
 	 */
 	public get interrupts(): number {
 		return this._interrupts;
@@ -180,8 +175,9 @@ export class Thread {
 	/**
 	 * Start the thread.
 	 */
-	public async start({ script, exe, interpreter, module, syscalls }: ThreadImage): Promise<void> {
-		this.syscalls = syscalls;
+	public async start(image: ThreadImage): Promise<void> {
+		const { script, exe, interpreter, module } = image;
+		this.image = image;
 		const host = (this.host = await create_thread(script));
 
 		host.onMessage(message => {
@@ -242,25 +238,19 @@ export class Thread {
 		return this.control.length;
 	}
 
-	protected async syscall({ id, name, args, sync }: SyscallMessage): Promise<void> {
-		if (sync) this.blockedOn = id;
+	protected async syscall({ id, name, args, sync, interruptible }: SyscallMessage): Promise<void> {
+		const { proc } = this;
 		this.control.length = 0;
+		const interrupts = this._interrupts;
 
-		const value = await dispatch(this.proc, name, args, this.syscalls);
+		let value = interruptible && this.pending_signals ? -ERESTARTSYS : await dispatch(proc, name, args, this.image?.syscalls);
+		if (value == -Errno.EINTR && sync && this._interrupts != interrupts) value = -ERESTARTSYS;
 
 		// Nothing can return to a thread that exited or was replaced
 		if (!this.host) return;
 
-		if (!sync) {
-			this.host.post({ $: 'return', id, value, region: this.region.slice(0, this.control.length) });
-			return;
-		}
-
-		// A signal woke the thread while this was running, so it is no longer waiting for it
-		if (this.blockedOn != id) return;
-
-		this.blockedOn = undefined;
-		this.wake(value);
+		if (sync) this.wake(value);
+		else this.host.post({ $: 'return', id, value, region: this.region.slice(0, this.control.length) });
 	}
 
 	protected wake(value: number): void {
@@ -270,24 +260,18 @@ export class Thread {
 	}
 
 	/**
-	 * Raise a signal on the thread.
-	 *
-	 * A thread blocked in a syscall is woken with `EINTR` so its handlers run, the same way Linux
-	 * delivers a signal on the way back to userspace. One that is off computing sees it whenever it
-	 * makes its next syscall, which is why {@link kill} exists.
+	 * Raise a signal on the thread, which handles it before the next time it returns from a syscall.
+	 * One that is off computing doesn't see it until then.
 	 */
 	public raise(signal: Signal): void {
-		this.control.signals |= 1 << signal;
+		Atomics.or(this.control.signals, 0, 1 << signal);
+		this.interrupt();
+	}
+
+	/** Wake up a syscall that is sleeping, i.e. `signal_wake_up`. Syscalls that are doing something finish it first. */
+	public interrupt(): void {
 		this._interrupts++;
-
-		// Anything the kernel is still working on for this process gives up rather than being waited for
 		this.proc.sigwait.wake_up();
-
-		if (this.blockedOn === undefined) return;
-
-		this.blockedOn = undefined;
-		this.control.length = 0;
-		this.wake(-Errno.EINTR);
 	}
 
 	/** Stop the thread where it stands. This is the only thing that reaches one that isn't listening. */
