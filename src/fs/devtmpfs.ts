@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { InodeLike } from '@zenfs/core';
 import { InMemoryStore, InodeFlags, isBlockDevice, isCharacterDevice, StoreFS } from '@zenfs/core';
-import { S_IFBLK, S_IFCHR } from '@zenfs/core/constants';
+import { S_IFBLK, S_IFCHR, S_IFDIR } from '@zenfs/core/constants';
 import type { IoctlContext } from '@zenfs/core/internal/ioctl';
 import { dirname } from '@zenfs/core/path';
 import { withErrno } from 'kerium';
@@ -161,6 +161,7 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 	protected _mount(): void {
 		if (devtmpfs && devtmpfs !== this) throw withErrno('EPERM', 'devtmpfs already exists');
 		devtmpfs = this;
+		this.touchSync('/', { mode: S_IFDIR | 0o755 });
 		for (const device of device_nodes) this.create_node(device);
 	}
 

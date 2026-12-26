@@ -766,6 +766,10 @@ suite('Metadata', () => {
 		assert.deepEqual(decode_dev(encode_dev({ major: 259, minor: 70000 })), { major: 259, minor: 70000 });
 	});
 
+	test('only root can add to /dev', () => {
+		assert.equal(fs.statSync('/dev').mode, S_IFDIR | 0o755);
+	});
+
 	test('fallocate', async () => {
 		const proc = make_process();
 		const fd = await syscall(proc, 'open', '/allocated', O_RDWR | O_CREAT, 0o644);
