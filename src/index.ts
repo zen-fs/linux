@@ -34,6 +34,8 @@ export * from './drivers/of/device_tree.js';
 export * from './drivers/char/mem.js';
 export * from './drivers/hid/index.js';
 export * from './drivers/iio/index.js';
+export * from './drivers/media/v4l2-core/index.js';
+export * from './drivers/media/webcam/index.js';
 export * from './drivers/power/supply/index.js';
 export * from './drivers/tty/index.js';
 export * from './drivers/usb/index.js';

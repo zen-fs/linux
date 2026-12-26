@@ -68,7 +68,7 @@ A device that only one file can have open is busy for processes until that happe
 - JavaScript, using `/bin/node`
 
 WebAssembly programs have to use shared memory, which browsers only allow on pages that are [cross-origin isolated](https://developer.mozilla.org/docs/Web/API/Window/crossOriginIsolated).
-Memory can be mapped with `mmap`, but only anonymously or as a private copy of a file.
+Memory can be mapped with `mmap`, but only anonymously, as a private copy of a file, or to a device with a driver that supports it.
 
 `fork`, `setjmp` and `longjmp` need the program to be built with Binaryen's [Asyncify](https://github.com/WebAssembly/binaryen/blob/main/src/passes/Asyncify.cpp), which can be done to one that is already compiled:
 

@@ -9,6 +9,7 @@ const apis: Record<string, boolean> = {
 	gamepad: 'getGamepads' in navigator,
 	webbattery: 'getBattery' in navigator,
 	webbluetooth: 'bluetooth' in navigator,
+	webcam: 'mediaDevices' in navigator,
 	webhid: 'hid' in navigator,
 	webmidi: 'requestMIDIAccess' in navigator,
 	websensor: 'Accelerometer' in globalThis,
