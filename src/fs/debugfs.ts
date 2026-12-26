@@ -251,7 +251,7 @@ export function debugfs_create_str(name: string, mode: number, parent: DebugDir 
 
 /** Raw bytes, i.e. `struct debugfs_blob_wrapper` */
 export interface DebugBlob {
-	data: Uint8Array;
+	readonly data: Uint8Array;
 }
 
 /** Like Linux's, this is read-only however generous the mode is */
@@ -261,7 +261,7 @@ export function debugfs_create_blob(name: string, mode: number, parent: DebugDir
 
 /** `struct debugfs_u32_array`, printed space separated on one line */
 export interface DebugU32Array {
-	array: ArrayLike<number>;
+	readonly array: ArrayLike<number>;
 }
 
 export function debugfs_create_u32_array(name: string, mode: number, parent: DebugDir | undefined, array: DebugU32Array): DebugFile {
