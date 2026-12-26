@@ -6,6 +6,7 @@ import { encodeUTF8, type WithRequired } from 'utilium';
 import { wait_for_device_probe } from './drivers/base/dd.js';
 import { driver_init } from './drivers/base/init.js';
 import { char_dev_init } from './drivers/char/mem.js';
+import { evdev, gamepad, input_core, joydev } from './drivers/input/index.js';
 import { of_platform_populate } from './drivers/of/device_tree.js';
 import { industrialio, web_sensor } from './drivers/iio/index.js';
 import { web_battery } from './drivers/power/supply/index.js';
@@ -252,6 +253,10 @@ export async function init(options: InitOptions = {}): Promise<Process> {
 	await web_sensor.init();
 	await snd.init();
 	await web_midi.init();
+	await input_core.init();
+	await evdev.init();
+	await joydev.init();
+	await gamepad.init();
 
 	await wait_for_device_probe();
 	flush_kernel_log();

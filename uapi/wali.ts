@@ -5,8 +5,10 @@ import { capabilityVersion, CapData, CapHeader } from './abi.js';
 import type { Syscalls } from './abi.js';
 import './asound.js';
 import { pending, returned, syscall_raw } from './base.js';
+import './input.js';
 import type { GuestMemory } from './ioctl.js';
 import { gather_ioctl, scatter_ioctl } from './ioctl.js';
+import './joystick.js';
 import { environ, argv as get_argv, getpid } from './process.js';
 
 /** The flags `__get_init_envfile` needs to leave the environment somewhere musl can read it */
