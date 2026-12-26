@@ -5,6 +5,7 @@ import { O_RDONLY, X_OK } from '@zenfs/core/constants';
 import * as xattr from '@zenfs/core/vfs/xattr';
 import type { FileCapabilities } from '@zenfs/linux/uapi/abi';
 import { capabilityXattr, VfsCapData, vfsCapRevision2 } from '@zenfs/linux/uapi/abi';
+import { Flag } from '@zenfs/linux/uapi/mount';
 import { UV } from 'kerium';
 import { warn } from 'kerium/log';
 import { decodeASCII } from 'utilium';
@@ -14,6 +15,7 @@ import { comm_of, Process } from '../process.js';
 import type { ThreadImage } from '../thread.js';
 import { Thread } from '../thread.js';
 import { binfmt_wali } from './binfmt_wali.js';
+import { mount_at } from './namespace.js';
 import { close_file } from './open.js';
 
 export const binPrmBufSize = 256;
@@ -125,6 +127,7 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 		if (depth > maxDepth) throw UV('ELOOP', 'execve', path);
 
 		fs.accessSync.call($, prm.filename, X_OK);
+		if (mount_at($, prm.filename).flags & Flag.NoExec) throw UV('EACCES', 'execve', path);
 
 		const buffer = new Uint8Array(binPrmBufSize);
 		const fd = fs.openSync.call($, prm.filename, O_RDONLY);
@@ -150,6 +153,7 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 	let caps: FileCapabilities | undefined;
 
 	try {
+		if (mount_at($, prm.filename).flags & Flag.NoSetuid) throw null;
 		const value = xattr.getSync.call(proc.context, prm.filename, capabilityXattr, {}) as unknown as Uint8Array;
 		if (value.byteLength < VfsCapData.size) throw null;
 		const data = new VfsCapData(value.buffer, value.byteOffset);

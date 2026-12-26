@@ -45,7 +45,8 @@ class Watch implements Mark {
 		protected readonly instance: Inotify,
 		public readonly wd: number,
 		public readonly fs: FileSystem,
-		public readonly ino: bigint
+		public readonly ino: bigint,
+		public readonly directory: boolean
 	) {}
 
 	/** @param mask some of `Mask` and `WatchFlag` */
@@ -89,7 +90,7 @@ class Inotify {
 		const existing = [...(marks_of(fs, inode) ?? [])].find((mark): mark is Watch => this.watches.get((mark as Watch).wd) === mark);
 		if (existing && mask & WatchFlag.OnlyCreate) throw withErrno('EEXIST');
 
-		const watch = existing ?? new Watch(this, ++this.last_wd, fs, inode.ino);
+		const watch = existing ?? new Watch(this, ++this.last_wd, fs, inode.ino, isDirectory(inode));
 		watch.update(mask);
 		if (existing) return existing.wd;
 

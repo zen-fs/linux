@@ -5,7 +5,7 @@ import { S_IFDIR, S_IFLNK, S_IFREG } from '@zenfs/core/constants';
 import type { Handle } from '@zenfs/core/vfs/file';
 import { withErrno } from 'kerium';
 import { _throw, decodeUTF8, encodeUTF8 } from 'utilium';
-import { finish_nowait } from '../wait.js';
+import { finish_nowait, WaitQueue } from '../wait.js';
 
 /** What a file shows. One that takes a while can return a promise. */
 export type KFSContents = string | Uint8Array | Promise<string | Uint8Array>;
@@ -18,8 +18,28 @@ export interface KFSDir<File extends KFSFile = KFSFile, Link extends KFSLink = K
 	keys(): Iterable<string>;
 }
 
+/** A file that can be polled for changes to what it shows, i.e. `struct kernfs_open_node` */
+export class FileEvents {
+	public readonly wait = new WaitQueue();
+
+	/** How often it changed */
+	public count: number = 0;
+
+	public constructor(
+		/** Whether polling is enough to have seen a change, like for `/proc/<pid>/mountinfo`. Reading is otherwise. */
+		public readonly seen_by_poll: boolean = false
+	) {}
+
+	/** i.e. `kernfs_notify` */
+	public notify(): void {
+		this.count++;
+		this.wait.wake_up();
+	}
+}
+
 export interface KFSFile {
 	readonly mode: number;
+	readonly events?: FileEvents;
 	/** How big the file says it is, in bytes. The default is a page. */
 	readonly size?: number;
 	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
@@ -81,6 +101,12 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 	public linked_handle(path: string): Handle | undefined {
 		const node = this._lookup(path);
 		return this.is_link(node) ? node.handle : undefined;
+	}
+
+	/** What the file at `path` can be polled for */
+	public events_of(path: string): FileEvents | undefined {
+		const node = this._lookup(path);
+		return this.is_dir(node) || this.is_link(node) ? undefined : node.events;
 	}
 
 	/**

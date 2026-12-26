@@ -98,7 +98,7 @@ suite('Open device files', () => {
 		await syscall(proc, 'fsync', first);
 		await syscall(proc, 'ioctl', second, 0x1234, undefined);
 		await syscall(proc, 'poll', [{ fd: second, events: EPOLLIN }], 0);
-		assert.deepEqual(seen, [2, 1, 1, 2, 2, 2]);
+		assert.deepEqual(seen, [2, 1, 1, 2, 2]);
 
 		assert.equal(await syscall(proc, 'close', first), 0);
 		assert.equal(await syscall(proc, 'close', first), -Errno.EBADF);

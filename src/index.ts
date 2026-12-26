@@ -67,7 +67,9 @@ export * from './fs/configfs.js';
 export * from './fs/debugfs.js';
 export * from './fs/devtmpfs.js';
 export { DeviceHandle, OpenDeviceFile } from './fs/file.js';
+export * from './fs/filesystems.js';
 export * from './fs/ioctl.js';
+export { Mount, mount_namespace_of, MountNamespace } from './fs/namespace.js';
 export * from './fs/procfs.js';
 export * from './fs/sysfs.js';
 

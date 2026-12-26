@@ -2,6 +2,7 @@
 import type { Attribute, KEntry } from '../kobject.js';
 import { KLink, KObject, sysfs_lookup } from '../kobject.js';
 import { KernelFS } from './kernfs.js';
+import { register_filesystem, single_filesystem } from './filesystems.js';
 
 export class SysFS extends KernelFS<KObject, Attribute, KLink> {
 	public constructor() {
@@ -18,3 +19,5 @@ export class SysFS extends KernelFS<KObject, Attribute, KLink> {
 		return entry instanceof KLink;
 	}
 }
+
+register_filesystem(single_filesystem('sysfs', () => new SysFS()));

@@ -12,9 +12,7 @@ import { withErrno } from 'kerium';
 import { encodeUTF8 } from 'utilium';
 import type { Process } from '../process.js';
 import { fd_install } from './fcntl.js';
-
-/** `TMPFS_MAGIC` */
-const tmpfs_magic = 0x01021994;
+import { tmpfs_magic } from './tmpfs.js';
 
 /** The longest name in bytes, which is what is left of `NAME_MAX` after the prefix */
 const max_name = 249;

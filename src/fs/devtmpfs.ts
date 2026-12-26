@@ -15,6 +15,7 @@ import * as block_dev from './block_dev.js';
 import * as char_dev from './char_dev.js';
 import { DeviceHandle, OpenDeviceFile, SharedDeviceFile } from './file.js';
 import { notify_entry, notify_removed } from './notify.js';
+import { register_filesystem, single_filesystem } from './filesystems.js';
 
 /**
  * An open file a device driver is operating on, i.e. `struct file`.
@@ -371,3 +372,5 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 		return file && op ? await file.ioctl(op, context, command, args) : await super.ioctl(context, command, ...args);
 	}
 }
+
+register_filesystem(single_filesystem('devtmpfs', () => new DevTmpFS(), ['mode', 'size', 'nr_inodes']));

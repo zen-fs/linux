@@ -1021,6 +1021,13 @@ export interface Syscalls {
 
 	/** @param mode some of `FallocateFlag` */
 	fallocate(fd: number, mode: number, offset: number, length: number): number;
+	/**
+	 * @param flags some of `Flag` in `./mount.js`
+	 * @param data the options of the file system, separated by commas
+	 */
+	mount(source: string, path: string, type: string, flags: number, data: string): number;
+	/** @param flags some of `UnmountFlag` in `./mount.js` */
+	umount(path: string, flags: number): number;
 	/** Write everything that is cached to every file system */
 	sync(): number;
 	syncfs(fd: number): number;

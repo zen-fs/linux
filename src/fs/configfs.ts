@@ -5,6 +5,7 @@ import { withErrno } from 'kerium';
 import { kernel_kobj, sysfs_create_mount_point } from '../kobject.js';
 import type { KFSContents } from './kernfs.js';
 import { KernelFS } from './kernfs.js';
+import { register_filesystem, single_filesystem } from './filesystems.js';
 
 /** `/sys/kernel/config`, the empty directory this is mounted over */
 sysfs_create_mount_point(kernel_kobj, 'config');
@@ -355,3 +356,5 @@ export class ConfigFS extends KernelFS<ConfigItem, ConfigAttribute, ConfigLink> 
 		this._forget(path);
 	}
 }
+
+register_filesystem(single_filesystem('configfs', () => new ConfigFS()));

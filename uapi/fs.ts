@@ -94,6 +94,16 @@ export function memfd_create(name: string, flags: number = 0): number {
 	return syscall('memfd_create', name, flags);
 }
 
+/** Mount a file system, or change a mount @param flags some `Flag`s of `./mount.js` */
+export function mount(source: string, path: string, type: string = '', flags: number = 0, data: string = ''): void {
+	syscall('mount', source, path, type, flags, data);
+}
+
+/** @param flags some `UnmountFlag`s of `./mount.js` */
+export function umount(path: string, flags: number = 0): void {
+	syscall('umount', path, flags);
+}
+
 /** Lock or unlock a whole file @param operation some `FlockOperation`s */
 export function flock(fd: number, operation: number): void {
 	syscall('flock', fd, operation);

@@ -12,6 +12,8 @@ import { Mask } from '@zenfs/linux/uapi/inotify';
 
 /** Something that wants to know what happens to a file, i.e. `struct fsnotify_mark` */
 export interface Mark {
+	/** Whether it is on a directory */
+	readonly directory: boolean;
 	/** Some of `Mask` */
 	mask: number;
 	/** Whether to leave out children that were deleted but are still open */
@@ -106,7 +108,7 @@ export function notify_close(handle: Handle): void {
 export function notify_unmounted(fs: FileSystem): void {
 	for (const marked of [...(marks.get(fs.uuid)?.values() ?? [])]) {
 		for (const mark of [...marked]) {
-			mark.handle(Mask.Unmount, '', 0);
+			mark.handle(Mask.Unmount | (mark.directory ? Mask.Directory : 0), '', 0);
 			mark.free();
 		}
 	}

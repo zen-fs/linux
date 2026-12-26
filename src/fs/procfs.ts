@@ -3,6 +3,7 @@ import type { FSContext } from '@zenfs/core';
 import { boundContexts, defaultContext } from '@zenfs/core';
 import { O_CLOEXEC } from '@zenfs/linux/uapi/abi';
 import type { Handle } from '@zenfs/core/vfs/file';
+import { Flag } from '@zenfs/linux/uapi/mount';
 import { withErrno } from 'kerium';
 import { cap_last, initial_capabilities } from '../capability.js';
 import { initConfig } from '../init.js';
@@ -15,14 +16,18 @@ import { sectorSize } from './block_dev.js';
 import * as char_dev from './char_dev.js';
 import { flags_of } from './fcntl.js';
 import { DeviceHandle } from './file.js';
-import type { KFSContents } from './kernfs.js';
+import type { FileEvents, KFSContents } from './kernfs.js';
 import { KernelFS } from './kernfs.js';
 import { get_anon_bdev } from './super.js';
+import type { Mount } from './namespace.js';
+import { mount_namespace_of } from './namespace.js';
+import { file_systems, register_filesystem, single_filesystem } from './filesystems.js';
 
 /** A file in procfs. Unlike sysfs attributes, most of these are generated wholesale when read. */
 export interface ProcFile {
 	/** @default 0o444 */
 	mode: number;
+	readonly events?: FileEvents;
 	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
 	show(nowait: boolean): KFSContents;
 	store?(value: string, nowait: boolean): void | Promise<void>;
@@ -80,45 +85,64 @@ function context(id: number): FSContext | undefined {
 	return id === defaultContext.id ? defaultContext : boundContexts.get(id);
 }
 
-/**
- * The mount table, shared by `/proc/mounts` and `/proc/<pid>/mounts`.
- * The "device" column is the file system's label when it has one, since nothing here is backed by a real device.
- */
-function show_mounts(ctx: FSContext): string {
-	let text = '';
-
-	for (const [path, fs] of ctx.mounts) {
-		const options = [fs.attributes.has('no_write') ? 'ro' : 'rw'];
-		if (fs.attributes.has('no_atime')) options.push('noatime');
-		if (fs.attributes.has('sync')) options.push('sync');
-
-		text += `${fs.label || fs.name} ${path} ${fs.name} ${options.join(',')} 0 0\n`;
-	}
-
-	return text;
-}
-
 /** Escape what separates the columns of a mount table, i.e. `mangle` */
 function mangle(text: string): string {
 	return text.replace(/[ \t\n\\]/g, char => '\\' + char.charCodeAt(0).toString(8).padStart(3, '0'));
 }
 
+/** How the flags of mounts are shown, i.e. `mnt_opts` */
+const flag_names: [Flag, string][] = [
+	[Flag.NoSetuid, 'nosuid'],
+	[Flag.NoDevices, 'nodev'],
+	[Flag.NoExec, 'noexec'],
+	[Flag.NoAccessTime, 'noatime'],
+	[Flag.NoDirectoryAccessTime, 'nodiratime'],
+	[Flag.NoSymlinkFollow, 'nosymfollow'],
+];
+
+/** The options of a mount, and of what is mounted */
+function show_options({ fs, flags }: Mount): { sync: string; mount: string; filesystem: string } {
+	const names = flag_names.filter(([flag]) => flags & flag).map(([, name]) => ',' + name);
+	return {
+		sync: fs.attributes.has('sync') ? ',sync' : '',
+		mount: names.join(''),
+		filesystem: file_systems.get(fs.name)?.show_options?.(fs) ?? '',
+	};
+}
+
+/** The mounts that a process can get to, with where they are for it */
+function visible_mounts(ctx: FSContext): { mount: Mount; path: string }[] {
+	const { mounts } = mount_namespace_of(ctx);
+	if (ctx.root == '/') return mounts.map(mount => ({ mount, path: mount.path }));
+	return mounts
+		.filter(({ path }) => path == ctx.root || path.startsWith(ctx.root + '/'))
+		.map(mount => ({ mount, path: mount.path.slice(ctx.root.length) || '/' }));
+}
+
+/** The mount table, shared by `/proc/mounts` and `/proc/<pid>/mounts` */
+function show_mounts(ctx: FSContext): string {
+	return visible_mounts(ctx)
+		.map(({ mount, path }) => {
+			const options = show_options(mount);
+			const access = mount.read_only ? 'ro' : 'rw';
+			return `${mangle(mount.source)} ${mangle(path)} ${mount.fs.name} ${access}${options.sync}${options.mount}${options.filesystem} 0 0\n`;
+		})
+		.join('');
+}
+
 /** `/proc/<pid>/mountinfo` */
-function show_mountinfo({ mounts }: FSContext): string {
-	const paths = [...mounts.keys()];
-	const id_of = (path: string): number => paths.indexOf(path) + 1;
-
-	let text = '';
-	for (const [path, fs] of mounts) {
-		const parent = paths
-			.filter(other => other != path && (other == '/' || path.startsWith(other + '/')))
-			.reduce((longest, other) => (other.length > longest.length ? other : longest), '');
-
-		const access = fs.attributes.has('no_write') ? 'ro' : 'rw';
-		const options = access + (fs.attributes.has('no_atime') ? ',noatime' : '');
-		text += `${id_of(path)} ${id_of(parent)} 0:${get_anon_bdev(fs)} / ${mangle(path)} ${options} - ${fs.name} ${mangle(fs.label || fs.name)} ${access}\n`;
-	}
-	return text;
+function show_mountinfo(ctx: FSContext): string {
+	const namespace = mount_namespace_of(ctx);
+	return visible_mounts(ctx)
+		.map(({ mount, path }) => {
+			const { id, fs, source, group, unbindable } = mount;
+			const options = show_options(mount);
+			const access = mount.read_only ? 'ro' : 'rw';
+			const tags = (group ? ` shared:${group}` : '') + (unbindable ? ' unbindable' : '');
+			const place = `${id} ${namespace.parent_of(mount)?.id ?? 0} 0:${get_anon_bdev(fs)} / ${mangle(path)}`;
+			return `${place} ${access}${options.mount}${tags} - ${fs.name} ${mangle(source)} ${access}${options.sync}${options.filesystem}\n`;
+		})
+		.join('');
 }
 
 /** `/proc/meminfo`, in KiB */
@@ -215,8 +239,8 @@ class ContextDir extends ProcDir {
 			fd: new FdDir(ctx),
 			fdinfo: new FdInfoDir(ctx),
 			status: file(() => show_status(ctx)),
-			mounts: file(() => show_mounts(ctx)),
-			mountinfo: file(() => show_mountinfo(ctx)),
+			mounts: { ...file(() => show_mounts(ctx)), events: mount_namespace_of(ctx).events },
+			mountinfo: { ...file(() => show_mountinfo(ctx)), events: mount_namespace_of(ctx).events },
 			comm: file(() => (proc()?.comm || 'context') + '\n'),
 			cmdline: file(() => proc()?.argv.join('\0') ?? ''),
 			environ: file(() =>
@@ -274,7 +298,7 @@ function show_modules(): string {
  * `/proc/filesystems`.
  */
 function show_filesystems(ctx: FSContext): string {
-	const types = new Set<string>();
+	const types = new Set<string>(file_systems.keys());
 	for (const fs of ctx.mounts.values()) types.add(fs.name);
 
 	return [...types]
@@ -323,7 +347,7 @@ export const proc_root: ProcRoot = new ProcRoot({
 	filesystems: file(() => show_filesystems(self())),
 	meminfo: file(show_meminfo),
 	modules: file(show_modules),
-	mounts: file(() => show_mounts(self())),
+	mounts: new ProcLink(() => 'self/mounts'),
 	partitions: file(show_partitions),
 	uptime: file(show_uptime),
 	version: file(() => `${init_uts.sysname} version ${init_uts.release} (${init_uts.version})\n`),
@@ -377,3 +401,5 @@ export class ProcFS extends KernelFS<ProcDir, ProcFile, ProcLink> {
 		return entry instanceof ProcLink;
 	}
 }
+
+register_filesystem(single_filesystem('proc', () => new ProcFS(), ['hidepid', 'gid', 'subset']));

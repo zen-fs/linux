@@ -57,10 +57,11 @@ import { DeviceHandle, fget, fget_raw } from '../fs/file.js';
 import { AnsweredError } from '../fs/ioctl.js';
 import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
+import { do_mount, do_umount } from '../fs/namespace.js';
 import { creating, moving, notify_both, notify_entry, notify_file, notify_inode, notify_path, removing } from '../fs/notify.js';
 import { memfd_create } from '../fs/memfd.js';
 import { resolve_scoped } from '../fs/namei.js';
-import { close_file, linked_handle, open_file, open_path, path_flags } from '../fs/open.js';
+import { close_file, linked_handle, open_file, open_path, path_flags, saw_events } from '../fs/open.js';
 import { create_pipe } from '../fs/pipe.js';
 import { get_anon_bdev } from '../fs/super.js';
 import { sock_from_file, sock_read, sock_write } from '../net/socket.js';
@@ -235,6 +236,7 @@ async function read_shown(
 
 	// This has to start before anything is waited for, while the process is still the current one
 	const showing = (position === undefined && start ? shown.get(handle) : undefined) ?? filesystem.show(handle.vnode.path, false);
+	saw_events(handle);
 	const contents = showing instanceof Promise ? await interruptible(showing, proc) : showing;
 	if (interrupted()) throw withErrno('EINTR');
 
@@ -293,9 +295,21 @@ define_syscall('read', async (proc, fd, count, position) => {
 	return thread.filled(await ksys_read(proc, fd, thread.region.subarray(0, count), position));
 });
 
+/** Write to a file that is made up as it is read */
+async function store_shown(handle: Handle, data: Uint8Array, position?: number): Promise<number> {
+	if (!(handle.flag & (O_WRONLY | O_RDWR))) throw withErrno('EBADF');
+	const start = position ?? handle.position;
+	const count = await handle.vnode.write(data, start);
+	if (position === undefined) handle.position = start + count;
+	return count;
+}
+
 async function do_write(proc: Process, handle: Handle, data: Uint8Array, position: number): Promise<number> {
 	const start = position < 0 ? undefined : position;
 	if (start !== undefined) assert_seekable(handle);
+
+	// Storing to an attribute can take as long as it wants
+	if (handle.fs instanceof KernelFS) return await store_shown(handle, data, start);
 
 	if (handle instanceof DeviceHandle) {
 		handle.assert_writable();
@@ -323,9 +337,6 @@ async function do_write(proc: Process, handle: Handle, data: Uint8Array, positio
 			if (interrupted()) throw withErrno('EINTR');
 		}
 	}
-
-	// Storing to an attribute can take as long as it wants
-	if (handle.fs instanceof KernelFS) return await handle.write(data, 0, data.byteLength, start);
 
 	return handle.writeSync(data, 0, data.byteLength, start);
 }
@@ -452,16 +463,17 @@ define_syscall('poll', async (proc, fds, timeout) => {
 		})
 	);
 
-	const masks = (): number[] => entries.map(e => ('invalid' in e ? POLLNVAL : poll(proc, e.file, e.events) & e.events));
-
-	const ready = (): number => masks().filter(Boolean).length;
+	let revents: number[] = [];
+	const ready = (): boolean => {
+		revents = entries.map(e => ('invalid' in e ? POLLNVAL : poll(proc, e.file, e.events) & e.events));
+		return revents.some(Boolean);
+	};
 
 	const queues = entries.flatMap(e => ('queue' in e && e.queue ? [e.queue] : []));
-	await wait_event_any(queues, () => ready() > 0, proc, timeout);
+	await wait_event_any(queues, ready, proc, timeout);
 
 	const { region } = thread_of(proc);
 	const answer = new DataView(region.buffer, region.byteOffset);
-	const revents = masks();
 	revents.forEach((mask, i) => answer.setUint16(i * 2, mask, true));
 	thread_of(proc).filled(revents.length * 2);
 
@@ -648,6 +660,9 @@ define_syscall('fallocate', (proc, fd, mode, offset, length) => {
 	if (hole > 0) handle.writeSync(new Uint8Array(hole), 0, hole, offset);
 	notify_file(handle, Mask.Modify);
 });
+
+define_syscall('mount', do_mount);
+define_syscall('umount', do_umount);
 
 define_syscall('sync', async proc => {
 	await Promise.allSettled([...proc.context.mounts.values()].map(flush));

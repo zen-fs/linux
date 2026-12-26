@@ -830,6 +830,11 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 				return ksys(proc, 'fcntl', fd, command, Number(BigInt.asIntN(32, BigInt(arg))));
 		}
 	},
+	SYS_mount(proc, source, path, type, flags, data) {
+		const text = (pointer: number): string => (pointer ? string_of(proc, pointer) : '');
+		return ksys(proc, 'mount', text(source), path_of(proc, path), text(type), flags, text(data));
+	},
+	SYS_umount2: (proc, path, flags) => ksys(proc, 'umount', path_of(proc, path), flags),
 	SYS_flock: (proc, fd, operation) => ksys(proc, 'flock', fd, operation),
 	async SYS_ioctl(proc, fd, request, pointer) {
 		const memory = memory_of(proc);

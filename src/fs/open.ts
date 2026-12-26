@@ -11,13 +11,17 @@ import { cacheOf } from '@zenfs/core/vfs/vcache';
 import { checkAccess } from '@zenfs/core/vfs/config';
 import type { VNode } from '@zenfs/core/vfs/vnode';
 import { O_CLOEXEC, O_PATH } from '@zenfs/linux/uapi/abi';
+import { Flag } from '@zenfs/linux/uapi/mount';
 import { withErrno } from 'kerium';
-import { DevTmpFS } from './devtmpfs.js';
-import { DeviceHandle, fget_raw } from './file.js';
+import type { FileOperations } from './devtmpfs.js';
+import { DevTmpFS, EPOLLERR, EPOLLIN, EPOLLOUT, EPOLLPRI } from './devtmpfs.js';
+import { DeviceHandle, fget_raw, OpenDeviceFile } from './file.js';
+import type { FileEvents } from './kernfs.js';
 import { KernelFS } from './kernfs.js';
 import { finish_close } from './file_table.js';
 import { remove_locks } from './locks.js';
 import { MemFdHandle } from './memfd.js';
+import { mount_at } from './namespace.js';
 import { max_links } from './namei.js';
 import { open_fifo, reopen_pipe } from './pipe.js';
 
@@ -73,6 +77,38 @@ export function open_path($: FSContext, path: string, flags: number): Handle {
 	return new Handle($, fullPath, internal, flags & path_flags & ~O_CLOEXEC, cacheOf(fs).ref(internal, stats));
 }
 
+interface SeenEvents {
+	readonly events: FileEvents;
+	/** Which change was the last that the file was read or polled after */
+	seen: number;
+}
+
+const event_file_ops: FileOperations<SeenEvents> = {
+	/** i.e. `kernfs_generic_poll` and `mounts_poll` */
+	poll({ private_data }) {
+		const { events, seen } = private_data;
+		if (events.seen_by_poll) private_data.seen = events.count;
+		return (events.seen_by_poll ? EPOLLIN : EPOLLIN | EPOLLOUT) | (seen == events.count ? 0 : EPOLLERR | EPOLLPRI);
+	},
+	poll_wait: ({ private_data: { events } }) => events.wait,
+};
+
+/** Open a file of the kernel that can be polled */
+function open_events($: FSContext, opened: Handle, events: FileEvents): Handle {
+	const file = new OpenDeviceFile(event_file_ops, opened.internalPath, opened.inode, { major: 0, minor: 0 }, opened.flag);
+	file.private_data = { events, seen: events.count };
+	void file.open();
+	// This takes over the vnode reference of the handle it replaces
+	return new DeviceHandle($, opened.path, opened.internalPath, opened.flag, opened.vnode, file);
+}
+
+/** Remember that what a file shows now was read */
+export function saw_events(handle: Handle): void {
+	if (!(handle instanceof DeviceHandle) || handle.file.ops !== event_file_ops) return;
+	const shown = handle.file.private_data as SeenEvents;
+	shown.seen = shown.events.count;
+}
+
 /**
  * Open a file, giving a device an open file of its own, i.e. `do_filp_open`.
  * The handle still needs a descriptor.
@@ -92,7 +128,12 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
 	try {
 		if (isFIFO(opened.inode)) return open_fifo($, opened);
 		if (isSocket(opened.inode)) throw withErrno('ENXIO');
+		if (opened.fs instanceof KernelFS) {
+			const events = opened.fs.events_of(opened.internalPath);
+			return { handle: events ? open_events($, opened, events) : opened };
+		}
 		if (!(opened.fs instanceof DevTmpFS)) return { handle: opened };
+		if (mount_at($, opened.path).flags & Flag.NoDevices) throw withErrno('EACCES');
 
 		const file = opened.fs._open_device(opened.internalPath, opened.inode, opened.flag);
 		if (!file) return { handle: opened };
