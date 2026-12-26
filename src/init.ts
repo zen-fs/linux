@@ -7,6 +7,7 @@ import { wait_for_device_probe } from './drivers/base/dd.js';
 import { driver_init } from './drivers/base/init.js';
 import { char_dev_init } from './drivers/char/mem.js';
 import { of_platform_populate } from './drivers/of/device_tree.js';
+import { industrialio, web_sensor } from './drivers/iio/index.js';
 import { web_battery } from './drivers/power/supply/index.js';
 import { console_tty } from './drivers/tty/console.js';
 import { tty } from './drivers/tty/index.js';
@@ -245,6 +246,8 @@ export async function init(options: InitOptions = {}): Promise<Process> {
 	flush_kernel_log();
 	await web_storage.init();
 	await web_battery.init();
+	await industrialio.init();
+	await web_sensor.init();
 
 	await wait_for_device_probe();
 	flush_kernel_log();
