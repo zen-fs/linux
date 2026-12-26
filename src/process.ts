@@ -3,7 +3,7 @@ import type { FSContext } from '@zenfs/core';
 import { bindContext, boundContexts, defaultContext, fs } from '@zenfs/core';
 import { O_RDWR } from '@zenfs/core/constants';
 import { dupFD, toFD } from '@zenfs/core/vfs/file.js';
-import { SignalActionFlag, WaitOption } from '@zenfs/linux/uapi/abi';
+import { comm_size, SignalActionFlag, WaitOption } from '@zenfs/linux/uapi/abi';
 import { UV, withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import type { Capabilities } from './capability.js';
@@ -13,6 +13,8 @@ import type { TTY } from './drivers/tty/tty.js';
 import { DeviceHandle } from './fs/file.js';
 import { remove_locks } from './fs/locks.js';
 import { open_file } from './fs/open.js';
+import type { Limits } from './rlimit.js';
+import { initial_limits } from './rlimit.js';
 import type { SignalDisposition, SignalHandler, SignalLike } from './signal.js';
 import { default_action, SIG_DFL, SIG_IGN, sig_kernel_only, Signal, signal_name, signal_of } from './signal.js';
 import type { ProcessMemory } from './mm/nommu.js';
@@ -51,6 +53,11 @@ export function set_current(proc: Process | undefined): Process | undefined {
 	const previous = current;
 	current = proc;
 	return previous;
+}
+
+/** What a process that runs the program at `path` is called */
+export function comm_of(path: string): string {
+	return path.slice(path.lastIndexOf('/') + 1).slice(0, comm_size - 1);
 }
 
 const kIsProcessExit = Symbol('process.exit');
@@ -174,10 +181,29 @@ export class Process {
 		return this.parent?.pid ?? 0;
 	}
 
-	/** The name of the program without its path. */
-	public get comm(): string {
-		return (this.exe ?? this.argv[0] ?? '').split('/').pop() ?? '';
-	}
+	/** The name of the process, which is that of its program until it changes it */
+	public comm: string;
+
+	/** How much of the CPU the process leaves to others, from -20 to 19 */
+	public nice: number;
+
+	/** What the process may use of everything, by `RLIMIT_*` */
+	public readonly limits: Limits;
+
+	/** Whether the process keeps its capabilities when it stops being root, i.e. `SECBIT_KEEP_CAPS` */
+	public keep_capabilities: boolean = false;
+
+	/** Whether programs can't give the process more privileges */
+	public no_new_privileges: boolean;
+
+	/** Whether the process adopts what its descendants leave behind, i.e. `is_child_subreaper` */
+	public subreaper: boolean = false;
+
+	/** Whether the process can be debugged, i.e. `SUID_DUMP_USER` */
+	public dumpable: boolean = true;
+
+	/** What to send to the process when its parent exits */
+	public death_signal?: Signal;
 
 	public constructor(init: ProcessInit = {}) {
 		this.parent = init.parent;
@@ -187,6 +213,10 @@ export class Process {
 
 		this.argv = init.argv ?? [];
 		this.env = init.env ?? {};
+		this.comm = init.parent?.comm ?? comm_of(this.argv[0] ?? '');
+		this.nice = init.parent?.nice ?? 0;
+		this.limits = init.parent ? { ...init.parent.limits } : initial_limits();
+		this.no_new_privileges = init.parent?.no_new_privileges ?? false;
 		this.caps = init.parent ? copy_capabilities(init.parent.caps) : initial_capabilities();
 
 		this.pgid = init.parent?.pgid ?? this.pid;
@@ -410,16 +440,19 @@ export class Process {
 		this.continue_wait.wake_up();
 		this.sigwait.wake_up();
 
-		const init = processes.get(1);
+		const reaper = this.new_reaper();
 
 		for (const child of [...this.children]) {
-			if (!init || init === this) child.exit(child.code ?? 0);
-			else {
-				this.children.delete(child);
-				child.parent = init;
-				init.children.add(child);
-				if (child.dead) child.notify_parent();
+			if (!reaper) {
+				child.exit(child.code ?? 0);
+				continue;
 			}
+
+			this.children.delete(child);
+			child.parent = reaper;
+			reaper.children.add(child);
+			if (child.dead) child.notify_parent();
+			else if (child.death_signal) child.kill(child.death_signal);
 		}
 
 		const released: Promise<void>[] = [];
@@ -443,6 +476,13 @@ export class Process {
 
 		// With no parent left to wait for it, there is nothing to keep the zombie around for
 		if (!this.parent) this.reap();
+	}
+
+	/** What adopts the children of the process, i.e. `find_new_reaper` */
+	protected new_reaper(): Process | undefined {
+		for (let ancestor = this.parent; ancestor; ancestor = ancestor.parent) if (ancestor.subreaper && !ancestor.zombie) return ancestor;
+		const init = processes.get(1);
+		return init === this ? undefined : init;
 	}
 
 	/** Let the parent know that the process can be waited for, i.e. `exit_notify` */

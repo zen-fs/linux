@@ -13,11 +13,13 @@ import {
 	CapData,
 	CapHeader,
 	Clock,
+	comm_size,
 	FcntlCommand,
 	Flock,
 	long,
 	MapFlag,
 	O_CLOEXEC,
+	ProcessControl,
 	read_flock,
 	SignalMaskCommand,
 	ulong,
@@ -28,6 +30,8 @@ import { read_received, Timeval } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
 import { packed, struct, types as t } from 'memium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
+import { setgid, setgroups, setregid, setresgid, setresuid, setreuid, setuid } from '../../cred.js';
+import { decode_dev } from '../../device.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI } from '../../fs/devtmpfs.js';
 import { fget } from '../../fs/file.js';
 import { KernelFS } from '../../fs/kernfs.js';
@@ -36,6 +40,9 @@ import { execve } from '../../fs/exec.js';
 import { fork } from '../../fork.js';
 import type { Process } from '../../process.js';
 import { processes, setpgid, setsid } from '../../process.js';
+import type { Limit } from '../../rlimit.js';
+import { do_prlimit } from '../../rlimit.js';
+import { getpriority, setpriority } from '../../sched.js';
 import type { SignalDisposition } from '../../signal.js';
 import { SIG_DFL, Signal, signal_of } from '../../signal.js';
 import { ksys_getdents, ksys_read } from '../../syscall/fs.js';
@@ -591,6 +598,32 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_geteuid: proc => ksys(proc, 'geteuid'),
 	SYS_getgid: proc => ksys(proc, 'getgid'),
 	SYS_getegid: proc => ksys(proc, 'getegid'),
+	SYS_setuid: setuid,
+	SYS_setgid: setgid,
+	SYS_setreuid: setreuid,
+	SYS_setregid: setregid,
+	SYS_setresuid: setresuid,
+	SYS_setresgid: setresgid,
+	SYS_getresuid(proc, ...pointers) {
+		const { uid, euid, suid } = proc.context.credentials;
+		return put_words(memory_of(proc), [uid, euid, suid], pointers.slice(0, 3));
+	},
+	SYS_getresgid(proc, ...pointers) {
+		const { gid, egid, sgid } = proc.context.credentials;
+		return put_words(memory_of(proc), [gid, egid, sgid], pointers.slice(0, 3));
+	},
+	SYS_getgroups(proc, count, pointer) {
+		const { groups } = proc.context.credentials;
+		if (!count) return groups.length;
+		if (count < groups.length) throw withErrno('EINVAL');
+		memory_of(proc).write(pointer, new Uint8Array(new Uint32Array(groups).buffer));
+		return groups.length;
+	},
+	SYS_setgroups(proc, count, pointer) {
+		setgroups(proc, Array.from(new Uint32Array(memory_of(proc).read(pointer, count * 4).buffer)));
+		return 0;
+	},
+	SYS_prctl: prctl,
 	/** A process only has one thread */
 	SYS_gettid: getpid,
 	SYS_set_tid_address: getpid,
@@ -624,9 +657,17 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		return sleep(proc, Math.max(0, time - clock_now(clock)), 0);
 	},
 	SYS_sched_yield: nothing,
-	SYS_getrlimit: nothing,
-	SYS_setrlimit: nothing,
-	SYS_prlimit64: nothing,
+	SYS_sched_getaffinity: getaffinity,
+	SYS_getpriority: getpriority,
+	SYS_setpriority: setpriority,
+	SYS_getrlimit: (proc, resource, pointer) => prlimit(proc, 0, resource, 0, pointer),
+	SYS_setrlimit: (proc, resource, pointer) => prlimit(proc, 0, resource, pointer, 0),
+	SYS_prlimit64: prlimit,
+	/** What a process uses isn't counted */
+	SYS_getrusage(proc, _who, pointer) {
+		memory_of(proc).range(pointer, rusage_size).fill(0);
+		return 0;
+	},
 	SYS_capget(proc, header, data) {
 		const { pid } = capabilities_header(proc, header);
 		return data ? fill(proc, data, 'capget', pid) : 0;

@@ -10,7 +10,7 @@ import { warn } from 'kerium/log';
 import { decodeASCII } from 'utilium';
 import { capabilities_on_exec } from '../capability.js';
 import type { ProcessInit } from '../process.js';
-import { Process } from '../process.js';
+import { comm_of, Process } from '../process.js';
 import type { ThreadImage } from '../thread.js';
 import { Thread } from '../thread.js';
 import { binfmt_wali } from './binfmt_wali.js';
@@ -141,6 +141,9 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 
 	proc.argv = prm.argv;
 	proc.exe = prm.filename;
+	proc.comm = comm_of(path);
+	proc.keep_capabilities = false;
+	proc.dumpable = true;
 	proc.env = prm.env;
 	proc.code = undefined;
 

@@ -772,6 +772,76 @@ export function read_flock(bytes: Uint8Array): FlockFields {
 	return { type, whence, start, length, pid };
 }
 
+/** Flags of the syscalls that take a directory to start from */
+export enum AtFlag {
+	NoFollow = 0x100,
+	/** `unlinkat` removes a directory */
+	RemoveDirectory = 0x200,
+	/** `linkat` follows a symbolic link */
+	Follow = 0x400,
+	/** With an empty path, the descriptor is what is meant instead of something in it */
+	EmptyPath = 0x1000,
+}
+
+/** Flags of `renameat2` */
+export enum RenameFlag {
+	NoReplace = 1,
+	Exchange = 2,
+	Whiteout = 4,
+}
+
+/** Flags of `fallocate` */
+export enum FallocateFlag {
+	KeepSize = 1,
+	PunchHole = 2,
+}
+
+/** What `setpriority` is about */
+export enum PriorityTarget {
+	Process = 0,
+	Group = 1,
+	User = 2,
+}
+
+/** `RLIMIT_*` */
+export enum ResourceLimit {
+	Cpu = 0,
+	FileSize = 1,
+	Data = 2,
+	Stack = 3,
+	Core = 4,
+	ResidentSet = 5,
+	Processes = 6,
+	OpenFiles = 7,
+	LockedMemory = 8,
+	AddressSpace = 9,
+	Locks = 10,
+	PendingSignals = 11,
+	MessageQueue = 12,
+	Nice = 13,
+	RealtimePriority = 14,
+	RealtimeTime = 15,
+}
+
+/** Commands of `prctl` */
+export enum ProcessControl {
+	SetDeathSignal = 1,
+	GetDeathSignal = 2,
+	GetDumpable = 3,
+	SetDumpable = 4,
+	GetKeepCapabilities = 7,
+	SetKeepCapabilities = 8,
+	SetName = 15,
+	GetName = 16,
+	SetChildSubreaper = 36,
+	GetChildSubreaper = 37,
+	SetNoNewPrivileges = 38,
+	GetNoNewPrivileges = 39,
+}
+
+/** The size of a process' name in bytes, with the NUL after it, i.e. `TASK_COMM_LEN` */
+export const comm_size = 16;
+
 /** The one descriptor flag there is */
 export const FD_CLOEXEC = 1;
 
