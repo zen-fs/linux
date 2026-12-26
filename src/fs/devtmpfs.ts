@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { InodeLike } from '@zenfs/core';
 import { InMemoryStore, InodeFlags, isBlockDevice, isCharacterDevice, StoreFS } from '@zenfs/core';
-import { S_IFBLK, S_IFCHR } from '@zenfs/core/constants';
+import { O_RDWR, S_IFBLK, S_IFCHR } from '@zenfs/core/constants';
 import type { IoctlContext } from '@zenfs/core/internal/ioctl';
 import { dirname } from '@zenfs/core/path';
 import { withErrno } from 'kerium';
@@ -28,6 +28,8 @@ export interface DeviceFile<PrivateData = any> {
 	readonly devt: DevT;
 	/** The `O_*` flags the file was opened with */
 	readonly flags: number;
+	/** Whether this is the file that calls which don't go through a syscall share. Those don't say what they opened it for. */
+	readonly shared: boolean;
 	/** Whatever the driver wants to keep with the file. Set this in `open`. */
 	private_data: PrivateData;
 	/** What operates on the file. `open` can change this, like `replace_fops`. */
@@ -223,7 +225,7 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 	 * @throws ENXIO when nothing has claimed the node's device number
 	 * @internal
 	 */
-	public _open_device(path: string, inode: InodeLike, flags?: number): OpenDeviceFile | undefined {
+	public _open_device(path: string, inode: InodeLike, flags?: number, shared?: boolean): OpenDeviceFile | undefined {
 		if (!isCharacterDevice(inode) && !isBlockDevice(inode)) return;
 
 		const devt = fromDev(inode.rdev);
@@ -231,7 +233,7 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 		const device = isCharacterDevice(inode) ? char_dev.lookup(devt) : block_dev.lookup(devt);
 		if (!device) throw withErrno('ENXIO');
 
-		return new OpenDeviceFile(device.ops, path, inode, devt, flags);
+		return new OpenDeviceFile(device.ops, path, inode, devt, flags, shared);
 	}
 
 	/**
@@ -247,7 +249,7 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 			return existing;
 		}
 
-		const file = this._open_device(path, inode);
+		const file = this._open_device(path, inode, O_RDWR, true);
 		if (!file) return;
 
 		// Nothing is kept when this throws, so the next use tries again

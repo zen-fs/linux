@@ -44,6 +44,7 @@ suite('Open device files', () => {
 		const second = await syscall(proc, 'open', path, O_RDONLY | O_NONBLOCK, 0);
 		assert.equal(counts.files[0].flags, O_RDWR);
 		assert.equal(counts.files[1].flags, O_RDONLY | O_NONBLOCK);
+		assert.equal(counts.files[0].shared, false);
 		assert.equal(counts.files[0].path, '/own');
 
 		await syscall(proc, 'read', second, 1, -1);
@@ -255,6 +256,7 @@ suite('The file the kernel opens', () => {
 		await fs.promises.writeFile(device.path, 'a');
 		assert.equal(counts.open, 1);
 		assert.equal(counts.release, 0);
+		assert.equal(counts.files[0].shared, true);
 
 		device.unregister();
 		assert.equal(counts.release, 1);

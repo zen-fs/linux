@@ -30,7 +30,8 @@ export class OpenDeviceFile implements DeviceFile {
 		public readonly path: string,
 		public inode: InodeLike,
 		public readonly devt: DevT,
-		public readonly flags: number = O_RDWR
+		public readonly flags: number = O_RDWR,
+		public readonly shared: boolean = false
 	) {}
 
 	/** @returns nothing when the file is already open */

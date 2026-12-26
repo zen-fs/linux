@@ -32,7 +32,7 @@ export const ulong = number64('unsigned long', primitive.types.uint64);
 const cstrings = new Map<number, Type<string>>();
 
 /** A fixed-size, NUL-terminated `char[]`, as the string in it */
-function cstring(size: number): FieldBuilder<Type<string>, { align: 1 }> {
+export function cstring(size: number): FieldBuilder<Type<string>, { align: 1 }> {
 	let type = cstrings.get(size);
 
 	if (!type) {
