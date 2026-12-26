@@ -6,6 +6,7 @@ import type { DeviceFile, FileOperations, Process } from '@zenfs/linux';
 import { devtmpfs, EPOLLHUP, EPOLLIN, Signal, toDev, WaitQueue } from '@zenfs/linux';
 import { shared_file_timeout } from '@zenfs/linux/fs/file';
 import { pipeCapacity } from '@zenfs/linux/fs/pipe';
+import { Stat } from '@zenfs/linux/uapi/abi';
 import { Errno, withErrno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
@@ -28,6 +29,35 @@ function counted(extra: FileOperations = {}) {
 	};
 	return { counts, ops };
 }
+
+suite('stat', () => {
+	test('each file system is its own device', async () => {
+		const proc = make_process();
+		fs.writeFileSync('/on_root', '');
+		fs.symlinkSync('/dev', '/to_dev');
+
+		async function device_of(name: 'stat' | 'lstat', path: string): Promise<number> {
+			assert.equal(await syscall(proc, name, path), Stat.size);
+			const region = region_of(proc);
+			return new Stat(region.buffer, region.byteOffset).dev;
+		}
+
+		const root = await device_of('stat', '/');
+		const dev = await device_of('stat', '/dev');
+		assert.notEqual(root, 0);
+		assert.notEqual(dev, root);
+		assert.notEqual(await device_of('stat', '/proc'), dev);
+		assert.equal(await device_of('stat', '/on_root'), root);
+		assert.equal(await device_of('stat', '/dev/null'), dev);
+		assert.equal(await device_of('stat', '/to_dev'), dev);
+		assert.equal(await device_of('lstat', '/to_dev'), root);
+
+		const fd = await syscall(proc, 'open', '/dev/null', O_RDONLY, 0);
+		assert.equal(await syscall(proc, 'fstat', fd), Stat.size);
+		const region = region_of(proc);
+		assert.equal(new Stat(region.buffer, region.byteOffset).dev, dev);
+	});
+});
 
 suite('Open device files', () => {
 	test('each open has a file of its own', async () => {

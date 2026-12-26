@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { FSContext, InodeLike } from '@zenfs/core';
+import type { FileSystem, FSContext, InodeLike } from '@zenfs/core';
 import { fs } from '@zenfs/core';
 import { O_DIRECTORY, O_NONBLOCK, O_WRONLY } from '@zenfs/core/constants';
 import type { StatsFs } from '@zenfs/core/node/stats';
@@ -27,13 +27,20 @@ import type { Process } from '../process.js';
 import { interruptible, wait_event, wait_event_any, watch_interrupts, watch_thread } from '../wait.js';
 import { define_syscall, thread_of } from './table.js';
 
+const anonymous_devices = new Map<string, number>();
+
+/** The number of the device a file system is on. None of them have a real one, so each gets the next that is free. */
+function get_anon_bdev({ uuid }: FileSystem): number {
+	return anonymous_devices.getOrInsertComputed(uuid, () => anonymous_devices.size + 1);
+}
+
 /** Leave a `struct stat` in the region, which is where `stat` and friends put their answer */
-function give_stat(proc: Process, inode: InodeLike): number {
+function give_stat(proc: Process, fs: FileSystem, inode: InodeLike): number {
 	const { region } = thread_of(proc);
 	region.fill(0, 0, Stat.size);
 
 	Object.assign(new Stat(region.buffer, region.byteOffset), {
-		dev: 0,
+		dev: get_anon_bdev(fs),
 		rdev: inode.rdev,
 		blksize: 4096,
 		blocks: Math.ceil(inode.size / 512),
@@ -357,9 +364,17 @@ define_syscall('pipe', (proc, flags) => {
 	return 0;
 });
 
-define_syscall('stat', (proc, path) => give_stat(proc, vfs.stat.call(proc.context, path, false)));
-define_syscall('lstat', (proc, path) => give_stat(proc, vfs.stat.call(proc.context, path, true)));
-define_syscall('fstat', (proc, fd) => give_stat(proc, fromFD(proc.context, fd).inode));
+function stat_path(proc: Process, path: string, lstat: boolean): number {
+	const inode = vfs.stat.call(proc.context, path, lstat);
+	return give_stat(proc, vfs.resolve(proc.context, path, lstat).fs, inode);
+}
+
+define_syscall('stat', (proc, path) => stat_path(proc, path, false));
+define_syscall('lstat', (proc, path) => stat_path(proc, path, true));
+define_syscall('fstat', (proc, fd) => {
+	const { fs, inode } = fromFD(proc.context, fd);
+	return give_stat(proc, fs, inode);
+});
 
 /** `NAME_MAX`. The VFS doesn't cap names, so this is what Linux uses rather than a real limit. */
 const nameMax = 255;
