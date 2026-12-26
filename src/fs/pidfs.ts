@@ -18,7 +18,7 @@ import { signal_of } from '../signal.js';
 import type { FileOperations } from './devtmpfs.js';
 import { EPOLLHUP, EPOLLIN } from './devtmpfs.js';
 import { fd_install } from './fcntl.js';
-import { DeviceHandle, fget, OpenDeviceFile } from './file.js';
+import { DeviceHandle, fget, fget_raw, OpenDeviceFile } from './file.js';
 
 /** The file system that processes are files on, which is never mounted. Nothing is stored on it. */
 class PidFS extends StoreFS<InMemoryStore> {
@@ -165,5 +165,5 @@ export function pidfd_getfd(proc: Process, fd: number, target_fd: number, flags:
 	if (!ptrace_may_access(proc, target)) throw withErrno('EPERM');
 	if (target.zombie) throw withErrno('ESRCH');
 	if (flags && target === proc) throw withErrno('ELOOP');
-	return fd_install(proc, fget(target.context, target_fd).ref(), true);
+	return fd_install(proc, fget_raw(target.context, target_fd).ref(), true);
 }

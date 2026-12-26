@@ -18,20 +18,24 @@ import {
 	S_IFSOCK,
 } from '@zenfs/core/constants';
 import { isDirectory, isFIFO, isFile, isSymbolicLink } from '@zenfs/core/internal/inode';
+import { isAbsolute } from '@zenfs/core/path';
 import type { StatsFs } from '@zenfs/core/node/stats';
 import type { Handle } from '@zenfs/core/vfs/file';
-import { toFD } from '@zenfs/core/vfs/file';
 import { _statfs, chroot, flush } from '@zenfs/core/vfs/shared';
 import { ioctl as ioctlAsync } from '@zenfs/core/vfs/ioctl';
 import * as vfs from '@zenfs/core/vfs/sync';
 import * as xattr from '@zenfs/core/vfs/xattr';
 import type { StatFsFields } from '@zenfs/linux/uapi/abi';
 import {
+	AT_FDCWD,
 	capabilityXattr,
+	CloseRangeFlag,
 	FallocateFlag,
 	FcntlCommand,
 	O_CLOEXEC,
+	O_PATH,
 	RenameFlag,
+	ResolveFlag,
 	ResourceLimit,
 	Stat,
 	StatFs,
@@ -45,13 +49,15 @@ import { Cap, require_capable } from '../capability.js';
 import { decode_dev, encode_dev, fromDev, toDev } from '../device.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../fs/devtmpfs.js';
 import type { OpenDeviceFile } from '../fs/file.js';
-import { fcntl, fcntl_lock } from '../fs/fcntl.js';
+import { fcntl, fcntl_lock, fd_install } from '../fs/fcntl.js';
 import { flock } from '../fs/locks.js';
-import { DeviceHandle, fget } from '../fs/file.js';
+import { DeviceHandle, fget, fget_raw } from '../fs/file.js';
 import { AnsweredError } from '../fs/ioctl.js';
 import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
-import { close_file, linked_handle, open_file } from '../fs/open.js';
+import { memfd_create } from '../fs/memfd.js';
+import { resolve_scoped } from '../fs/namei.js';
+import { close_file, linked_handle, open_file, open_path, path_flags } from '../fs/open.js';
 import { create_pipe } from '../fs/pipe.js';
 import { get_anon_bdev } from '../fs/super.js';
 import { sock_from_file, sock_read, sock_write } from '../net/socket.js';
@@ -84,7 +90,9 @@ function give_stat(proc: Process, fs: FileSystem, inode: InodeLike): number {
 	return thread_of(proc).filled(Stat.size);
 }
 
-define_syscall('open', async (proc, path, flags, mode) => {
+async function do_open(proc: Process, path: string, flags: number, mode: number): Promise<number> {
+	if (flags & O_PATH) return fd_install(proc, open_path(proc.context, path, flags), !!(flags & O_CLOEXEC));
+
 	const interrupted = watch_interrupts(proc);
 	const allowDirectory = !(flags & (O_WRONLY | O_RDWR | O_CREAT));
 
@@ -104,10 +112,46 @@ define_syscall('open', async (proc, path, flags, mode) => {
 		throw error;
 	}
 
-	const fd = toFD(handle, proc.context);
-	proc.set_close_on_exec(fd, !!(flags & O_CLOEXEC));
-	return fd;
+	return fd_install(proc, handle, !!(flags & O_CLOEXEC));
+}
+
+define_syscall('open', do_open);
+
+/** Every flag there is, i.e. `VALID_OPEN_FLAGS` */
+const valid_open_flags = 0o37777703;
+
+const { Beneath, InRoot, NoCrossDevice, NoMagicLinks, NoSymbolicLinks, Cached } = ResolveFlag;
+
+/** Unlike `open`, this doesn't ignore anything that makes no sense, i.e. `build_open_flags` */
+define_syscall('openat2', (proc, dirfd, path, flags, mode, resolve) => {
+	if (flags > 0xffffffff || flags & ~valid_open_flags) throw withErrno('EINVAL');
+	if (resolve & ~(Beneath | InRoot | NoCrossDevice | NoMagicLinks | NoSymbolicLinks | Cached)) throw withErrno('EINVAL');
+	if (resolve & Beneath && resolve & InRoot) throw withErrno('EINVAL');
+	if (flags & O_CREAT ? mode & ~0o7777 : mode) throw withErrno('EINVAL');
+	if (flags & O_PATH && flags & ~path_flags) throw withErrno('EINVAL');
+
+	const ignored = dirfd == AT_FDCWD || (isAbsolute(path) && !(resolve & InRoot));
+	const base = ignored ? '.' : fget_raw(proc.context, dirfd).path;
+	const follow = !(flags & O_NOFOLLOW) && (flags & (O_CREAT | O_EXCL)) != (O_CREAT | O_EXCL);
+	const found = resolve_scoped(proc.context, base, path, resolve, follow || path.endsWith('/'));
+	return do_open(proc, path.endsWith('/') ? found + '/' : found, flags, mode);
 });
+
+define_syscall('close_range', async (proc, first, last, flags) => {
+	const { Unshare, CloseOnExec, Except, OnlyCloseOnExec } = CloseRangeFlag;
+	if (flags & ~(Unshare | CloseOnExec | Except | OnlyCloseOnExec) || first > last) throw withErrno('EINVAL');
+	if (flags & CloseOnExec && flags & OnlyCloseOnExec) throw withErrno('EINVAL');
+
+	const closing: Promise<void>[] = [];
+	for (const fd of [...proc.context.descriptors.keys()]) {
+		if ((fd >= first && fd <= last) == !!(flags & Except)) continue;
+		if (flags & CloseOnExec) proc.set_close_on_exec(fd, true);
+		else if (!(flags & OnlyCloseOnExec) || proc.close_on_exec.has(fd)) closing.push(close_file(proc.context, fd));
+	}
+	await Promise.allSettled(closing);
+});
+
+define_syscall('memfd_create', memfd_create);
 
 define_syscall('close', (proc, fd) => close_file(proc.context, fd));
 
@@ -308,7 +352,7 @@ define_syscall('flock', flock);
 define_syscall('fcntl', (proc, fd, command, arg) => (typeof arg == 'number' ? fcntl(proc, fd, command, arg) : fcntl_lock(proc, fd, command, arg)));
 
 define_syscall('dup2', async (proc, oldfd, newfd) => {
-	const handle = fget(proc.context, oldfd);
+	const handle = fget_raw(proc.context, oldfd);
 	if (oldfd == newfd) return newfd;
 	if (newfd < 0 || newfd >= proc.limits[ResourceLimit.OpenFiles].soft) throw withErrno('EBADF');
 
@@ -426,7 +470,7 @@ function stat_path(proc: Process, path: string, lstat: boolean): number {
 define_syscall('stat', (proc, path) => stat_path(proc, path, false));
 define_syscall('lstat', (proc, path) => stat_path(proc, path, true));
 define_syscall('fstat', (proc, fd) => {
-	const { fs, inode } = fget(proc.context, fd);
+	const { fs, inode } = fget_raw(proc.context, fd);
 	return give_stat(proc, fs, inode);
 });
 
@@ -454,7 +498,7 @@ function give_statfs(proc: Process, stats: StatsFs): number {
 }
 
 define_syscall('statfs', (proc, path) => give_statfs(proc, fs.statfsSync.call(proc.context, path) as StatsFs));
-define_syscall('fstatfs', (proc, fd) => give_statfs(proc, _statfs(fget(proc.context, fd).fs) as StatsFs));
+define_syscall('fstatfs', (proc, fd) => give_statfs(proc, _statfs(fget_raw(proc.context, fd).fs) as StatsFs));
 
 /** Lay out the entries of a directory that haven't been read yet @returns how many bytes they took */
 export function ksys_getdents(proc: Process, fd: number, into: Uint8Array): number {
@@ -567,7 +611,11 @@ define_syscall('removexattr', (proc, path, name) => {
 define_syscall('listxattr', (proc, path) => thread_of(proc).put(encodeUTF8(xattr.listSync.call(proc.context, path).join('\0'))));
 
 define_syscall('chdir', (proc, path) => proc.chdir(path));
-define_syscall('fchdir', (proc, fd) => proc.chdir(fget(proc.context, fd).path));
+define_syscall('fchdir', (proc, fd) => {
+	const { inode, path } = fget_raw(proc.context, fd);
+	if (!isDirectory(inode)) throw withErrno('ENOTDIR');
+	proc.chdir(path);
+});
 
 define_syscall('chroot', (proc, path) => {
 	const { fullPath, stats } = vfs.resolve(proc.context, path);

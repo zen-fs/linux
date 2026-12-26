@@ -7,8 +7,9 @@ import { withErrno } from 'kerium';
 import { Cap, require_capable } from '../capability.js';
 import type { Process } from '../process.js';
 import { thread_of } from '../syscall/table.js';
-import { DeviceHandle, fget } from './file.js';
+import { DeviceHandle, fget, fget_raw } from './file.js';
 import { fput, get_lock, set_lock } from './locks.js';
+import { memfd_add_seals, memfd_get_seals } from './memfd.js';
 
 /** The flags `F_SETFL` can change, i.e. `SETFL_MASK` */
 const changeable_flags = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME;
@@ -86,14 +87,31 @@ function set_flags(proc: Process, handle: Handle, wanted: number): void {
 	else (handle as { flag: number }).flag = changed;
 }
 
+/** The commands that work with a descriptor that is only for a path, i.e. `check_fcntl_cmd` */
+const path_commands = [
+	abi.FcntlCommand.Duplicate,
+	abi.FcntlCommand.DuplicateCloseOnExec,
+	abi.FcntlCommand.IsDuplicate,
+	abi.FcntlCommand.GetDescriptorFlags,
+	abi.FcntlCommand.SetDescriptorFlags,
+	abi.FcntlCommand.GetStatusFlags,
+];
+
 export function fcntl(proc: Process, fd: number, command: abi.FcntlCommand, arg: number): number {
-	const handle = fget(proc.context, fd);
+	const handle = path_commands.includes(command) ? fget_raw(proc.context, fd) : fget(proc.context, fd);
 
 	switch (command) {
 		case abi.FcntlCommand.Duplicate:
 			return dup_fd(proc, handle, arg, false);
 		case abi.FcntlCommand.DuplicateCloseOnExec:
 			return dup_fd(proc, handle, arg, true);
+		case abi.FcntlCommand.IsDuplicate:
+			return Number(fget_raw(proc.context, arg) === handle);
+		case abi.FcntlCommand.AddSeals:
+			memfd_add_seals(handle, arg);
+			return 0;
+		case abi.FcntlCommand.GetSeals:
+			return memfd_get_seals(handle);
 		case abi.FcntlCommand.GetDescriptorFlags:
 			return proc.close_on_exec.has(fd) ? abi.FD_CLOEXEC : 0;
 		case abi.FcntlCommand.SetDescriptorFlags:

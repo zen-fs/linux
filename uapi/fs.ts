@@ -79,6 +79,21 @@ export function set_lock(fd: number, lock: FlockFields, wait: boolean = false): 
 	syscall('fcntl', fd, wait ? FcntlCommand.SetLockWait : FcntlCommand.SetLock, lock);
 }
 
+/** Open a file without going where `resolve` doesn't allow @param resolve some `ResolveFlag`s */
+export function openat2(dirfd: number, path: string, flags: number, mode: number = 0, resolve: number = 0): number {
+	return syscall('openat2', dirfd, path, flags, mode, resolve);
+}
+
+/** Close every descriptor in a range @param flags some `CloseRangeFlag`s */
+export function close_range(first: number, last: number, flags: number = 0): void {
+	syscall('close_range', first, last, flags);
+}
+
+/** Open a file that only has a descriptor @param flags some `MemfdFlag`s */
+export function memfd_create(name: string, flags: number = 0): number {
+	return syscall('memfd_create', name, flags);
+}
+
 /** Lock or unlock a whole file @param operation some `FlockOperation`s */
 export function flock(fd: number, operation: number): void {
 	syscall('flock', fd, operation);

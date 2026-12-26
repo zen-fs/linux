@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { FSContext } from '@zenfs/core';
 import { fs } from '@zenfs/core';
-import { O_RDONLY } from '@zenfs/core/constants';
-import { isFIFO, isSocket, isSymbolicLink } from '@zenfs/core/internal/inode';
+import { O_DIRECTORY, O_NOFOLLOW, O_RDONLY, O_TRUNC } from '@zenfs/core/constants';
+import { hasAccess, isDirectory, isFIFO, isSocket, isSymbolicLink } from '@zenfs/core/internal/inode';
 import { dirname, resolve } from '@zenfs/core/path';
-import type { Handle } from '@zenfs/core/vfs/file';
-import { parse } from '@zenfs/core/vfs/flags';
+import { Handle } from '@zenfs/core/vfs/file';
+import { parse, toMode } from '@zenfs/core/vfs/flags';
 import * as vfs from '@zenfs/core/vfs/sync';
+import { cacheOf } from '@zenfs/core/vfs/vcache';
+import { checkAccess } from '@zenfs/core/vfs/config';
+import type { VNode } from '@zenfs/core/vfs/vnode';
+import { O_CLOEXEC, O_PATH } from '@zenfs/linux/uapi/abi';
 import { withErrno } from 'kerium';
 import { DevTmpFS } from './devtmpfs.js';
-import { DeviceHandle, fget } from './file.js';
+import { DeviceHandle, fget_raw } from './file.js';
 import { KernelFS } from './kernfs.js';
 import { remove_file_locks, remove_locks } from './locks.js';
+import { MemFdHandle } from './memfd.js';
+import { max_links } from './namei.js';
 import { open_fifo, reopen_pipe } from './pipe.js';
 
 export interface OpenedFile {
@@ -19,9 +25,6 @@ export interface OpenedFile {
 	/** Set when a driver is still opening the file. The handle has to be closed if that fails. */
 	opening?: Promise<void>;
 }
-
-/** What `MAXSYMLINKS` is */
-const max_links = 40;
 
 /** The open file that a path ends up at by going through something like `/proc/<pid>/fd`, i.e. what `nd_jump_link` finds */
 export function linked_handle($: FSContext, path: string): Handle | undefined {
@@ -42,6 +45,33 @@ export function linked_handle($: FSContext, path: string): Handle | undefined {
 	}
 }
 
+/** Open the file of a descriptor from `memfd_create` again */
+function reopen_memfd($: FSContext, linked: MemFdHandle, flags: number): Handle {
+	if (checkAccess && !hasAccess($, linked.inode, toMode(flags))) throw withErrno('EACCES');
+	const handle = linked.reopen($, flags);
+	if (flags & O_TRUNC) handle.truncateSync(0);
+	return handle;
+}
+
+/** The flags that mean something along with `O_PATH`, i.e. `O_PATH_FLAGS` */
+export const path_flags = O_DIRECTORY | O_NOFOLLOW | O_PATH | O_CLOEXEC;
+
+/** Open only the path of a file, which needs no permission for the file and does nothing to it */
+export function open_path($: FSContext, path: string, flags: number): Handle {
+	const follow = !(flags & O_NOFOLLOW) || path.endsWith('/');
+	const linked = follow ? linked_handle($, path) : undefined;
+	const {
+		fs,
+		stats,
+		fullPath,
+		path: internal,
+	} = linked ? { fs: linked.fs, stats: linked.inode, fullPath: linked.path, path: linked.internalPath } : vfs.resolve($, path, !follow);
+
+	if (!stats) throw withErrno('ENOENT');
+	if ((flags & O_DIRECTORY || path.endsWith('/')) && !isDirectory(stats)) throw withErrno('ENOTDIR');
+	return new Handle($, fullPath, internal, flags & path_flags & ~O_CLOEXEC, cacheOf(fs).ref(internal, stats));
+}
+
 /**
  * Open a file, giving a device an open file of its own, i.e. `do_filp_open`.
  * The handle still needs a descriptor.
@@ -51,6 +81,8 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
 	if (linked) {
 		if (isFIFO(linked.inode)) return { handle: reopen_pipe($, linked, parse(options.flag ?? O_RDONLY)) };
 		if (isSocket(linked.inode)) throw withErrno('ENXIO');
+		if (isSymbolicLink(linked.inode)) throw withErrno('ELOOP');
+		if (linked instanceof MemFdHandle) return { handle: reopen_memfd($, linked, parse(options.flag ?? O_RDONLY)) };
 		path = linked.path;
 	}
 
@@ -81,7 +113,7 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
  * @returns once the driver has released the file, if this was the last reference to one
  */
 export async function close_file($: FSContext, fd: number): Promise<void> {
-	const handle = fget($, fd);
+	const handle = fget_raw($, fd);
 	remove_locks($, handle);
 	try {
 		fs.closeSync.call($, fd);

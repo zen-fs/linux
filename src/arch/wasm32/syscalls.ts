@@ -6,7 +6,7 @@
  * Structures are laid out like on x86-64, except for the size of the pointers in them.
  */
 import { O_APPEND } from '@zenfs/core/constants';
-import { isFIFO, isFile } from '@zenfs/core/internal/inode';
+import { isFIFO, isFile, isSymbolicLink } from '@zenfs/core/internal/inode';
 import { isAbsolute, join } from '@zenfs/core/path';
 import type { ProgramState, Syscalls } from '@zenfs/linux/uapi/abi';
 import {
@@ -26,6 +26,8 @@ import {
 	SignalMaskCommand,
 	Stat,
 	ulong,
+	AT_FDCWD,
+	OpenHow,
 	WaitInfo,
 } from '@zenfs/linux/uapi/abi';
 import { EpollEvent, EpollOp, TimerFlag } from '@zenfs/linux/uapi/event';
@@ -41,7 +43,7 @@ import { setgid, setgroups, setregid, setresgid, setresuid, setreuid, setuid } f
 import { decode_dev } from '../../device.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI } from '../../fs/devtmpfs.js';
 import { epoll_wait } from '../../fs/eventpoll.js';
-import { fget } from '../../fs/file.js';
+import { fget, fget_raw } from '../../fs/file.js';
 import { AnsweredError } from '../../fs/ioctl.js';
 import { KernelFS } from '../../fs/kernfs.js';
 import { pidfd_send_signal } from '../../fs/pidfs.js';
@@ -63,8 +65,6 @@ import { memory_usage, uptime } from '../../sysinfo.js';
 import type { TimerSetting } from '../../timer.js';
 import { clock_now, ClockTimer, timespec_of } from '../../timer.js';
 import { wait_event_any } from '../../wait.js';
-
-const AT_FDCWD = -100;
 
 /** What `utimensat` takes in place of nanoseconds */
 const UTIME_NOW = 0x3fffffff;
@@ -242,7 +242,7 @@ function path_of(proc: Process, pointer: number): string {
 function path_at(proc: Process, dirfd: number, pointer: number): string {
 	const path = path_of(proc, pointer);
 	if (dirfd == AT_FDCWD || isAbsolute(path)) return path;
-	return join(fget(proc.context, dirfd).path, path);
+	return `${fget_raw(proc.context, dirfd).path}/${path}`;
 }
 
 /** Whether a syscall is about the descriptor itself, i.e. what an empty path with `AT_EMPTY_PATH` means */
@@ -252,7 +252,7 @@ function is_descriptor(proc: Process, dirfd: number, pointer: number, flags: num
 
 /** Like {@link path_at}, for a syscall with flags that an empty path can be the directory for */
 function path_or_empty(proc: Process, dirfd: number, pointer: number, flags: number): string {
-	if (flags & AtFlag.EmptyPath && (!pointer || !string_of(proc, pointer))) return dirfd == AT_FDCWD ? '.' : fget(proc.context, dirfd).path;
+	if (flags & AtFlag.EmptyPath && (!pointer || !string_of(proc, pointer))) return dirfd == AT_FDCWD ? '.' : fget_raw(proc.context, dirfd).path;
 	return path_at(proc, dirfd, pointer);
 }
 
@@ -284,7 +284,12 @@ async function do_statx(proc: Process, dirfd: number, path: number, flags: numbe
 /** Change the times of a file, with a time that is `undefined` staying as it is */
 function do_utimes(proc: Process, dirfd: number, path: number, times: (number | undefined)[], flags: number): ReturnType<SyscallHandler<never>> {
 	const [atime, mtime] = times;
-	if ((!path && dirfd != AT_FDCWD) || is_descriptor(proc, dirfd, path, flags)) return ksys(proc, 'futimes', dirfd, atime, mtime);
+	if (is_descriptor(proc, dirfd, path, flags)) {
+		const handle = fget_raw(proc.context, dirfd);
+		handle.utimesSync(atime ?? handle.inode.atimeMs, mtime ?? handle.inode.mtimeMs);
+		return 0;
+	}
+	if (!path && dirfd != AT_FDCWD) return ksys(proc, 'futimes', dirfd, atime, mtime);
 	return ksys(proc, 'utimes', path_or_empty(proc, dirfd, path, flags), atime, mtime, !!(flags & AtFlag.NoFollow));
 }
 
@@ -759,6 +764,15 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	// Files
 	SYS_open: (proc, path, flags, mode) => ksys(proc, 'open', path_of(proc, path), flags, mode),
 	SYS_openat: (proc, dirfd, path, flags, mode) => ksys(proc, 'open', path_at(proc, dirfd, path), flags, mode),
+	SYS_openat2(proc, dirfd, path, pointer, size) {
+		const memory = memory_of(proc);
+		if (size < OpenHow.size) throw withErrno('EINVAL');
+		if (memory.read(pointer + OpenHow.size, size - OpenHow.size).some(Boolean)) throw withErrno('E2BIG');
+		const { flags, mode, resolve } = memory.struct(OpenHow, pointer);
+		return ksys(proc, 'openat2', dirfd, string_of(proc, path), Number(flags), Number(mode), Number(resolve));
+	},
+	SYS_close_range: (proc, first, last, flags) => ksys(proc, 'close_range', first >>> 0, last >>> 0, flags),
+	SYS_memfd_create: (proc, name, flags) => ksys(proc, 'memfd_create', string_of(proc, name), flags),
 	SYS_close: (proc, fd) => ksys(proc, 'close', fd),
 	SYS_read: (proc, fd, pointer, count) => ksys_read(proc, fd, memory_of(proc).range(pointer, count), -1),
 	SYS_pread64: (proc, fd, pointer, count, offset) => {
@@ -890,7 +904,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_fstatfs: (proc, fd, pointer) => fill(proc, pointer, 'fstatfs', fd),
 	SYS_access: (proc, path, mode) => ksys(proc, 'access', path_of(proc, path), mode),
 	SYS_faccessat: (proc, dirfd, path, mode) => ksys(proc, 'access', path_at(proc, dirfd, path), mode),
-	SYS_faccessat2: (proc, dirfd, path, mode) => ksys(proc, 'access', path_at(proc, dirfd, path), mode),
+	SYS_faccessat2: (proc, dirfd, path, mode, flags) => ksys(proc, 'access', path_or_empty(proc, dirfd, path, flags), mode),
 	SYS_chmod: (proc, path, mode) => ksys(proc, 'chmod', path_of(proc, path), mode),
 	SYS_fchmod: (proc, fd, mode) => ksys(proc, 'fchmod', fd, mode),
 	SYS_fchmodat: (proc, dirfd, path, mode) => ksys(proc, 'chmod', path_at(proc, dirfd, path), mode),
@@ -898,7 +912,10 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_fchown: (proc, fd, uid, gid) => ksys(proc, 'fchown', fd, uid, gid),
 	SYS_lchown: (proc, path, uid, gid) => ksys(proc, 'chown', path_of(proc, path), uid, gid, true),
 	SYS_fchownat(proc, dirfd, path, uid, gid, flags) {
-		if (is_descriptor(proc, dirfd, path, flags)) return ksys(proc, 'fchown', dirfd, uid, gid);
+		if (is_descriptor(proc, dirfd, path, flags)) {
+			fget_raw(proc.context, dirfd).chownSync(uid, gid);
+			return 0;
+		}
 		return ksys(proc, 'chown', path_or_empty(proc, dirfd, path, flags), uid, gid, !!(flags & AtFlag.NoFollow));
 	},
 	SYS_umask: (proc, mask) => ksys(proc, 'umask', mask),
@@ -941,7 +958,10 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_symlink: (proc, target, path) => ksys(proc, 'symlink', path_of(proc, target), path_of(proc, path)),
 	SYS_symlinkat: (proc, target, dirfd, path) => ksys(proc, 'symlink', path_of(proc, target), path_at(proc, dirfd, path)),
 	SYS_readlink: (proc, path, pointer, size) => fill_part(proc, pointer, size, 'readlink', path_of(proc, path)),
-	SYS_readlinkat: (proc, dirfd, path, pointer, size) => fill_part(proc, pointer, size, 'readlink', path_at(proc, dirfd, path)),
+	SYS_readlinkat(proc, dirfd, path, pointer, size) {
+		if (is_descriptor(proc, dirfd, path, AtFlag.EmptyPath) && !isSymbolicLink(fget_raw(proc.context, dirfd).inode)) throw withErrno('ENOENT');
+		return fill_part(proc, pointer, size, 'readlink', path_or_empty(proc, dirfd, path, AtFlag.EmptyPath));
+	},
 	SYS_chdir: (proc, path) => ksys(proc, 'chdir', path_of(proc, path)),
 	SYS_fchdir: (proc, fd) => ksys(proc, 'fchdir', fd),
 	SYS_chroot: (proc, path) => ksys(proc, 'chroot', path_of(proc, path)),

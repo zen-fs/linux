@@ -5,6 +5,7 @@ import { O_RDWR, O_WRONLY } from '@zenfs/core/constants';
 import type { IoctlContext } from '@zenfs/core/internal/ioctl';
 import { Handle } from '@zenfs/core/vfs/file';
 import type { VNode } from '@zenfs/core/vfs/vnode';
+import { O_PATH } from '@zenfs/linux/uapi/abi';
 import { find_ioctl } from '@zenfs/linux/uapi/ioctl';
 import { UV, withErrno } from 'kerium';
 import { err } from 'kerium/log';
@@ -217,10 +218,17 @@ export class SharedDeviceFile extends OpenDeviceFile {
 	}
 }
 
-/** The open file of a descriptor. @throws EBADF when there isn't one */
-export function fget({ descriptors }: FSContext, fd: number): Handle {
+/** The open file of a descriptor, including one that is only for the path of a file. @throws EBADF when there isn't one */
+export function fget_raw({ descriptors }: FSContext, fd: number): Handle {
 	const handle = descriptors.get(fd);
 	if (!handle) throw withErrno('EBADF');
+	return handle;
+}
+
+/** The open file of a descriptor. @throws EBADF when there isn't one, or when it is only for the path of a file */
+export function fget(context: FSContext, fd: number): Handle {
+	const handle = fget_raw(context, fd);
+	if (handle.flag & O_PATH) throw withErrno('EBADF');
 	return handle;
 }
 

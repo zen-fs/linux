@@ -656,6 +656,12 @@ export const enum Whence {
 
 export const O_CLOEXEC = 0o2000000;
 
+/** Open only the path of a file, for the syscalls that take a descriptor to start from */
+export const O_PATH = 0o10000000;
+
+/** What the syscalls that take a directory take for the working directory */
+export const AT_FDCWD = -100;
+
 /**
  * What the kernel returns to a thread when a signal cut a syscall short.
  * Programs never see this: they get `EINTR`, or the syscall is made again.
@@ -759,8 +765,59 @@ export enum FcntlCommand {
 	GetFileLock = 36,
 	SetFileLock = 37,
 	SetFileLockWait = 38,
+	/** Whether the argument is a descriptor for the same open file */
+	IsDuplicate = 1027,
 	DuplicateCloseOnExec = 1030,
+	AddSeals = 1033,
+	GetSeals = 1034,
 }
+
+/** What can't be done to a file from `memfd_create` anymore, i.e. `F_SEAL_*` */
+export enum FileSeal {
+	/** Add more seals */
+	Seal = 1,
+	Shrink = 2,
+	Grow = 4,
+	Write = 8,
+	FutureWrite = 0x10,
+	/** Change whether it can be executed */
+	Exec = 0x20,
+}
+
+/** Flags of `memfd_create` */
+export enum MemfdFlag {
+	CloseOnExec = 1,
+	AllowSealing = 2,
+	NoExecSeal = 8,
+	Exec = 0x10,
+}
+
+/** Flags of `close_range` */
+export enum CloseRangeFlag {
+	Unshare = 2,
+	/** Mark the descriptors to be closed by `execve` instead */
+	CloseOnExec = 4,
+	/** Everything that isn't in the range */
+	Except = 8,
+	/** Only what `execve` would close */
+	OnlyCloseOnExec = 0x10,
+}
+
+/** Where `openat2` can't go, i.e. `RESOLVE_*` */
+export enum ResolveFlag {
+	NoCrossDevice = 1,
+	/** Links like the ones in `/proc/<pid>/fd` */
+	NoMagicLinks = 2,
+	NoSymbolicLinks = 4,
+	/** Fail when the path leaves the directory it starts from */
+	Beneath = 8,
+	/** Take the directory that the path starts from as the root */
+	InRoot = 0x10,
+	Cached = 0x20,
+}
+
+/** What `openat2` takes, i.e. `struct open_how` */
+export class OpenHow extends struct('open_how', { flags: t.uint64, mode: t.uint64, resolve: t.uint64 }) {}
 
 /** What a lock allows, i.e. `F_RDLCK`, `F_WRLCK` and `F_UNLCK` */
 export enum LockType {
@@ -894,7 +951,13 @@ export const FD_CLOEXEC = 1;
 export interface Syscalls {
 	// Files
 	open(path: string, flags: number, mode: number): number;
+	/** @param resolve some of `ResolveFlag` */
+	openat2(dirfd: number, path: string, flags: number, mode: number, resolve: number): number;
 	close(fd: number): number;
+	/** @param flags some of `CloseRangeFlag` */
+	close_range(first: number, last: number, flags: number): number;
+	/** Open a file that only has a descriptor @param flags some of `MemfdFlag` */
+	memfd_create(name: string, flags: number): number;
 	/** @returns the number of bytes read, which are in the region */
 	read(fd: number, count: number, position: number): number;
 	write(fd: number, data: Uint8Array, position: number): number;

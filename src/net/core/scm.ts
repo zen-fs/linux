@@ -6,7 +6,7 @@ import * as abi from '@zenfs/linux/uapi/socket';
 import { Errno, withErrno } from 'kerium';
 import { Cap, capable } from '../../capability.js';
 import { fd_install } from '../../fs/fcntl.js';
-import { fget } from '../../fs/file.js';
+import { fget_raw } from '../../fs/file.js';
 import { fput } from '../../fs/locks.js';
 import { pidfd_create } from '../../fs/pidfs.js';
 import type { Process } from '../../process.js';
@@ -66,7 +66,7 @@ export function scm_send(proc: Process | undefined, control: Uint8Array | undefi
 
 			switch (type as abi.ControlType) {
 				case abi.ControlType.Rights:
-					for (const fd of new Int32Array(data.slice(0, data.byteLength & ~3).buffer)) sent.files.push(fget(proc.context, fd).ref());
+					for (const fd of new Int32Array(data.slice(0, data.byteLength & ~3).buffer)) sent.files.push(fget_raw(proc.context, fd).ref());
 					if (sent.files.length > max_files) throw withErrno('EINVAL');
 					break;
 				case abi.ControlType.Credentials: {
