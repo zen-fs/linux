@@ -12,6 +12,7 @@ import { industrialio, web_sensor } from './drivers/iio/index.js';
 import { web_battery } from './drivers/power/supply/index.js';
 import { console_tty } from './drivers/tty/console.js';
 import { tty } from './drivers/tty/index.js';
+import { usbcore, web_usb } from './drivers/usb/index.js';
 import { web_storage } from './drivers/webstorage/index.js';
 import { ConfigFS } from './fs/configfs.js';
 import { DebugFS } from './fs/debugfs.js';
@@ -257,6 +258,8 @@ export async function init(options: InitOptions = {}): Promise<Process> {
 	await evdev.init();
 	await joydev.init();
 	await gamepad.init();
+	await usbcore.init();
+	await web_usb.init();
 
 	await wait_for_device_probe();
 	flush_kernel_log();
