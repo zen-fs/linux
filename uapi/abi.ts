@@ -881,12 +881,15 @@ export interface Syscalls {
 	/** @returns the number of bytes of `linux_dirent64` records left in the region, which is 0 at the end of the directory */
 	getdents(fd: number): number;
 	mkdir(path: string, mode: number): number;
+	/** @param dev the device number of a device node, the way `struct stat` has them */
+	mknod(path: string, mode: number, dev: number): number;
 	rmdir(path: string): number;
 
 	// Names
 	unlink(path: string): number;
-	rename(from: string, to: string): number;
-	link(target: string, path: string): number;
+	/** @param flags some of `RenameFlag` */
+	rename(from: string, to: string, flags?: number): number;
+	link(target: string, path: string, follow?: boolean): number;
 	symlink(target: string, path: string): number;
 	/** @returns the length of the target, which is in the region */
 	readlink(path: string): number;
@@ -897,11 +900,12 @@ export interface Syscalls {
 	truncate(path: string, length: number): number;
 	chmod(path: string, mode: number): number;
 	fchmod(fd: number, mode: number): number;
-	chown(path: string, uid: number, gid: number): number;
+	/** An ID of -1 stays as it is */
+	chown(path: string, uid: number, gid: number, noFollow?: boolean): number;
 	fchown(fd: number, uid: number, gid: number): number;
-	/** Times are in milliseconds, since that is what the VFS keeps */
-	utimes(path: string, atime: number, mtime: number): number;
-	futimes(fd: number, atime: number, mtime: number): number;
+	/** Times are in milliseconds, since that is what the VFS keeps. One that is `undefined` stays as it is. */
+	utimes(path: string, atime?: number, mtime?: number, noFollow?: boolean): number;
+	futimes(fd: number, atime?: number, mtime?: number): number;
 	access(path: string, mode: number): number;
 
 	/** @returns the length of the value, which is in the region */
@@ -911,8 +915,18 @@ export interface Syscalls {
 	/** @returns the length of the NUL-separated names, which are in the region */
 	listxattr(path: string, noFollow: boolean): number;
 
+	/** @param mode some of `FallocateFlag` */
+	fallocate(fd: number, mode: number, offset: number, length: number): number;
+	/** Write everything that is cached to every file system */
+	sync(): number;
+	syncfs(fd: number): number;
+
 	// The process' view of the tree
 	chdir(path: string): number;
+	fchdir(fd: number): number;
+	chroot(path: string): number;
+	/** @returns what the mask was */
+	umask(mask: number): number;
 	/** @returns the length of the working directory, which is in the region */
 	getcwd(): number;
 

@@ -1,12 +1,26 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { fs } from '@zenfs/core';
-import { O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY, S_IFCHR } from '@zenfs/core/constants';
+import {
+	O_CREAT,
+	O_DIRECTORY,
+	O_NOFOLLOW,
+	O_NONBLOCK,
+	O_RDONLY,
+	O_RDWR,
+	O_WRONLY,
+	S_IFCHR,
+	S_IFDIR,
+	S_IFIFO,
+	S_IFLNK,
+	S_IFMT,
+} from '@zenfs/core/constants';
 import type { IoctlOps } from '@zenfs/core/internal/ioctl';
 import type { DeviceFile, FileOperations, Process } from '@zenfs/linux';
 import { devtmpfs, EPOLLHUP, EPOLLIN, Signal, toDev, WaitQueue } from '@zenfs/linux';
 import { shared_file_timeout } from '@zenfs/linux/fs/file';
 import { pipeCapacity } from '@zenfs/linux/fs/pipe';
-import { Stat } from '@zenfs/linux/uapi/abi';
+import { decode_dev, encode_dev } from '@zenfs/linux/device';
+import { FallocateFlag, RenameFlag, Stat } from '@zenfs/linux/uapi/abi';
 import { Errno, withErrno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
@@ -612,5 +626,153 @@ suite('Pipes', () => {
 		const [read, write] = new Int32Array(region_of(proc).buffer);
 		await syscall(proc, 'close', read);
 		assert.equal(await syscall(proc, 'write', write, new Uint8Array(1), -1), -Errno.EPIPE);
+	});
+});
+
+suite('Named pipes', () => {
+	const make_fifo = async (proc: Process, path: string): Promise<void> => {
+		assert.equal(await syscall(proc, 'mknod', path, S_IFIFO | 0o666, 0), 0);
+	};
+
+	test('opening waits for the other end', async () => {
+		const [reader, writer] = [make_process(), make_process()];
+		await make_fifo(reader, '/fifo');
+		assert.ok(fs.statSync('/fifo').isFIFO());
+
+		let opened = false;
+		const opening = syscall(reader, 'open', '/fifo', O_RDONLY, 0).finally(() => (opened = true));
+		await setImmediate();
+		assert.equal(opened, false);
+
+		const output = await syscall(writer, 'open', '/fifo', O_WRONLY, 0);
+		const input = await opening;
+		assert.equal(await syscall(writer, 'write', output, encodeUTF8('hello'), -1), 5);
+		assert.equal(await syscall(reader, 'read', input, 10, -1), 5);
+		assert.equal(decodeUTF8(region_of(reader)), 'hello');
+
+		await syscall(writer, 'close', output);
+		assert.equal(await syscall(reader, 'read', input, 10, -1), 0);
+	});
+
+	test('a signal interrupts opening', async () => {
+		const proc = make_process();
+		await make_fifo(proc, '/interrupted');
+		proc.catch_signal(Signal.USR1);
+		const opening = syscall(proc, 'open', '/interrupted', O_RDONLY, 0);
+		await setImmediate();
+		proc.kill(Signal.USR1);
+		assert.equal(await opening, -Errno.EINTR);
+		assert.equal(await syscall(proc, 'open', '/interrupted', O_WRONLY | O_NONBLOCK, 0), -Errno.ENXIO);
+	});
+
+	test('without waiting', async () => {
+		const proc = make_process();
+		await make_fifo(proc, '/nonblocking');
+		const input = await syscall(proc, 'open', '/nonblocking', O_RDONLY | O_NONBLOCK, 0);
+		assert.equal(await syscall(proc, 'read', input, 1, -1), 0);
+		const both = await syscall(proc, 'open', '/nonblocking', O_RDWR, 0);
+		await syscall(proc, 'write', both, new Uint8Array(3), -1);
+		assert.equal(await syscall(proc, 'read', input, 10, -1), 3);
+		assert.equal(await syscall(proc, 'read', input, 10, -1), -Errno.EAGAIN);
+	});
+});
+
+suite('Links to descriptors', () => {
+	test('open the same pipe again', async () => {
+		const proc = make_process();
+		await syscall(proc, 'pipe', 0);
+		const [read, write] = new Int32Array(region_of(proc).buffer);
+		fs.symlinkSync('/proc/self/fd', '/descriptors');
+
+		await syscall(proc, 'stat', `/descriptors/${read}`);
+		const region = region_of(proc);
+		assert.equal(new Stat(region.buffer, region.byteOffset).mode & S_IFMT, S_IFIFO);
+
+		const again = await syscall(proc, 'open', `/descriptors/${read}`, O_RDONLY, 0);
+		await syscall(proc, 'write', write, new Uint8Array(4), -1);
+		await syscall(proc, 'close', write);
+		assert.equal(await syscall(proc, 'read', again, 10, -1), 4);
+		assert.equal(await syscall(proc, 'read', read, 10, -1), 0);
+		assert.equal(await syscall(proc, 'open', '/descriptors/99', O_RDONLY, 0), -Errno.ENOENT);
+	});
+});
+
+suite('Paths', () => {
+	test('directories can be opened to read', async () => {
+		const proc = make_process();
+		fs.mkdirSync('/directory');
+		fs.writeFileSync('/regular', '');
+		const fd = await syscall(proc, 'open', '/directory', O_RDONLY, 0);
+		assert.equal(await syscall(proc, 'read', fd, 1, -1), -Errno.EISDIR);
+		assert.equal(await syscall(proc, 'open', '/directory', O_WRONLY, 0), -Errno.EISDIR);
+		assert.equal(await syscall(proc, 'open', '/regular', O_RDONLY | O_DIRECTORY, 0), -Errno.ENOTDIR);
+		assert.equal(await syscall(proc, 'fchdir', fd), 0);
+		assert.equal(proc.cwd, '/directory');
+	});
+
+	test('symbolic links that are not followed', async () => {
+		const proc = make_process();
+		fs.mkdirSync('/target');
+		fs.symlinkSync('/target', '/link');
+		assert.equal(await syscall(proc, 'open', '/link', O_RDONLY | O_NOFOLLOW, 0), -Errno.ELOOP);
+
+		const type_of = async (path: string): Promise<number> => {
+			await syscall(proc, 'lstat', path);
+			const region = region_of(proc);
+			return new Stat(region.buffer, region.byteOffset).mode & S_IFMT;
+		};
+		assert.equal(await type_of('/link'), S_IFLNK);
+		assert.equal(await type_of('/link/'), S_IFDIR);
+	});
+
+	test('renaming without replacing', async () => {
+		const proc = make_process();
+		fs.writeFileSync('/from', 'a');
+		fs.writeFileSync('/to', 'b');
+		assert.equal(await syscall(proc, 'rename', '/from', '/to', RenameFlag.NoReplace), -Errno.EEXIST);
+		assert.equal(await syscall(proc, 'rename', '/from', '/to', RenameFlag.Exchange), -Errno.EINVAL);
+		assert.equal(await syscall(proc, 'rename', '/from', '/to'), 0);
+		assert.equal(fs.readFileSync('/to', 'utf8'), 'a');
+	});
+
+	test('umask', async () => {
+		const proc = make_process();
+		assert.equal(await syscall(proc, 'umask', 0o27), 0o22);
+		await syscall(proc, 'mkdir', '/masked', 0o777);
+		assert.equal(fs.statSync('/masked').mode & 0o777, 0o750);
+		assert.equal(await syscall(make_process({ parent: proc }), 'umask', 0), 0o27);
+	});
+});
+
+suite('Metadata', () => {
+	test('times', async () => {
+		const proc = make_process();
+		fs.writeFileSync('/times', '');
+		fs.symlinkSync('/times', '/times_link');
+		assert.equal(await syscall(proc, 'utimes', '/times_link', 1500, 2500), 0);
+		assert.equal(await syscall(proc, 'utimes', '/times_link', undefined, 5000, true), 0);
+		const { atimeMs, mtimeMs } = fs.statSync('/times');
+		assert.deepEqual([atimeMs, mtimeMs], [1500, 2500]);
+		assert.equal(fs.lstatSync('/times_link').mtimeMs, 5000);
+	});
+
+	test('device numbers are packed like on Linux', async () => {
+		const proc = make_process();
+		assert.equal(await syscall(proc, 'mknod', '/null', S_IFCHR | 0o666, 0x103), 0);
+		assert.equal(fs.statSync('/null').rdev, toDev({ major: 1, minor: 3 }));
+		await syscall(proc, 'stat', '/null');
+		const region = region_of(proc);
+		assert.equal(new Stat(region.buffer, region.byteOffset).rdev, 0x103);
+		assert.deepEqual(decode_dev(encode_dev({ major: 259, minor: 70000 })), { major: 259, minor: 70000 });
+	});
+
+	test('fallocate', async () => {
+		const proc = make_process();
+		const fd = await syscall(proc, 'open', '/allocated', O_RDWR | O_CREAT, 0o644);
+		await syscall(proc, 'write', fd, encodeUTF8('abcdef'), -1);
+		assert.equal(await syscall(proc, 'fallocate', fd, 0, 0, 8), 0);
+		assert.equal(await syscall(proc, 'fallocate', fd, FallocateFlag.KeepSize | FallocateFlag.PunchHole, 1, 2), 0);
+		assert.equal(await syscall(proc, 'fallocate', fd, FallocateFlag.PunchHole, 1, 2), -Errno.ENOTSUP);
+		assert.equal(fs.readFileSync('/allocated', 'utf8'), 'a\0\0def\0\0');
 	});
 });

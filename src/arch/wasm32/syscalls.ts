@@ -5,10 +5,12 @@
  *
  * Structures are laid out like on x86-64, except for the size of the pointers in them.
  */
-import { fromFD } from '@zenfs/core/vfs/file';
+import { O_APPEND } from '@zenfs/core/constants';
+import { isFIFO, isFile } from '@zenfs/core/internal/inode';
 import { isAbsolute, join } from '@zenfs/core/path';
 import type { ProgramState, Syscalls } from '@zenfs/linux/uapi/abi';
 import {
+	AtFlag,
 	capabilityVersion,
 	CapData,
 	CapHeader,
@@ -22,6 +24,7 @@ import {
 	ProcessControl,
 	read_flock,
 	SignalMaskCommand,
+	Stat,
 	ulong,
 } from '@zenfs/linux/uapi/abi';
 import type { GuestMemory } from '@zenfs/linux/uapi/ioctl';
@@ -55,8 +58,10 @@ import { wait_event_any, watch_interrupts } from '../../wait.js';
 
 const AT_FDCWD = -100;
 const TIMER_ABSTIME = 1;
-const AT_SYMLINK_NOFOLLOW = 0x100;
-const AT_REMOVEDIR = 0x200;
+
+/** What `utimensat` takes in place of nanoseconds */
+const UTIME_NOW = 0x3fffffff;
+const UTIME_OMIT = 0x3ffffffe;
 
 /** The size of a `struct rusage` in bytes */
 const rusage_size = 144;
@@ -66,6 +71,60 @@ class Iovec extends struct('iovec', { base: t.uint32, length: t.uint32 }) {}
 class Pollfd extends struct('pollfd', { fd: t.int32, events: t.uint16, revents: t.uint16 }) {}
 
 class Timespec extends struct('timespec', { sec: long, nsec: long }) {}
+
+/** `struct rlimit` */
+class Rlimit extends struct('rlimit', { soft: t.uint64, hard: t.uint64 }) {}
+
+const RLIM_INFINITY = 2n ** 64n - 1n;
+
+class StatxTimestamp extends struct('statx_timestamp', { sec: long, nsec: t.uint32, __reserved: t.int32 }) {}
+
+class Statx extends struct('statx', {
+	mask: t.uint32,
+	blksize: t.uint32,
+	attributes: t.uint64,
+	nlink: t.uint32,
+	uid: t.uint32,
+	gid: t.uint32,
+	mode: t.uint16,
+	__spare0: t.uint16,
+	ino: t.uint64,
+	size: ulong,
+	blocks: ulong,
+	attributes_mask: t.uint64,
+	atime: StatxTimestamp,
+	btime: StatxTimestamp,
+	ctime: StatxTimestamp,
+	mtime: StatxTimestamp,
+	rdev_major: t.uint32,
+	rdev_minor: t.uint32,
+	dev_major: t.uint32,
+	dev_minor: t.uint32,
+	__spare2: t.uint64(14),
+}) {}
+
+/** Everything `struct stat` has, and when the file was made, i.e. `STATX_BASIC_STATS | STATX_BTIME` */
+const statx_mask = 0xfff;
+
+/** `struct sysinfo` */
+class Sysinfo extends struct('sysinfo', {
+	uptime: long,
+	loads: ulong(3),
+	totalram: ulong,
+	freeram: ulong,
+	sharedram: ulong,
+	bufferram: ulong,
+	totalswap: ulong,
+	freeswap: ulong,
+	procs: t.uint16,
+	__pad: t.uint16,
+	totalhigh: ulong,
+	freehigh: ulong,
+	mem_unit: t.uint32,
+}) {}
+
+/** How much one call of `copy_file_range` copies at most, in bytes */
+const copy_size = 1024 * 1024;
 
 class Itimerval extends struct('itimerval', { interval: Timeval, value: Timeval }) {}
 
@@ -129,16 +188,218 @@ export function memory_of(proc: Process): ProcessMemory {
 	return proc.mm;
 }
 
-function path_of(proc: Process, pointer: number): string {
+function string_of(proc: Process, pointer: number): string {
 	return memory_of(proc).read_string(pointer);
+}
+
+/** A path, i.e. what `getname` copies */
+function path_of(proc: Process, pointer: number): string {
+	const path = string_of(proc, pointer);
+	if (!path) throw withErrno('ENOENT');
+	return path;
 }
 
 /** A path relative to an open directory, i.e. what `user_path_at` finds */
 function path_at(proc: Process, dirfd: number, pointer: number): string {
 	const path = path_of(proc, pointer);
 	if (dirfd == AT_FDCWD || isAbsolute(path)) return path;
-	if (!path) throw withErrno('ENOENT');
-	return join(fromFD(proc.context, dirfd).path, path);
+	return join(fget(proc.context, dirfd).path, path);
+}
+
+/** Whether a syscall is about the descriptor itself, i.e. what an empty path with `AT_EMPTY_PATH` means */
+function is_descriptor(proc: Process, dirfd: number, pointer: number, flags: number): boolean {
+	return !!(flags & AtFlag.EmptyPath) && dirfd != AT_FDCWD && (!pointer || !string_of(proc, pointer));
+}
+
+/** Like {@link path_at}, for a syscall with flags that an empty path can be the directory for */
+function path_or_empty(proc: Process, dirfd: number, pointer: number, flags: number): string {
+	if (flags & AtFlag.EmptyPath && (!pointer || !string_of(proc, pointer))) return dirfd == AT_FDCWD ? '.' : fget(proc.context, dirfd).path;
+	return path_at(proc, dirfd, pointer);
+}
+
+function do_fstatat(proc: Process, dirfd: number, path: number, flags: number): ReturnType<SyscallHandler<never>> {
+	if (is_descriptor(proc, dirfd, path, flags)) return ksys(proc, 'fstat', dirfd);
+	return ksys(proc, flags & AtFlag.NoFollow ? 'lstat' : 'stat', path_or_empty(proc, dirfd, path, flags));
+}
+
+async function do_statx(proc: Process, dirfd: number, path: number, flags: number, pointer: number): Promise<number> {
+	const memory = memory_of(proc);
+	await do_fstatat(proc, dirfd, path, flags);
+
+	const { answer } = thread_of(proc);
+	const stat = new Stat(answer.buffer, answer.byteOffset);
+	const { nlink, uid, gid, mode, ino, size, blocks, blksize } = stat;
+	const { major: rdev_major, minor: rdev_minor } = decode_dev(stat.rdev);
+	const { major: dev_major, minor: dev_minor } = decode_dev(stat.dev);
+
+	memory.range(pointer, Statx.size).fill(0);
+	const statx = memory.struct(Statx, pointer);
+	Object.assign(statx, { mask: statx_mask, nlink, uid, gid, mode, ino, size, blocks, blksize, rdev_major, rdev_minor, dev_major, dev_minor });
+	Object.assign(statx.atime, { sec: stat.atime, nsec: stat.atime_nsec });
+	Object.assign(statx.btime, { sec: stat.btime, nsec: stat.btime_nsec });
+	Object.assign(statx.ctime, { sec: stat.ctime, nsec: stat.ctime_nsec });
+	Object.assign(statx.mtime, { sec: stat.mtime, nsec: stat.mtime_nsec });
+	return 0;
+}
+
+/** Change the times of a file, with a time that is `undefined` staying as it is */
+function do_utimes(proc: Process, dirfd: number, path: number, times: (number | undefined)[], flags: number): ReturnType<SyscallHandler<never>> {
+	const [atime, mtime] = times;
+	if ((!path && dirfd != AT_FDCWD) || is_descriptor(proc, dirfd, path, flags)) return ksys(proc, 'futimes', dirfd, atime, mtime);
+	return ksys(proc, 'utimes', path_or_empty(proc, dirfd, path, flags), atime, mtime, !!(flags & AtFlag.NoFollow));
+}
+
+/** The two times that `utimensat` is given */
+function read_times(memory: ProcessMemory, pointer: number): (number | undefined)[] {
+	const now = Date.now();
+	if (!pointer) return [now, now];
+
+	return [pointer, pointer + Timespec.size].map(pointer => {
+		const time = memory.struct(Timespec, pointer);
+		if (time.nsec == UTIME_NOW) return now;
+		if (time.nsec == UTIME_OMIT) return undefined;
+		if (time.nsec < 0 || time.nsec >= 1e9) throw withErrno('EINVAL');
+		return time_of(time);
+	});
+}
+
+/** The two times that `utimes` is given, which are now if there are none */
+function read_timevals(memory: ProcessMemory, pointer: number): number[] {
+	const now = Date.now();
+	return pointer ? [pointer, pointer + Timeval.size].map(pointer => time_of(memory.struct(Timeval, pointer))) : [now, now];
+}
+
+function do_rename(proc: Process, from_fd: number, from: number, to_fd: number, to: number, flags: number = 0): ReturnType<SyscallHandler<never>> {
+	return ksys(proc, 'rename', path_at(proc, from_fd, from), path_at(proc, to_fd, to), flags);
+}
+
+/** Where a copy starts, which is what the file is at unless there is a pointer to an offset */
+function copy_offset(memory: ProcessMemory, pointer: number): number {
+	return pointer ? Number(new DataView(memory.read(pointer, 8).buffer).getBigInt64(0, true)) : -1;
+}
+
+function add_offset(memory: ProcessMemory, pointer: number, length: number): void {
+	if (!pointer) return;
+	const view = new DataView(memory.read(pointer, 8).buffer);
+	view.setBigInt64(0, view.getBigInt64(0, true) + BigInt(length), true);
+	memory.write(pointer, new Uint8Array(view.buffer));
+}
+
+/** Copy between files without the data going through the program, i.e. `vfs_copy_file_range` */
+async function copy_file_range(
+	proc: Process,
+	from: number,
+	from_offset: number,
+	to: number,
+	to_offset: number,
+	length: number,
+	flags: number
+): Promise<number> {
+	const memory = memory_of(proc);
+	const source = fget(proc.context, from);
+	const target = fget(proc.context, to);
+	if (flags || !isFile(source.inode) || !isFile(target.inode)) throw withErrno('EINVAL');
+	if (source.fs instanceof KernelFS || target.fs instanceof KernelFS) throw withErrno('EXDEV');
+	if (target.flag & O_APPEND) throw withErrno('EBADF');
+
+	const buffer = new Uint8Array(Math.min(length >>> 0, copy_size));
+	const got = await ksys_read(proc, from, buffer, copy_offset(memory, from_offset));
+	const written = got ? Number(await ksys(proc, 'write', to, buffer.subarray(0, got), copy_offset(memory, to_offset))) : 0;
+	add_offset(memory, from_offset, written);
+	add_offset(memory, to_offset, written);
+	return written;
+}
+
+function read_limit(memory: ProcessMemory, pointer: number): Limit {
+	const { soft, hard } = memory.struct(Rlimit, pointer);
+	const number_of = (limit: bigint): number => (limit == RLIM_INFINITY ? Infinity : Number(limit));
+	return { soft: number_of(soft), hard: number_of(hard) };
+}
+
+function prlimit(proc: Process, pid: number, resource: number, pointer: number, old_pointer: number): number {
+	const memory = memory_of(proc);
+	const { soft, hard } = do_prlimit(proc, process_of(proc, pid), resource, pointer ? read_limit(memory, pointer) : undefined);
+	const limit_of = (limit: number): bigint => (limit == Infinity ? RLIM_INFINITY : BigInt(limit));
+	if (old_pointer) Object.assign(memory.struct(Rlimit, old_pointer), { soft: limit_of(soft), hard: limit_of(hard) });
+	return 0;
+}
+
+function put_words(memory: ProcessMemory, values: number[], pointers: number[]): number {
+	for (const [i, pointer] of pointers.entries()) memory.write(pointer, new Uint8Array(new Uint32Array([values[i]]).buffer));
+	return 0;
+}
+
+function prctl(proc: Process, option: ProcessControl, arg: number): number {
+	const memory = memory_of(proc);
+	const flag = (): boolean => {
+		if (arg != 0 && arg != 1) throw withErrno('EINVAL');
+		return !!arg;
+	};
+
+	switch (option) {
+		case ProcessControl.SetDeathSignal:
+			proc.death_signal = arg ? signal_of(arg) : undefined;
+			return 0;
+		case ProcessControl.GetDeathSignal:
+			return put_words(memory, [proc.death_signal ?? 0], [arg]);
+		case ProcessControl.GetDumpable:
+			return Number(proc.dumpable);
+		case ProcessControl.SetDumpable:
+			proc.dumpable = flag();
+			return 0;
+		case ProcessControl.GetKeepCapabilities:
+			return Number(proc.keep_capabilities);
+		case ProcessControl.SetKeepCapabilities:
+			proc.keep_capabilities = flag();
+			return 0;
+		case ProcessControl.SetName:
+			proc.comm = decodeUTF8(encodeUTF8(memory.read_string(arg)).subarray(0, comm_size - 1));
+			return 0;
+		case ProcessControl.GetName: {
+			const name = new Uint8Array(comm_size);
+			name.set(encodeUTF8(proc.comm).subarray(0, comm_size - 1));
+			memory.write(arg, name);
+			return 0;
+		}
+		case ProcessControl.SetChildSubreaper:
+			proc.subreaper = !!arg;
+			return 0;
+		case ProcessControl.GetChildSubreaper:
+			return put_words(memory, [Number(proc.subreaper)], [arg]);
+		case ProcessControl.SetNoNewPrivileges:
+			if (arg != 1) throw withErrno('EINVAL');
+			proc.no_new_privileges = true;
+			return 0;
+		case ProcessControl.GetNoNewPrivileges:
+			return Number(proc.no_new_privileges);
+		default:
+			throw withErrno('EINVAL');
+	}
+}
+
+/** The CPUs that a process can run on, which is all of them */
+function getaffinity(proc: Process, pid: number, size: number, pointer: number): number {
+	process_of(proc, pid);
+	const cpus = navigator.hardwareConcurrency || 1;
+	const mask = new Uint8Array(Math.ceil(cpus / 64) * 8);
+	if (size < mask.byteLength || size % 8) throw withErrno('EINVAL');
+	for (let cpu = 0; cpu < cpus; cpu++) mask[cpu >> 3] |= 1 << (cpu & 7);
+	memory_of(proc).write(pointer, mask);
+	return mask.byteLength;
+}
+
+function sysinfo(proc: Process, pointer: number): number {
+	const memory = memory_of(proc);
+	const { total, free } = memory_usage();
+	memory.range(pointer, Sysinfo.size).fill(0);
+	Object.assign(memory.struct(Sysinfo, pointer), {
+		uptime: Math.floor(uptime()),
+		totalram: total,
+		freeram: free,
+		procs: processes.size,
+		mem_unit: 1,
+	});
+	return 0;
 }
 
 /** Make a syscall that leaves its whole answer at a pointer */
@@ -450,6 +711,15 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_ftruncate: (proc, fd, length) => ksys(proc, 'ftruncate', fd, length),
 	SYS_fsync: (proc, fd) => ksys(proc, 'fsync', fd),
 	SYS_fdatasync: (proc, fd) => ksys(proc, 'fdatasync', fd),
+	SYS_fallocate: (proc, fd, mode, offset, length) => ksys(proc, 'fallocate', fd, mode, offset, length),
+	/** Nothing is read before it is asked for, so there is nothing to do with advice */
+	SYS_fadvise(proc, fd) {
+		if (isFIFO(fget(proc.context, fd).inode)) throw withErrno('ESPIPE');
+		return 0;
+	},
+	SYS_copy_file_range: copy_file_range,
+	SYS_sync: proc => ksys(proc, 'sync'),
+	SYS_syncfs: (proc, fd) => ksys(proc, 'syncfs', fd),
 	SYS_dup: (proc, fd) => ksys(proc, 'dup', fd),
 	SYS_dup2: (proc, from, to) => ksys(proc, 'dup2', from, to),
 	SYS_dup3(proc, from, to, flags) {
@@ -488,8 +758,15 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_stat: (proc, path, pointer) => fill(proc, pointer, 'stat', path_of(proc, path)),
 	SYS_lstat: (proc, path, pointer) => fill(proc, pointer, 'lstat', path_of(proc, path)),
 	SYS_fstat: (proc, fd, pointer) => fill(proc, pointer, 'fstat', fd),
-	SYS_fstatat: (proc, dirfd, path, pointer, flags) =>
-		fill(proc, pointer, flags & AT_SYMLINK_NOFOLLOW ? 'lstat' : 'stat', path_at(proc, dirfd, path)),
+	async SYS_newfstatat(proc, dirfd, path, pointer, flags) {
+		const memory = memory_of(proc);
+		await do_fstatat(proc, dirfd, path, flags);
+		memory.write(pointer, thread_of(proc).answer);
+		return 0;
+	},
+	/** What programs from before WALI had `newfstatat` import */
+	SYS_fstatat: (proc, dirfd, path, pointer, flags) => handlers.SYS_newfstatat(proc, dirfd, path, pointer, flags),
+	SYS_statx: (proc, dirfd, path, flags, _mask, pointer) => do_statx(proc, dirfd, path, flags, pointer),
 	SYS_statfs: (proc, path, pointer) => fill(proc, pointer, 'statfs', path_of(proc, path)),
 	SYS_fstatfs: (proc, fd, pointer) => fill(proc, pointer, 'fstatfs', fd),
 	SYS_access: (proc, path, mode) => ksys(proc, 'access', path_of(proc, path), mode),
@@ -500,35 +777,55 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_fchmodat: (proc, dirfd, path, mode) => ksys(proc, 'chmod', path_at(proc, dirfd, path), mode),
 	SYS_chown: (proc, path, uid, gid) => ksys(proc, 'chown', path_of(proc, path), uid, gid),
 	SYS_fchown: (proc, fd, uid, gid) => ksys(proc, 'fchown', fd, uid, gid),
-	SYS_fchownat: (proc, dirfd, path, uid, gid) => ksys(proc, 'chown', path_at(proc, dirfd, path), uid, gid),
-	/** The mask isn't kept, so this says that it is the usual one */
-	SYS_umask: () => 0o022,
+	SYS_lchown: (proc, path, uid, gid) => ksys(proc, 'chown', path_of(proc, path), uid, gid, true),
+	SYS_fchownat(proc, dirfd, path, uid, gid, flags) {
+		if (is_descriptor(proc, dirfd, path, flags)) return ksys(proc, 'fchown', dirfd, uid, gid);
+		return ksys(proc, 'chown', path_or_empty(proc, dirfd, path, flags), uid, gid, !!(flags & AtFlag.NoFollow));
+	},
+	SYS_umask: (proc, mask) => ksys(proc, 'umask', mask),
+	SYS_utimensat: (proc, dirfd, path, times, flags) => do_utimes(proc, dirfd, path, read_times(memory_of(proc), times), flags),
+	SYS_futimesat: (proc, dirfd, path, times) => do_utimes(proc, dirfd, path, read_timevals(memory_of(proc), times), 0),
+	SYS_utimes: (proc, path, times) => do_utimes(proc, AT_FDCWD, path, read_timevals(memory_of(proc), times), 0),
 
-	SYS_getxattr: (proc, path, name, pointer, size) => fill_xattr(proc, pointer, size, 'getxattr', path_of(proc, path), path_of(proc, name), false),
-	SYS_lgetxattr: (proc, path, name, pointer, size) => fill_xattr(proc, pointer, size, 'getxattr', path_of(proc, path), path_of(proc, name), true),
+	SYS_getxattr: (proc, path, name, pointer, size) => fill_xattr(proc, pointer, size, 'getxattr', path_of(proc, path), string_of(proc, name), false),
+	SYS_lgetxattr: (proc, path, name, pointer, size) => fill_xattr(proc, pointer, size, 'getxattr', path_of(proc, path), string_of(proc, name), true),
 	SYS_setxattr: (proc, path, name, pointer, size) =>
-		ksys(proc, 'setxattr', path_of(proc, path), path_of(proc, name), memory_of(proc).read(pointer, size), false),
+		ksys(proc, 'setxattr', path_of(proc, path), string_of(proc, name), memory_of(proc).read(pointer, size), false),
 	SYS_lsetxattr: (proc, path, name, pointer, size) =>
-		ksys(proc, 'setxattr', path_of(proc, path), path_of(proc, name), memory_of(proc).read(pointer, size), true),
-	SYS_removexattr: (proc, path, name) => ksys(proc, 'removexattr', path_of(proc, path), path_of(proc, name), false),
-	SYS_lremovexattr: (proc, path, name) => ksys(proc, 'removexattr', path_of(proc, path), path_of(proc, name), true),
+		ksys(proc, 'setxattr', path_of(proc, path), string_of(proc, name), memory_of(proc).read(pointer, size), true),
+	SYS_removexattr: (proc, path, name) => ksys(proc, 'removexattr', path_of(proc, path), string_of(proc, name), false),
+	SYS_lremovexattr: (proc, path, name) => ksys(proc, 'removexattr', path_of(proc, path), string_of(proc, name), true),
 	SYS_listxattr: (proc, path, pointer, size) => fill_xattr(proc, pointer, size, 'listxattr', path_of(proc, path), false),
 	SYS_llistxattr: (proc, path, pointer, size) => fill_xattr(proc, pointer, size, 'listxattr', path_of(proc, path), true),
+	SYS_fgetxattr: (proc, fd, name, pointer, size) =>
+		fill_xattr(proc, pointer, size, 'getxattr', fget(proc.context, fd).path, string_of(proc, name), false),
+	SYS_fsetxattr: (proc, fd, name, pointer, size) =>
+		ksys(proc, 'setxattr', fget(proc.context, fd).path, string_of(proc, name), memory_of(proc).read(pointer, size), false),
+	SYS_fremovexattr: (proc, fd, name) => ksys(proc, 'removexattr', fget(proc.context, fd).path, string_of(proc, name), false),
+	SYS_flistxattr: (proc, fd, pointer, size) => fill_xattr(proc, pointer, size, 'listxattr', fget(proc.context, fd).path, false),
 
 	// Directories and names
 	SYS_getdents64: (proc, fd, pointer, size) => ksys_getdents(proc, fd, memory_of(proc).range(pointer, size)),
 	SYS_mkdir: (proc, path, mode) => ksys(proc, 'mkdir', path_of(proc, path), mode),
 	SYS_mkdirat: (proc, dirfd, path, mode) => ksys(proc, 'mkdir', path_at(proc, dirfd, path), mode),
+	SYS_mknod: (proc, path, mode, dev) => ksys(proc, 'mknod', path_of(proc, path), mode, dev),
+	SYS_mknodat: (proc, dirfd, path, mode, dev) => ksys(proc, 'mknod', path_at(proc, dirfd, path), mode, dev),
 	SYS_rmdir: (proc, path) => ksys(proc, 'rmdir', path_of(proc, path)),
 	SYS_unlink: (proc, path) => ksys(proc, 'unlink', path_of(proc, path)),
-	SYS_unlinkat: (proc, dirfd, path, flags) => ksys(proc, flags & AT_REMOVEDIR ? 'rmdir' : 'unlink', path_at(proc, dirfd, path)),
+	SYS_unlinkat: (proc, dirfd, path, flags) => ksys(proc, flags & AtFlag.RemoveDirectory ? 'rmdir' : 'unlink', path_at(proc, dirfd, path)),
 	SYS_rename: (proc, from, to) => ksys(proc, 'rename', path_of(proc, from), path_of(proc, to)),
+	SYS_renameat: do_rename,
+	SYS_renameat2: do_rename,
 	SYS_link: (proc, target, path) => ksys(proc, 'link', path_of(proc, target), path_of(proc, path)),
+	SYS_linkat: (proc, target_fd, target, dirfd, path, flags) =>
+		ksys(proc, 'link', path_or_empty(proc, target_fd, target, flags), path_at(proc, dirfd, path), !!(flags & AtFlag.Follow)),
 	SYS_symlink: (proc, target, path) => ksys(proc, 'symlink', path_of(proc, target), path_of(proc, path)),
 	SYS_symlinkat: (proc, target, dirfd, path) => ksys(proc, 'symlink', path_of(proc, target), path_at(proc, dirfd, path)),
 	SYS_readlink: (proc, path, pointer, size) => fill_part(proc, pointer, size, 'readlink', path_of(proc, path)),
 	SYS_readlinkat: (proc, dirfd, path, pointer, size) => fill_part(proc, pointer, size, 'readlink', path_at(proc, dirfd, path)),
 	SYS_chdir: (proc, path) => ksys(proc, 'chdir', path_of(proc, path)),
+	SYS_fchdir: (proc, fd) => ksys(proc, 'fchdir', fd),
+	SYS_chroot: (proc, path) => ksys(proc, 'chroot', path_of(proc, path)),
 	SYS_getcwd(proc, pointer, size) {
 		const path = encodeUTF8(proc.cwd + '\0');
 		if (path.byteLength > size) throw withErrno('ERANGE');

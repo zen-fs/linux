@@ -455,20 +455,80 @@ define_syscall('getdents', (proc, fd) => thread_of(proc).filled(ksys_getdents(pr
 define_syscall('mkdir', (proc, path, mode) => void vfs.mkdir.call(proc.context, path, { mode }));
 define_syscall('rmdir', (proc, path) => fs.rmdirSync.call(proc.context, path));
 define_syscall('unlink', (proc, path) => fs.unlinkSync.call(proc.context, path));
-define_syscall('rename', (proc, from, to) => vfs.rename.call(proc.context, from, to));
-define_syscall('link', (proc, target, path) => vfs.link.call(proc.context, target, path));
+
+/** Make a file that isn't a directory, i.e. `do_mknodat` */
+define_syscall('mknod', (proc, path, mode, dev) => {
+	const type = mode & S_IFMT || S_IFREG;
+	if (type == S_IFDIR) throw withErrno('EPERM');
+	if (![S_IFREG, S_IFIFO, S_IFSOCK, S_IFCHR, S_IFBLK].includes(type)) throw withErrno('EINVAL');
+
+	const is_device = type == S_IFCHR || type == S_IFBLK;
+	if (is_device) require_capable(proc, Cap.MKNOD);
+
+	using handle = vfs.open(proc.context, path, { flag: O_CREAT | O_EXCL | O_WRONLY, mode: mode & 0o7777, preserveSymlinks: true });
+	if (type == S_IFREG) return;
+	handle._setType(type);
+	if (is_device) handle.inode.rdev = toDev(decode_dev(dev));
+});
+
+define_syscall('rename', (proc, from, to, flags = 0) => {
+	if (flags & ~RenameFlag.NoReplace) throw withErrno('EINVAL');
+	if (flags && vfs.resolve(proc.context, to, true).stats) throw withErrno('EEXIST');
+	vfs.rename.call(proc.context, from, to);
+});
+
+define_syscall('link', (proc, target, path, follow) =>
+	vfs.link.call(proc.context, follow ? vfs.resolve(proc.context, target).fullPath : target, path)
+);
 define_syscall('symlink', (proc, target, path) => fs.symlinkSync.call(proc.context, target, path));
 define_syscall('readlink', (proc, path) => thread_of(proc).put(encodeUTF8(vfs.readlink.call(proc.context, path))));
 define_syscall('realpath', (proc, path) => thread_of(proc).put(encodeUTF8(fs.realpathSync.call(proc.context, path) as string)));
 
 define_syscall('truncate', (proc, path, length) => fs.truncateSync.call(proc.context, path, length));
 define_syscall('chmod', (proc, path, mode) => fs.chmodSync.call(proc.context, path, mode));
-define_syscall('fchmod', (proc, fd, mode) => fromFD(proc.context, fd).chmodSync(mode));
-define_syscall('chown', (proc, path, uid, gid) => fs.chownSync.call(proc.context, path, uid, gid));
-define_syscall('fchown', (proc, fd, uid, gid) => fromFD(proc.context, fd).chownSync(uid, gid));
-define_syscall('utimes', (proc, path, atime, mtime) => fs.utimesSync.call(proc.context, path, atime, mtime));
-define_syscall('futimes', (proc, fd, atime, mtime) => fromFD(proc.context, fd).utimesSync(atime, mtime));
-define_syscall('access', (proc, path, mode) => fs.accessSync.call(proc.context, path, mode));
+define_syscall('fchmod', (proc, fd, mode) => fget(proc.context, fd).chmodSync(mode));
+define_syscall('chown', (proc, path, uid, gid, noFollow) => vfs.chown.call(proc.context, path, uid, gid, noFollow));
+define_syscall('fchown', (proc, fd, uid, gid) => fget(proc.context, fd).chownSync(uid, gid));
+define_syscall('utimes', (proc, path, atime, mtime, noFollow) => {
+	const { fullPath } = vfs.resolve(proc.context, path, noFollow);
+	const inode = vfs.stat.call(proc.context, fullPath, true);
+	vfs.utimes.call(proc.context, fullPath, (atime ?? inode.atimeMs) / 1000, (mtime ?? inode.mtimeMs) / 1000, true);
+});
+define_syscall('futimes', (proc, fd, atime, mtime) => {
+	const handle = fget(proc.context, fd);
+	handle.utimesSync(atime ?? handle.inode.atimeMs, mtime ?? handle.inode.mtimeMs);
+});
+define_syscall('access', (proc, path, mode) => {
+	if (!linked_handle(proc.context, path)) fs.accessSync.call(proc.context, path, mode);
+});
+
+define_syscall('fallocate', (proc, fd, mode, offset, length) => {
+	const handle = fget(proc.context, fd);
+	const { inode } = handle;
+	if (offset < 0 || length <= 0) throw withErrno('EINVAL');
+	if (!(handle.flag & (O_WRONLY | O_RDWR))) throw withErrno('EBADF');
+	if (isFIFO(inode)) throw withErrno('ESPIPE');
+	if (!isFile(inode)) throw withErrno('ENODEV');
+
+	const end = offset + length;
+
+	if (!mode) {
+		if (end > inode.size) handle.truncateSync(end);
+		return;
+	}
+
+	if (mode & ~(FallocateFlag.KeepSize | FallocateFlag.PunchHole) || !(mode & FallocateFlag.KeepSize)) throw withErrno('ENOTSUP');
+	if (!(mode & FallocateFlag.PunchHole)) return;
+
+	const hole = Math.min(end, inode.size) - offset;
+	if (hole > 0) handle.writeSync(new Uint8Array(hole), 0, hole, offset);
+});
+
+define_syscall('sync', async proc => {
+	await Promise.allSettled([...proc.context.mounts.values()].map(flush));
+});
+
+define_syscall('syncfs', (proc, fd) => flush(fget(proc.context, fd).fs));
 
 define_syscall('getxattr', (proc, path, name, noFollow) =>
 	thread_of(proc).put(xattr.getSync.call(proc.context, path, name as xattr.Name, { noFollow }) as unknown as Uint8Array)
@@ -491,4 +551,19 @@ define_syscall('removexattr', (proc, path, name) => {
 define_syscall('listxattr', (proc, path) => thread_of(proc).put(encodeUTF8(xattr.listSync.call(proc.context, path).join('\0'))));
 
 define_syscall('chdir', (proc, path) => proc.chdir(path));
+define_syscall('fchdir', (proc, fd) => proc.chdir(fget(proc.context, fd).path));
+
+define_syscall('chroot', (proc, path) => {
+	const { fullPath, stats } = vfs.resolve(proc.context, path);
+	if (!stats) throw withErrno('ENOENT');
+	if (!isDirectory(stats)) throw withErrno('ENOTDIR');
+	require_capable(proc, Cap.SYS_CHROOT);
+	chroot.call(proc.context, fullPath);
+});
+
+define_syscall('umask', (proc, mask) => {
+	const { umask } = proc.context;
+	proc.context.umask = mask & 0o777;
+	return umask;
+});
 define_syscall('getcwd', proc => thread_of(proc).put(encodeUTF8(proc.cwd)));
