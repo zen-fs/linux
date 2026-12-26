@@ -15,6 +15,7 @@ import { _IOC_SIZE, ioctl_layout, ioctl_size } from '@zenfs/linux/uapi/ioctl';
 import { withErrno } from 'kerium';
 import { encodeUTF8 } from 'utilium';
 import { Cap, require_capable } from '../capability.js';
+import { decode_dev, encode_dev, fromDev, toDev } from '../device.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../fs/devtmpfs.js';
 import type { OpenDeviceFile } from '../fs/file.js';
 import { fcntl, fcntl_lock } from '../fs/fcntl.js';
@@ -42,7 +43,7 @@ function give_stat(proc: Process, fs: FileSystem, inode: InodeLike): number {
 
 	Object.assign(new Stat(region.buffer, region.byteOffset), {
 		dev: get_anon_bdev(fs),
-		rdev: inode.rdev,
+		rdev: encode_dev(fromDev(inode.rdev)),
 		blksize: 4096,
 		blocks: Math.ceil(inode.size / 512),
 		ino: inode.ino,

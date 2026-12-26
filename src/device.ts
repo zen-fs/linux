@@ -65,6 +65,16 @@ export function fromDev(dev: number): DevT {
 	return { major: dev >>> minorBits, minor: dev & minorMask };
 }
 
+/** Pack a device number the way programs have them, i.e. `new_encode_dev` */
+export function encode_dev({ major, minor }: DevT): number {
+	return ((minor & 0xff) | (major << 8) | ((minor & ~0xff) << 12)) >>> 0;
+}
+
+/** Unpack a device number that a program gave, i.e. `new_decode_dev` */
+export function decode_dev(dev: number): DevT {
+	return { major: (dev & 0xfff00) >>> 8, minor: (dev & 0xff) | ((dev >>> 12) & 0xfff00) };
+}
+
 export function format_dev_t(devt: DevT): string {
 	return devt.major + ':' + devt.minor;
 }
