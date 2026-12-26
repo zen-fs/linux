@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** @see `<linux>/drivers/media/v4l2-core/v4l2-dev.c` */
-import type { V4l2Colorspace } from '@zenfs/linux/uapi/videodev2';
-import { V4l2Priority } from '@zenfs/linux/uapi/videodev2';
+import * as v4l2 from '@zenfs/linux/uapi/videodev2';
 import { withErrno } from 'kerium';
 import { pick } from 'utilium';
 import { Device } from '../../../device.js';
@@ -39,13 +38,13 @@ export interface FrameInterval {
 
 /** How frames are laid out, i.e. `struct v4l2_pix_format` */
 export interface PixelFormat extends FrameSize {
-	/** One of `V4l2PixelFormat` */
+	/** One of `v4l2.PixelFormat` */
 	pixelformat: number;
 	/** The distance between rows of the first plane in bytes */
 	bytesperline: number;
 	/** In bytes */
 	sizeimage: number;
-	colorspace: V4l2Colorspace;
+	colorspace: v4l2.Colorspace;
 }
 
 /** What a capture driver does, i.e. the parts of `struct v4l2_ioctl_ops` that aren't the same for all of them */
@@ -83,7 +82,7 @@ export interface VideoDeviceInit {
 export interface VideoFile {
 	readonly device: VideoDevice;
 	readonly events: VideoEventQueue;
-	priority: V4l2Priority;
+	priority: v4l2.Priority;
 }
 
 /** Every device by number, from when it is registered until nothing has it open anymore */
@@ -117,8 +116,8 @@ export class VideoDevice {
 	}
 
 	/** i.e. `v4l2_prio_max` */
-	public get priority(): V4l2Priority {
-		return Math.max(V4l2Priority.Unset, ...[...this.files].map(({ priority }) => priority));
+	public get priority(): v4l2.Priority {
+		return Math.max(v4l2.Priority.Unset, ...[...this.files].map(({ priority }) => priority));
 	}
 
 	/** @throws ENFILE when there are too many devices */
@@ -165,7 +164,7 @@ export class VideoDevice {
 
 	public open(file: DeviceFile<VideoFile>): void {
 		if (!this.registered) throw withErrno('ENODEV');
-		file.private_data = { device: this, events: new VideoEventQueue(this.sleep), priority: V4l2Priority.Interactive };
+		file.private_data = { device: this, events: new VideoEventQueue(this.sleep), priority: v4l2.Priority.Interactive };
 		this.files.add(file.private_data);
 		this.controls.files.add(file.private_data.events);
 	}

@@ -1,36 +1,36 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { V4l2PixelFormat } from '@zenfs/linux/uapi/videodev2';
+import * as v4l2 from '@zenfs/linux/uapi/videodev2';
 import type { FrameSize } from '../v4l2-core/dev.js';
 
 /** The formats a camera's frames can have. Many programs only know the first one. */
 export const pixel_formats: readonly number[] = [
-	V4l2PixelFormat.Yuyv,
-	V4l2PixelFormat.Nv12,
-	V4l2PixelFormat.Yuv420,
-	V4l2PixelFormat.Bgrx,
-	V4l2PixelFormat.Bgra,
-	V4l2PixelFormat.Rgbx,
-	V4l2PixelFormat.Rgba,
+	v4l2.PixelFormat.Yuyv,
+	v4l2.PixelFormat.Nv12,
+	v4l2.PixelFormat.Yuv420,
+	v4l2.PixelFormat.Bgrx,
+	v4l2.PixelFormat.Bgra,
+	v4l2.PixelFormat.Rgbx,
+	v4l2.PixelFormat.Rgba,
 ];
 
 /** What the browser calls the formats with colors that aren't split into planes */
 const rgb_formats: Record<number, VideoPixelFormat> = {
-	[V4l2PixelFormat.Bgrx]: 'BGRX',
-	[V4l2PixelFormat.Bgra]: 'BGRA',
-	[V4l2PixelFormat.Rgbx]: 'RGBX',
-	[V4l2PixelFormat.Rgba]: 'RGBA',
+	[v4l2.PixelFormat.Bgrx]: 'BGRX',
+	[v4l2.PixelFormat.Bgra]: 'BGRA',
+	[v4l2.PixelFormat.Rgbx]: 'RGBX',
+	[v4l2.PixelFormat.Rgba]: 'RGBA',
 };
 
 /** The distance between rows of the first plane in bytes */
 export function bytes_per_line(pixelformat: number, { width }: FrameSize): number {
 	if (rgb_formats[pixelformat]) return width * 4;
-	return pixelformat == V4l2PixelFormat.Yuyv ? width * 2 : width;
+	return pixelformat == v4l2.PixelFormat.Yuyv ? width * 2 : width;
 }
 
 /** In bytes */
 export function image_size(pixelformat: number, size: FrameSize): number {
 	const bytes = bytes_per_line(pixelformat, size) * size.height;
-	return pixelformat == V4l2PixelFormat.Nv12 || pixelformat == V4l2PixelFormat.Yuv420 ? bytes * 1.5 : bytes;
+	return pixelformat == v4l2.PixelFormat.Nv12 || pixelformat == v4l2.PixelFormat.Yuv420 ? bytes * 1.5 : bytes;
 }
 
 /** Part of the colors of an image */
@@ -69,7 +69,7 @@ function planar_image(bytes: Uint8Array, format: VideoPixelFormat, [luma, blue, 
 
 /** Convert to Rec. 601 with a limited range, which is what V4L2 takes YUV to be unless a driver says otherwise */
 function planar_from_rgba(pixels: Uint8ClampedArray, { width, height }: FrameSize): PlanarImage {
-	const bytes = new Uint8Array(image_size(V4l2PixelFormat.Yuv420, { width, height }));
+	const bytes = new Uint8Array(image_size(v4l2.PixelFormat.Yuv420, { width, height }));
 	const layout = [
 		{ offset: 0, stride: width },
 		{ offset: width * height, stride: width / 2 },
@@ -123,7 +123,7 @@ function write_yuyv({ bytes, luma, blue, red, shared }: PlanarImage, { width, he
 }
 
 function write_planar(image: PlanarImage, pixelformat: number, size: FrameSize): Uint8Array {
-	if (pixelformat == V4l2PixelFormat.Yuyv) return write_yuyv(image, size);
+	if (pixelformat == v4l2.PixelFormat.Yuyv) return write_yuyv(image, size);
 
 	const { width, height } = size;
 	const { bytes, luma } = image;
@@ -133,7 +133,7 @@ function write_planar(image: PlanarImage, pixelformat: number, size: FrameSize):
 		into.set(bytes.subarray(row, row + width), y * width);
 	}
 
-	const is_interleaved = pixelformat == V4l2PixelFormat.Nv12;
+	const is_interleaved = pixelformat == v4l2.PixelFormat.Nv12;
 	const colors = width * height;
 	const stride = is_interleaved ? width : width / 2;
 	const step = is_interleaved ? 2 : 1;
@@ -198,7 +198,7 @@ export async function read_frame(source: FrameSource, pixelformat: number, size:
 
 	const pixels = draw_frame(source, size);
 	if (!rgb_formats[pixelformat]) return write_planar(planar_from_rgba(pixels, size), pixelformat, size);
-	if (pixelformat == V4l2PixelFormat.Bgrx || pixelformat == V4l2PixelFormat.Bgra)
+	if (pixelformat == v4l2.PixelFormat.Bgrx || pixelformat == v4l2.PixelFormat.Bgra)
 		for (let i = 0; i < pixels.length; i += 4) [pixels[i], pixels[i + 2]] = [pixels[i + 2], pixels[i]];
 	return new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
 }

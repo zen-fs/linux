@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** @see `<linux>/drivers/media/v4l2-core/v4l2-event.c` */
 import { O_NONBLOCK } from '@zenfs/core/constants';
-import type { V4l2Event, V4l2EventSubscription } from '@zenfs/linux/uapi/videodev2';
-import { V4l2EventType } from '@zenfs/linux/uapi/videodev2';
+import * as v4l2 from '@zenfs/linux/uapi/videodev2';
 import { withErrno } from 'kerium';
 import type { DeviceIoctlContext } from '../../../fs/devtmpfs.js';
 import type { WaitQueue } from '../../../wait.js';
 import { wait_event } from '../../../wait.js';
 
-export type VideoEvent = Partial<Omit<V4l2Event, 'constructor'>> & Pick<V4l2Event, 'type' | 'id'>;
+export type VideoEvent = Partial<Omit<v4l2.Event, 'constructor'>> & Pick<v4l2.Event, 'type' | 'id'>;
 
 /** The events that a file is subscribed to, and the ones it didn't take yet */
 export class VideoEventQueue {
-	protected subscriptions: Pick<V4l2EventSubscription, 'type' | 'id' | 'flags'>[] = [];
+	protected subscriptions: Pick<v4l2.EventSubscription, 'type' | 'id' | 'flags'>[] = [];
 	protected available: VideoEvent[] = [];
 	protected sequence: number = 0;
 
@@ -23,19 +22,19 @@ export class VideoEventQueue {
 		return this.available.length > 0;
 	}
 
-	public find(type: V4l2EventType, id: number): Pick<V4l2EventSubscription, 'type' | 'id' | 'flags'> | undefined {
+	public find(type: v4l2.EventType, id: number): Pick<v4l2.EventSubscription, 'type' | 'id' | 'flags'> | undefined {
 		return this.subscriptions.find(subscription => subscription.type == type && subscription.id == id);
 	}
 
 	/** @returns false when the file was subscribed already */
-	public subscribe({ type, id, flags }: V4l2EventSubscription): boolean {
+	public subscribe({ type, id, flags }: v4l2.EventSubscription): boolean {
 		if (this.find(type, id)) return false;
 		this.subscriptions.push({ type, id, flags });
 		return true;
 	}
 
-	public unsubscribe({ type, id }: V4l2EventSubscription): void {
-		const stays = (event: { type: V4l2EventType; id: number }): boolean => type != V4l2EventType.All && (event.type != type || event.id != id);
+	public unsubscribe({ type, id }: v4l2.EventSubscription): void {
+		const stays = (event: { type: v4l2.EventType; id: number }): boolean => type != v4l2.EventType.All && (event.type != type || event.id != id);
 		this.subscriptions = this.subscriptions.filter(stays);
 		this.available = this.available.filter(stays);
 	}

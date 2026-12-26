@@ -4,8 +4,7 @@
  * @see `<linux>/drivers/media/common/videobuf2`
  */
 import { O_NONBLOCK } from '@zenfs/core/constants';
-import type { V4l2Buffer, V4l2QueuedBuffer } from '@zenfs/linux/uapi/videodev2';
-import { V4l2BufferFlag, V4l2BufferType, V4l2Field, V4l2Memory, VIDEO_MAX_FRAME } from '@zenfs/linux/uapi/videodev2';
+import * as v4l2 from '@zenfs/linux/uapi/videodev2';
 import { withErrno } from 'kerium';
 import type { DeviceFile, DeviceIoctlContext, DeviceMapping } from '../../../fs/devtmpfs.js';
 import { EPOLLERR, EPOLLIN } from '../../../fs/devtmpfs.js';
@@ -23,7 +22,7 @@ const index_shift = 15;
 export type VideoBufferState = 'dequeued' | 'queued' | 'done' | 'error';
 
 /** What programs are told about a buffer */
-export type VideoBufferInfo = Partial<Omit<V4l2Buffer, 'constructor'>>;
+export type VideoBufferInfo = Partial<Omit<v4l2.Buffer, 'constructor'>>;
 
 /** A frame that goes in a buffer */
 export interface CapturedFrame {
@@ -41,7 +40,7 @@ export class VideoBuffer {
 	public sequence: number = 0;
 	public timestamp: number = 0;
 
-	/** The memory of the program that is the buffer, for `V4l2Memory.UserPointer` */
+	/** The memory of the program that is the buffer, for `v4l2.Memory.UserPointer` */
 	public user?: { pointer: number; length: number; memory: Uint8Array };
 
 	/** Where programs have the buffer mapped */
@@ -54,7 +53,7 @@ export class VideoBuffer {
 	public constructor(
 		public readonly index: number,
 		public readonly length: number,
-		public readonly memory: V4l2Memory
+		public readonly memory: v4l2.Memory
 	) {}
 
 	/** What a program passes to `mmap` to get the buffer */
@@ -91,20 +90,20 @@ export class VideoBuffer {
 
 	/** Describe the buffer to a program, i.e. `__fill_v4l2_buffer` */
 	public info(): VideoBufferInfo {
-		let flags: number = V4l2BufferFlag.TimestampMonotonic;
-		if (this.state == 'queued') flags |= V4l2BufferFlag.Queued;
-		if (this.state == 'done' || this.state == 'error') flags |= V4l2BufferFlag.Done;
-		if (this.state == 'error') flags |= V4l2BufferFlag.Error;
-		if (this.mappings.size) flags |= V4l2BufferFlag.Mapped;
+		let flags: number = v4l2.BufferFlag.TimestampMonotonic;
+		if (this.state == 'queued') flags |= v4l2.BufferFlag.Queued;
+		if (this.state == 'done' || this.state == 'error') flags |= v4l2.BufferFlag.Done;
+		if (this.state == 'error') flags |= v4l2.BufferFlag.Error;
+		if (this.mappings.size) flags |= v4l2.BufferFlag.Mapped;
 
-		const is_user = this.memory == V4l2Memory.UserPointer;
+		const is_user = this.memory == v4l2.Memory.UserPointer;
 		const sec = Math.floor(this.timestamp / 1000);
 		return {
 			index: this.index,
-			type: V4l2BufferType.VideoCapture,
+			type: v4l2.BufferType.VideoCapture,
 			bytesused: this.bytesused,
 			flags,
-			field: this.bytesused ? V4l2Field.None : V4l2Field.Any,
+			field: this.bytesused ? v4l2.Field.None : v4l2.Field.Any,
 			sec,
 			usec: Math.floor((this.timestamp - sec * 1000) * 1000),
 			sequence: this.sequence,
@@ -146,7 +145,7 @@ export class VideoQueue {
 	/** i.e. `vb2_queue_error` */
 	protected failed: boolean = false;
 
-	protected memory?: V4l2Memory;
+	protected memory?: v4l2.Memory;
 
 	protected buffers: VideoBuffer[] = [];
 
@@ -190,14 +189,14 @@ export class VideoQueue {
 	}
 
 	/** i.e. `vb2_verify_memory_type` */
-	public verify_memory(memory: V4l2Memory, type: V4l2BufferType): void {
-		if (memory != V4l2Memory.Mmap && memory != V4l2Memory.UserPointer) throw withErrno('EINVAL');
+	public verify_memory(memory: v4l2.Memory, type: v4l2.BufferType): void {
+		if (memory != v4l2.Memory.Mmap && memory != v4l2.Memory.UserPointer) throw withErrno('EINVAL');
 		this.assert_type(type);
 		this.assert_no_fileio();
 	}
 
-	protected assert_type(type: V4l2BufferType): void {
-		if (type != V4l2BufferType.VideoCapture) throw withErrno('EINVAL');
+	protected assert_type(type: v4l2.BufferType): void {
+		if (type != v4l2.BufferType.VideoCapture) throw withErrno('EINVAL');
 	}
 
 	/**
@@ -205,14 +204,14 @@ export class VideoQueue {
 	 * The old ones stay with whatever has them mapped.
 	 * @returns how many there are now
 	 */
-	public request(count: number, memory: V4l2Memory): number {
+	public request(count: number, memory: v4l2.Memory): number {
 		if (this.streaming) throw withErrno('EBUSY');
 		this.free();
 		if (!count) return 0;
 
 		const length = this.ops.queue_setup();
 		this.memory = memory;
-		this.allocate(Math.min(Math.max(count, min_buffers), VIDEO_MAX_FRAME), length);
+		this.allocate(Math.min(Math.max(count, min_buffers), v4l2.VIDEO_MAX_FRAME), length);
 		return this.length;
 	}
 
@@ -221,12 +220,12 @@ export class VideoQueue {
 	 * @param length the size of each of them in bytes
 	 * @returns how many were added
 	 */
-	public create(count: number, memory: V4l2Memory, length: number): number {
-		if (this.length == VIDEO_MAX_FRAME) throw withErrno('ENOBUFS');
+	public create(count: number, memory: v4l2.Memory, length: number): number {
+		if (this.length == v4l2.VIDEO_MAX_FRAME) throw withErrno('ENOBUFS');
 		if (this.busy && this.memory != memory) throw withErrno('EINVAL');
 		if (length < this.ops.queue_setup()) throw withErrno('EINVAL');
 
-		const added = Math.min(count, VIDEO_MAX_FRAME - this.length);
+		const added = Math.min(count, v4l2.VIDEO_MAX_FRAME - this.length);
 		this.memory = memory;
 		this.allocate(added, length);
 		return added;
@@ -268,13 +267,13 @@ export class VideoQueue {
 		return buffer;
 	}
 
-	public query(index: number, type: V4l2BufferType): VideoBufferInfo {
+	public query(index: number, type: v4l2.BufferType): VideoBufferInfo {
 		this.assert_type(type);
 		return this.find(index).info();
 	}
 
 	/** Give a buffer to the driver, i.e. `vb2_qbuf` */
-	public queue(request: V4l2QueuedBuffer): VideoBufferInfo {
+	public queue(request: v4l2.QueuedBuffer): VideoBufferInfo {
 		this.assert_no_fileio();
 		const buffer = this.find(request.index);
 		this.assert_type(request.type);
@@ -282,7 +281,7 @@ export class VideoQueue {
 		if (this.failed) throw withErrno('EIO');
 		if (buffer.state != 'dequeued') throw withErrno('EINVAL');
 
-		if (this.memory == V4l2Memory.UserPointer) {
+		if (this.memory == v4l2.Memory.UserPointer) {
 			const { m: pointer = 0, data, length = data?.byteLength ?? 0 } = request;
 			if (length < buffer.length) throw withErrno('EINVAL');
 			if (!data || data.byteLength < length) throw withErrno('EFAULT');
@@ -324,7 +323,7 @@ export class VideoQueue {
 	 * Take the next buffer that is done, i.e. `vb2_dqbuf`.
 	 * @throws EINVAL when nothing is streaming
 	 */
-	public dequeue(type: V4l2BufferType, { nowait, process }: DeviceIoctlContext, flags: number): VideoBufferInfo | Promise<VideoBufferInfo> {
+	public dequeue(type: v4l2.BufferType, { nowait, process }: DeviceIoctlContext, flags: number): VideoBufferInfo | Promise<VideoBufferInfo> {
 		this.assert_no_fileio();
 		this.assert_type(type);
 
@@ -359,11 +358,11 @@ export class VideoQueue {
 		if (!buffer) return;
 		const info = buffer.info();
 		buffer.state = 'dequeued';
-		return { ...info, flags: info.flags! & ~V4l2BufferFlag.Done };
+		return { ...info, flags: info.flags! & ~v4l2.BufferFlag.Done };
 	}
 
 	/** Start capturing, i.e. `vb2_core_streamon` */
-	public stream_on(type: V4l2BufferType, { nowait, process }: DeviceIoctlContext): void | Promise<void> {
+	public stream_on(type: v4l2.BufferType, { nowait, process }: DeviceIoctlContext): void | Promise<void> {
 		this.assert_no_fileio();
 		this.assert_type(type);
 		if (this.streaming) return;
@@ -390,7 +389,7 @@ export class VideoQueue {
 	}
 
 	/** Stop capturing. Whatever was queued has to be queued again. */
-	public stream_off(type: V4l2BufferType): void {
+	public stream_off(type: v4l2.BufferType): void {
 		this.assert_no_fileio();
 		this.assert_type(type);
 		this.cancel();
@@ -398,7 +397,7 @@ export class VideoQueue {
 
 	/** i.e. `vb2_mmap` */
 	public mmap({ memory, offset, shared }: DeviceMapping): () => void {
-		if (!shared || this.memory != V4l2Memory.Mmap) throw withErrno('EINVAL');
+		if (!shared || this.memory != v4l2.Memory.Mmap) throw withErrno('EINVAL');
 		this.assert_no_fileio();
 
 		const buffer = this.find(offset >> index_shift);
@@ -412,7 +411,7 @@ export class VideoQueue {
 		if (this.streaming || this.busy) throw withErrno('EBUSY');
 
 		const fileio: FileIO = { position: 0 };
-		this.request(min_buffers, V4l2Memory.Mmap);
+		this.request(min_buffers, v4l2.Memory.Mmap);
 		this.fileio = fileio;
 		this.owner = file;
 		for (const buffer of this.buffers) this.enqueue(buffer);

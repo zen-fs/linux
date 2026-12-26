@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { V4l2Colorspace } from '@zenfs/linux/uapi/videodev2';
+import * as v4l2 from '@zenfs/linux/uapi/videodev2';
 import { withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import type { Device } from '../../../device.js';
@@ -144,7 +144,7 @@ export class Camera {
 			pixelformat,
 			bytesperline: bytes_per_line(pixelformat, size),
 			sizeimage: image_size(pixelformat, size),
-			colorspace: V4l2Colorspace.Srgb,
+			colorspace: v4l2.Colorspace.Srgb,
 		};
 	}
 

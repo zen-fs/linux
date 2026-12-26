@@ -3,7 +3,7 @@
 import { fs } from '@zenfs/core';
 import { O_RDWR } from '@zenfs/core/constants';
 import { request_camera_access, videodev, webcam } from '@zenfs/linux';
-import { V4l2PixelFormat, VideoIoctl } from '@zenfs/linux/uapi/videodev2';
+import * as v4l2 from '@zenfs/linux/uapi/videodev2';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { boot, make_process, region_of, syscall } from '../common.ts';
@@ -75,8 +75,8 @@ for (const [width, height] of [
 		test(`${name} at ${width}x${height}`, async () => {
 			const proc = make_process();
 			const fd = await syscall(proc, 'open', '/dev/video0', O_RDWR, 0);
-			const pixelformat = V4l2PixelFormat[name];
-			assert.equal(await syscall(proc, 'ioctl', fd, VideoIoctl.SetFormat, { type: 1, width, height, pixelformat }), 0);
+			const pixelformat = v4l2.PixelFormat[name];
+			assert.equal(await syscall(proc, 'ioctl', fd, v4l2.Ioctl.SetFormat, { type: 1, width, height, pixelformat }), 0);
 
 			const size = width * height * (name == 'Yuyv' ? 2 : 4);
 			assert.equal(await syscall(proc, 'read', fd, size, -1), size);

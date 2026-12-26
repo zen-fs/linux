@@ -1,18 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** @see `<linux>/drivers/media/v4l2-core/v4l2-ctrls-core.c` */
-import type { V4l2EventSubscription, V4l2ExtendedControls, V4l2QueryExtendedControl } from '@zenfs/linux/uapi/videodev2';
-import {
-	V4L2_CTRL_ID_MASK,
-	v4l2_control_class,
-	V4l2ControlClass,
-	V4l2ControlFlag,
-	V4l2ControlId,
-	V4l2ControlType,
-	V4l2ControlWhich,
-	V4l2EventControlChange,
-	V4l2EventSubscriptionFlag,
-	V4l2EventType,
-} from '@zenfs/linux/uapi/videodev2';
+import * as v4l2 from '@zenfs/linux/uapi/videodev2';
 import type { Exception } from 'kerium';
 import { withErrno } from 'kerium';
 import { pick } from 'utilium';
@@ -20,47 +8,52 @@ import { AnsweredError } from '../../../fs/ioctl.js';
 import type { VideoEventQueue, VideoEvent } from './event.js';
 
 /** i.e. `v4l2_ctrl_get_name` */
-const names: Record<V4l2ControlId | V4l2ControlClass, string> = {
-	[V4l2ControlClass.User]: 'User Controls',
-	[V4l2ControlId.Brightness]: 'Brightness',
-	[V4l2ControlId.Contrast]: 'Contrast',
-	[V4l2ControlId.Saturation]: 'Saturation',
-	[V4l2ControlId.AutoWhiteBalance]: 'White Balance, Automatic',
-	[V4l2ControlId.WhiteBalanceTemperature]: 'White Balance Temperature',
-	[V4l2ControlId.Sharpness]: 'Sharpness',
-	[V4l2ControlClass.Camera]: 'Camera Controls',
-	[V4l2ControlId.ExposureAuto]: 'Auto Exposure',
-	[V4l2ControlId.ExposureAbsolute]: 'Exposure Time, Absolute',
-	[V4l2ControlId.PanAbsolute]: 'Pan, Absolute',
-	[V4l2ControlId.TiltAbsolute]: 'Tilt, Absolute',
-	[V4l2ControlId.FocusAbsolute]: 'Focus, Absolute',
-	[V4l2ControlId.FocusAuto]: 'Focus, Automatic Continuous',
-	[V4l2ControlId.ZoomAbsolute]: 'Zoom, Absolute',
+const names: Record<v4l2.ControlId | v4l2.ControlClass, string> = {
+	[v4l2.ControlClass.User]: 'User Controls',
+	[v4l2.ControlId.Brightness]: 'Brightness',
+	[v4l2.ControlId.Contrast]: 'Contrast',
+	[v4l2.ControlId.Saturation]: 'Saturation',
+	[v4l2.ControlId.AutoWhiteBalance]: 'White Balance, Automatic',
+	[v4l2.ControlId.WhiteBalanceTemperature]: 'White Balance Temperature',
+	[v4l2.ControlId.Sharpness]: 'Sharpness',
+	[v4l2.ControlClass.Camera]: 'Camera Controls',
+	[v4l2.ControlId.ExposureAuto]: 'Auto Exposure',
+	[v4l2.ControlId.ExposureAbsolute]: 'Exposure Time, Absolute',
+	[v4l2.ControlId.PanAbsolute]: 'Pan, Absolute',
+	[v4l2.ControlId.TiltAbsolute]: 'Tilt, Absolute',
+	[v4l2.ControlId.FocusAbsolute]: 'Focus, Absolute',
+	[v4l2.ControlId.FocusAuto]: 'Focus, Automatic Continuous',
+	[v4l2.ControlId.ZoomAbsolute]: 'Zoom, Absolute',
 };
 
-const sliders: ReadonlySet<number> = new Set([V4l2ControlId.Brightness, V4l2ControlId.Contrast, V4l2ControlId.Saturation, V4l2ControlId.Sharpness]);
+const sliders: ReadonlySet<number> = new Set([
+	v4l2.ControlId.Brightness,
+	v4l2.ControlId.Contrast,
+	v4l2.ControlId.Saturation,
+	v4l2.ControlId.Sharpness,
+]);
 
 /** The items of menus that are always the same, i.e. `v4l2_ctrl_get_menu` */
 const menus: Record<number, readonly string[]> = {
-	[V4l2ControlId.ExposureAuto]: ['Auto Mode', 'Manual Mode', 'Shutter Priority Mode', 'Aperture Priority Mode'],
+	[v4l2.ControlId.ExposureAuto]: ['Auto Mode', 'Manual Mode', 'Shutter Priority Mode', 'Aperture Priority Mode'],
 };
 
 export interface VideoControlInit {
-	id: V4l2ControlId;
-	type: V4l2ControlType.Integer | V4l2ControlType.Boolean | V4l2ControlType.Menu;
+	id: v4l2.ControlId;
+	type: v4l2.ControlType.Integer | v4l2.ControlType.Boolean | v4l2.ControlType.Menu;
 	minimum: number;
 	maximum: number;
 	/** @default 1 */
 	step?: number;
 	default_value: number;
 	/** The control that decides whether this one does anything, which it does when that has a value of `manual` */
-	master?: { id: V4l2ControlId; manual: number };
+	master?: { id: v4l2.ControlId; manual: number };
 }
 
 /** i.e. `struct v4l2_ctrl` */
 export class VideoControl {
 	public readonly id: number;
-	public readonly type: V4l2ControlType;
+	public readonly type: v4l2.ControlType;
 	public readonly minimum: number;
 	public readonly maximum: number;
 	public readonly step: number;
@@ -73,7 +66,7 @@ export class VideoControl {
 	/** Whether a program ever set it */
 	public was_set: boolean = false;
 
-	public constructor(init: Omit<VideoControlInit, 'id' | 'type'> & { id: number; type: V4l2ControlType }) {
+	public constructor(init: Omit<VideoControlInit, 'id' | 'type'> & { id: number; type: v4l2.ControlType }) {
 		this.id = init.id;
 		this.type = init.type;
 		this.minimum = init.minimum;
@@ -84,13 +77,13 @@ export class VideoControl {
 	}
 
 	public get name(): string {
-		return names[this.id as V4l2ControlId];
+		return names[this.id as v4l2.ControlId];
 	}
 
 	/** What a value becomes when it is set, i.e. `std_validate` */
 	public validate(value: number): number {
-		if (this.type == V4l2ControlType.Boolean) return Number(!!value);
-		if (this.type == V4l2ControlType.Menu) {
+		if (this.type == v4l2.ControlType.Boolean) return Number(!!value);
+		if (this.type == v4l2.ControlType.Menu) {
 			if (value < this.minimum || value > this.maximum) throw withErrno('ERANGE');
 			return value;
 		}
@@ -126,9 +119,9 @@ export class VideoControlHandler {
 		if (this.find(init.id)) return;
 		this.controls.push(new VideoControl(init));
 
-		const id = v4l2_control_class(init.id) | 1;
+		const id = v4l2.control_class(init.id) | 1;
 		if (!this.find(id))
-			this.controls.push(new VideoControl({ id, type: V4l2ControlType.Class, minimum: 0, maximum: 0, step: 0, default_value: 0 }));
+			this.controls.push(new VideoControl({ id, type: v4l2.ControlType.Class, minimum: 0, maximum: 0, step: 0, default_value: 0 }));
 		this.controls.sort((a, b) => a.id - b.id);
 	}
 
@@ -143,22 +136,22 @@ export class VideoControlHandler {
 	}
 
 	protected flags_of(control: VideoControl): number {
-		if (control.type == V4l2ControlType.Class) return V4l2ControlFlag.ReadOnly | V4l2ControlFlag.WriteOnly;
+		if (control.type == v4l2.ControlType.Class) return v4l2.ControlFlag.ReadOnly | v4l2.ControlFlag.WriteOnly;
 
 		let flags = 0;
-		if (sliders.has(control.id)) flags |= V4l2ControlFlag.Slider;
-		if (this.controls.some(({ master }) => master && this.find(master.id) === control)) flags |= V4l2ControlFlag.Update;
-		if (!this.is_active(control)) flags |= V4l2ControlFlag.Inactive | V4l2ControlFlag.Volatile;
+		if (sliders.has(control.id)) flags |= v4l2.ControlFlag.Slider;
+		if (this.controls.some(({ master }) => master && this.find(master.id) === control)) flags |= v4l2.ControlFlag.Update;
+		if (!this.is_active(control)) flags |= v4l2.ControlFlag.Inactive | v4l2.ControlFlag.Volatile;
 		return flags;
 	}
 
 	/** Find a control, or the next one when the id has one of the `Next` flags, i.e. `v4l2_query_ext_ctrl` */
-	public query(wanted: number): Partial<Omit<V4l2QueryExtendedControl, 'constructor'>> {
-		const id = wanted & V4L2_CTRL_ID_MASK;
+	public query(wanted: number): Partial<Omit<v4l2.QueryExtendedControl, 'constructor'>> {
+		const id = wanted & v4l2.CTRL_ID_MASK;
 		const control =
-			wanted & V4l2ControlFlag.NextControl
+			wanted & v4l2.ControlFlag.NextControl
 				? this.controls.find(control => control.id > id)
-				: wanted & V4l2ControlFlag.NextCompound
+				: wanted & v4l2.ControlFlag.NextCompound
 					? undefined
 					: this.find(id);
 		if (!control) throw withErrno('EINVAL');
@@ -175,7 +168,7 @@ export class VideoControlHandler {
 	/** @returns the name of an item of a menu */
 	public query_menu(id: number, index: number): string {
 		const control = this.find(id);
-		if (control?.type != V4l2ControlType.Menu || index < control.minimum || index > control.maximum) throw withErrno('EINVAL');
+		if (control?.type != v4l2.ControlType.Menu || index < control.minimum || index > control.maximum) throw withErrno('EINVAL');
 		return menus[id][index];
 	}
 
@@ -183,7 +176,7 @@ export class VideoControlHandler {
 	protected find_readable(id: number): VideoControl {
 		const control = this.find(id);
 		if (!control) throw withErrno('EINVAL');
-		if (control.type == V4l2ControlType.Class) throw withErrno('EACCES');
+		if (control.type == v4l2.ControlType.Class) throw withErrno('EACCES');
 		return control;
 	}
 
@@ -223,9 +216,9 @@ export class VideoControlHandler {
 		for (const control of this.controls) {
 			let changes = 0;
 			const before = previous.get(control);
-			if (values.has(control) && before != this.value_of(control)) changes |= V4l2EventControlChange.Value;
-			if (active.get(control) != this.is_active(control)) changes |= V4l2EventControlChange.Flags;
-			if (changes) this.notify(control, changes, changes & V4l2EventControlChange.Flags ? undefined : file);
+			if (values.has(control) && before != this.value_of(control)) changes |= v4l2.EventControlChange.Value;
+			if (active.get(control) != this.is_active(control)) changes |= v4l2.EventControlChange.Flags;
+			if (changes) this.notify(control, changes, changes & v4l2.EventControlChange.Flags ? undefined : file);
 		}
 	}
 
@@ -243,15 +236,15 @@ export class VideoControlHandler {
 	/** @param cause the file that made the change, which only hears about it if it asked to */
 	protected notify(control: VideoControl, changes: number, cause?: VideoEventQueue): void {
 		for (const file of this.files) {
-			const { flags = 0 } = file.find(V4l2EventType.Control, control.id) ?? {};
-			if (file !== cause || flags & V4l2EventSubscriptionFlag.AllowFeedback) file.queue(this.event_of(control, changes));
+			const { flags = 0 } = file.find(v4l2.EventType.Control, control.id) ?? {};
+			if (file !== cause || flags & v4l2.EventSubscriptionFlag.AllowFeedback) file.queue(this.event_of(control, changes));
 		}
 	}
 
 	protected event_of(control: VideoControl, changes: number): VideoEvent {
 		const { id, type, minimum, maximum, step, default_value } = control;
 		return {
-			type: V4l2EventType.Control,
+			type: v4l2.EventType.Control,
 			control_type: type,
 			value: this.value_of(control),
 			flags: this.flags_of(control),
@@ -260,19 +253,19 @@ export class VideoControlHandler {
 	}
 
 	/** i.e. `v4l2_ctrl_subscribe_event` */
-	public subscribe(file: VideoEventQueue, subscription: V4l2EventSubscription): void {
+	public subscribe(file: VideoEventQueue, subscription: v4l2.EventSubscription): void {
 		const control = this.find(subscription.id);
-		if (subscription.type != V4l2EventType.Control || !control) throw withErrno('EINVAL');
-		if (!file.subscribe(subscription) || control.type == V4l2ControlType.Class) return;
-		if (subscription.flags & V4l2EventSubscriptionFlag.SendInitial)
-			file.queue(this.event_of(control, V4l2EventControlChange.Value | V4l2EventControlChange.Flags));
+		if (subscription.type != v4l2.EventType.Control || !control) throw withErrno('EINVAL');
+		if (!file.subscribe(subscription) || control.type == v4l2.ControlType.Class) return;
+		if (subscription.flags & v4l2.EventSubscriptionFlag.SendInitial)
+			file.queue(this.event_of(control, v4l2.EventControlChange.Value | v4l2.EventControlChange.Flags));
 	}
 
 	/** @throws an error that says which control was wrong, i.e. `error_idx` */
-	protected find_all<T>({ which, controls }: V4l2ExtendedControls, use: (control: VideoControl, value: number) => T): T[] {
+	protected find_all<T>({ which, controls }: v4l2.ExtendedControls, use: (control: VideoControl, value: number) => T): T[] {
 		return controls.map(({ id, value }, i) => {
 			try {
-				if (which && !(which in V4l2ControlWhich) && v4l2_control_class(id) != which) throw withErrno('EINVAL');
+				if (which && !(which in v4l2.ControlWhich) && v4l2.control_class(id) != which) throw withErrno('EINVAL');
 				return use(this.find_readable(id), value);
 			} catch (error) {
 				throw new AnsweredError(error as Exception, { which, controls, error_idx: i });
@@ -281,25 +274,25 @@ export class VideoControlHandler {
 	}
 
 	/** With no controls, only check that there are any in the class, i.e. `class_check` */
-	protected check_class({ which, controls }: V4l2ExtendedControls): void {
-		const known = !which || which == (V4l2ControlWhich.Default as number) || this.find(which | 1);
+	protected check_class({ which, controls }: v4l2.ExtendedControls): void {
+		const known = !which || which == (v4l2.ControlWhich.Default as number) || this.find(which | 1);
 		if (!controls.length && !known) throw withErrno('EINVAL');
 	}
 
-	public get_all(request: V4l2ExtendedControls): V4l2ExtendedControls {
+	public get_all(request: v4l2.ExtendedControls): v4l2.ExtendedControls {
 		const { which, controls } = request;
 		const error_idx = controls.length;
 
-		switch (which as V4l2ControlWhich) {
-			case V4l2ControlWhich.Request:
-			case V4l2ControlWhich.Minimum:
-			case V4l2ControlWhich.Maximum:
+		switch (which as v4l2.ControlWhich) {
+			case v4l2.ControlWhich.Request:
+			case v4l2.ControlWhich.Minimum:
+			case v4l2.ControlWhich.Maximum:
 				throw new AnsweredError(withErrno('EINVAL'), { which, controls, error_idx });
 		}
 
 		this.check_class(request);
 		try {
-			const is_default = which == (V4l2ControlWhich.Default as number);
+			const is_default = which == (v4l2.ControlWhich.Default as number);
 			const values = this.find_all(request, control => (is_default ? control.default_value : this.value_of(control)));
 			return { which, error_idx, controls: controls.map(({ id }, i) => ({ id, value: values[i] })) };
 		} catch (error) {
@@ -308,19 +301,19 @@ export class VideoControlHandler {
 	}
 
 	/** Work out what each control would be set to */
-	protected validate_all({ which, controls }: V4l2ExtendedControls): Map<VideoControl, number> {
-		if (which && which in V4l2ControlWhich) throw new AnsweredError(withErrno('EINVAL'), { which, controls, error_idx: controls.length });
+	protected validate_all({ which, controls }: v4l2.ExtendedControls): Map<VideoControl, number> {
+		if (which && which in v4l2.ControlWhich) throw new AnsweredError(withErrno('EINVAL'), { which, controls, error_idx: controls.length });
 		this.check_class({ which, controls });
 		return new Map(this.find_all({ which, controls }, (control, value) => [control, control.validate(value)] as const));
 	}
 
 	/** Do everything that setting controls does, except for setting them */
-	public try_all({ which, controls }: V4l2ExtendedControls): V4l2ExtendedControls {
+	public try_all({ which, controls }: v4l2.ExtendedControls): v4l2.ExtendedControls {
 		const values = this.validate_all({ which, controls });
 		return { which, error_idx: controls.length, controls: controls.map(({ id }) => ({ id, value: values.get(this.find(id)!)! })) };
 	}
 
-	public async set_all({ which, controls }: V4l2ExtendedControls, file: VideoEventQueue): Promise<V4l2ExtendedControls> {
+	public async set_all({ which, controls }: v4l2.ExtendedControls, file: VideoEventQueue): Promise<v4l2.ExtendedControls> {
 		const error_idx = controls.length;
 		try {
 			await this.change(this.validate_all({ which, controls }), file);
