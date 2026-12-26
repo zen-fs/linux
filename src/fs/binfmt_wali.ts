@@ -17,6 +17,8 @@ import type { BinFmt, BinPrm } from './exec.js';
 
 const nothing = (): number => 0;
 
+const environment_path = ({ pid }: Process): string => `/tmp/wali_env.${pid}`;
+
 /** What programs import that isn't a syscall */
 const host: Record<string, (proc: Process, ...args: number[]) => number | void> = {
 	__init: nothing,
@@ -25,7 +27,11 @@ const host: Record<string, (proc: Process, ...args: number[]) => number | void> 
 	__call_dtors: nothing,
 	__proc_exit: (proc, code) => proc.exit(code),
 
-	__cl_get_argc: proc => proc.argv.length,
+	/** This is what the C library asks for once it has read the environment */
+	__cl_get_argc(proc) {
+		fs.rmSync.call<FSContext, [string, object], void>(proc.context, environment_path(proc), { force: true });
+		return proc.argv.length;
+	},
 	__cl_get_argv_len: (proc, index) => encodeUTF8(proc.argv[index] ?? '').byteLength,
 	__cl_copy_argv(proc, pointer, index) {
 		memory_of(proc).write(pointer, encodeUTF8((proc.argv[index] ?? '') + '\0'));
@@ -34,7 +40,7 @@ const host: Record<string, (proc: Process, ...args: number[]) => number | void> 
 
 	/** The C library reads the environment from a file, so this makes one and leaves its path at `pointer` */
 	__get_init_envfile(proc, pointer, size) {
-		const path = `/tmp/wali_env.${proc.pid}`;
+		const path = environment_path(proc);
 		const encoded = encodeUTF8(path + '\0');
 		if (encoded.byteLength > size) return 0;
 
