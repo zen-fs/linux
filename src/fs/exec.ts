@@ -164,6 +164,7 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 
 	proc.thread?.kill();
 	proc.thread = undefined;
+	proc.caught.clear();
 
 	await close_on_exec(proc);
 	if (proc.zombie) return;
