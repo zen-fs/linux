@@ -8,6 +8,7 @@ import { driver_init } from './drivers/base/init.js';
 import { char_dev_init } from './drivers/char/mem.js';
 import { evdev, gamepad, input_core, joydev } from './drivers/input/index.js';
 import { of_platform_populate } from './drivers/of/device_tree.js';
+import { drm, web_gpu } from './drivers/gpu/drm/index.js';
 import { hid, hid_generic, webhid } from './drivers/hid/index.js';
 import { industrialio, web_sensor } from './drivers/iio/index.js';
 import { videodev } from './drivers/media/v4l2-core/index.js';
@@ -259,6 +260,8 @@ export async function init(options: InitOptions = {}): Promise<Process> {
 	flush_kernel_log();
 	await web_storage.init();
 	await web_battery.init();
+	await drm.init();
+	await web_gpu.init();
 	await industrialio.init();
 	await web_sensor.init();
 	await snd.init();

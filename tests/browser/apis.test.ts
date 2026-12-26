@@ -11,6 +11,8 @@ const apis: Record<string, boolean> = {
 	webbattery: 'getBattery' in navigator,
 	webbluetooth: 'bluetooth' in navigator,
 	webcam: 'mediaDevices' in navigator,
+	// Browsers can have the API without a GPU to use, which has a device but no driver
+	webgpu: !!(await (navigator as Partial<Navigator>).gpu?.requestAdapter()),
 	webhid: 'hid' in navigator,
 	webmidi: 'requestMIDIAccess' in navigator,
 	websensor: 'Accelerometer' in globalThis,
@@ -29,7 +31,7 @@ before(async () => {
 
 for (const [name, available] of Object.entries(apis)) {
 	test(`${name} is ${available ? 'bound to its driver' : 'not there'}`, () => {
-		assert.equal(fs.existsSync(`${platform}/${name}`), available);
+		assert.equal(fs.existsSync(`${platform}/${name}/driver`), available);
 		if (available) assert.equal(fs.readlinkSync(`${platform}/${name}/driver`).split('/').at(-1), name);
 	});
 }

@@ -123,6 +123,8 @@ export interface FileOperations<PrivateData = any> {
 	mmap?: (file: DeviceFile<PrivateData>, area: DeviceMapping) => void | (() => void);
 	/** By command. One with a size of 0 handles every size of it, see `_IOC` in `uapi/ioctl`. */
 	ioctl?: Record<number, DeviceIoctl<PrivateData>>;
+	/** Called for commands that `ioctl` doesn't have, which fail with `ENOTTY` without this */
+	other_ioctl?: DeviceIoctl<PrivateData>;
 }
 
 /** There is something to read, i.e. `EPOLLIN` */

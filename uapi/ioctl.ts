@@ -38,12 +38,15 @@ export const _IOC_TYPE = (command: number): number => (command >>> _IOC_TYPESHIF
 export const _IOC_NR = (command: number): number => command & 0xff;
 export const _IOC_SIZE = (command: number): number => (command >>> _IOC_SIZESHIFT) & _IOC_SIZEMASK;
 
+/** The same command for any size, i.e. what a table holds one that can grow as @see find_ioctl */
+export const _IOC_ANY_SIZE = (command: number): number => (command & ~(_IOC_SIZEMASK << _IOC_SIZESHIFT)) >>> 0;
+
 /**
  * Find a command in a table, falling back to the same command with a size of 0.
  * An entry with a size of 0 is how a table holds a command that comes in any size.
  */
 export function find_ioctl<T>(table: Readonly<Record<number, T>> | undefined, command: number): T | undefined {
-	return table?.[command] ?? table?.[(command & ~(_IOC_SIZEMASK << _IOC_SIZESHIFT)) >>> 0];
+	return table?.[command] ?? table?.[_IOC_ANY_SIZE(command)];
 }
 
 /**
@@ -181,6 +184,139 @@ export const string_codec: IoctlCodec<string> = {
 	},
 	encode: (value, into) => bytes_codec.encode(encodeUTF8(value + '\0'), into),
 };
+
+type StructType<T> = { new (buffer: ArrayBufferLike, offset: number): T; readonly size: number };
+
+/** The fields of a structure by themselves */
+export type StructValue<T> = {
+	-readonly [K in keyof T as K extends 'constructor' | keyof ArrayBufferView | symbol ? never : K]: T[K];
+};
+
+/** An array that a structure has a pointer to. The pointer can have 32 or 64 bits. */
+export interface StructArray<T> {
+	type: Uint8ArrayConstructor | Uint32ArrayConstructor | BigUint64ArrayConstructor;
+	/** The field with how many elements there are, or how many fit if the ioctl fills it */
+	count: keyof T & string;
+	/** How many bytes each element has or the field that says so, when that isn't what `type` has */
+	stride?: (keyof T & string) | number;
+	/** Whether the ioctl fills the array instead of reading it */
+	out?: boolean;
+	/** The most elements there can be. More fail with `EINVAL`. */
+	max?: number;
+}
+
+export type StructArrays<T> = { [K in keyof StructValue<T>]?: StructArray<T> };
+
+/** A structure of any size, where missing fields are zero and what comes after the known ones is left alone */
+function sized_struct_codec<T extends object>(Struct: StructType<T>): IoctlCodec<StructValue<T>, Partial<StructValue<T>>> {
+	return {
+		size: Struct.size,
+		decode(bytes) {
+			const sized = new Uint8Array(Struct.size);
+			sized.set(bytes.subarray(0, Struct.size));
+			return { ...new Struct(sized.buffer, 0) };
+		},
+		encode(value, into) {
+			const sized = new Uint8Array(Struct.size);
+			const struct = new Struct(sized.buffer, 0) as Record<string, unknown>;
+			for (const [name, item] of Object.entries(value)) if (item !== undefined) struct[name] = item;
+			return bytes_codec.encode(sized, into);
+		},
+	};
+}
+
+/** @throws EFAULT when the pointer is outside of what a program can have */
+function pointer_of(value: unknown): number {
+	const pointer = Number(value);
+	if (pointer > 0xffffffff) throw withErrno('EFAULT');
+	return pointer;
+}
+
+/**
+ * How to encode a structure that programs can have an older or newer version of, along with the arrays it points at.
+ * A driver gets the arrays in place of the pointers to them, or `undefined` for a null pointer.
+ * It answers with the structure, and has the arrays that it fills in place of the pointers too.
+ */
+export function struct_layout<T extends object>(
+	Struct: StructType<T>,
+	arrays: StructArrays<T> = {}
+): Required<Pick<IoctlLayout<StructValue<T>, Partial<StructValue<T>>>, 'argument' | 'answer'>> & Pick<IoctlLayout, 'pointers'> {
+	const codec = sized_struct_codec(Struct);
+	const entries = Object.entries(arrays) as [string, StructArray<T>][];
+	if (!entries.length) return { argument: codec, answer: codec };
+
+	const read = (pointer: number, memory: GuestMemory, command: number): Record<string, unknown> =>
+		codec.decode(memory.read(pointer, _IOC_SIZE(command)));
+
+	const element_size = (value: Record<string, unknown>, { type, stride = type.BYTES_PER_ELEMENT }: StructArray<T>): number =>
+		typeof stride == 'number' ? stride : Number(value[stride]);
+
+	return {
+		argument: codec,
+		answer: {
+			size: Struct.size,
+			decode: bytes => codec.decode(bytes),
+			encode(value, into) {
+				const fields: Record<string, unknown> = { ...value };
+				for (const [name] of entries) delete fields[name];
+
+				let end = codec.encode(fields as Partial<StructValue<T>>, into);
+				const view = new DataView(into.buffer, into.byteOffset, into.byteLength);
+
+				for (const [name, { out }] of entries) {
+					const array = (value as Record<string, unknown>)[name] as ArrayBufferView | undefined;
+					if (!out) continue;
+					const length = array?.byteLength ?? 0;
+					if (end + 4 + length > into.byteLength) throw withErrno('E2BIG');
+					view.setUint32(end, length, true);
+					if (array) into.set(new Uint8Array(array.buffer, array.byteOffset, length), end + 4);
+					end += 4 + length;
+				}
+
+				return end;
+			},
+		},
+		pointers: {
+			gather(pointer, memory, command) {
+				const value = read(pointer, memory, command);
+
+				for (const [name, array] of entries) {
+					const address = pointer_of(value[name]);
+					const count = Number(value[array.count]);
+					if (array.max !== undefined && count > array.max) throw withErrno('EINVAL');
+					value[name] =
+						array.out || !address
+							? undefined
+							: new array.type(memory.read(address, count * element_size(value, array)).buffer as ArrayBuffer);
+				}
+
+				return value;
+			},
+			scatter(pointer, answer, memory, command) {
+				if (!answer.byteLength) return;
+				const original = read(pointer, memory, command);
+				const fields = codec.decode(answer) as Record<string, unknown>;
+				for (const [name] of entries) fields[name] = original[name];
+
+				const bytes = new Uint8Array(Math.min(_IOC_SIZE(command), Struct.size));
+				codec.encode(fields as Partial<StructValue<T>>, bytes);
+				memory.write(pointer, bytes);
+
+				const view = new DataView(answer.buffer, answer.byteOffset, answer.byteLength);
+				let end = Struct.size;
+
+				for (const [name, array] of entries) {
+					if (!array.out) continue;
+					const length = view.getUint32(end, true);
+					const address = pointer_of(original[name]);
+					const room = Number(original[array.count]) * element_size(original, array);
+					if (address) memory.write(address, answer.subarray(end + 4, end + 4 + Math.min(length, room)));
+					end += 4 + length;
+				}
+			},
+		},
+	};
+}
 
 /**
  * What to hand a driver for an ioctl made with a pointer.

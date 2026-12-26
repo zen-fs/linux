@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import type { FSContext } from '@zenfs/core';
 import { InMemoryStore, StoreFS } from '@zenfs/core';
 import { O_NONBLOCK, O_RDWR } from '@zenfs/core/constants';
 import type { Handle } from '@zenfs/core/vfs/file';
-import { toFD } from '@zenfs/core/vfs/file';
 import { cacheOf } from '@zenfs/core/vfs/vcache';
 import { O_CLOEXEC } from '@zenfs/linux/uapi/abi';
 import { withErrno } from 'kerium';
 import type { Process } from '../process.js';
 import type { FileOperations } from './devtmpfs.js';
+import { fd_install } from './fcntl.js';
 import { DeviceHandle, OpenDeviceFile } from './file.js';
 
 const path = '/anon_inode';
@@ -26,12 +27,11 @@ class AnonInodeFS extends StoreFS<InMemoryStore> {
 export const anon_inodefs = new AnonInodeFS();
 
 /**
- * Give something that isn't a file a descriptor, i.e. `anon_inode_getfd`.
+ * Open something that isn't a file, i.e. `anon_inode_getfile`.
  * @param name what it is called in `/proc/<pid>/fd`
- * @param flags `O_NONBLOCK` and `O_CLOEXEC`
+ * @param flags `O_NONBLOCK` or 0
  */
-export function anon_inode_getfd<T>(proc: Process, name: string, ops: FileOperations<T>, private_data: T, flags: number): number {
-	const { context } = proc;
+export function anon_inode_getfile<T>($: FSContext, name: string, ops: FileOperations<T>, private_data: T, flags: number = 0): DeviceHandle {
 	const inode = anon_inodefs.statSync(path);
 	const file_flags = O_RDWR | (flags & O_NONBLOCK);
 
@@ -40,9 +40,15 @@ export function anon_inode_getfd<T>(proc: Process, name: string, ops: FileOperat
 	void file.open();
 
 	const vnode = cacheOf(anon_inodefs).ref(path, inode);
-	const fd = toFD(new DeviceHandle(context, `anon_inode:${name}`, path, file_flags, vnode, file), context);
-	proc.set_close_on_exec(fd, !!(flags & O_CLOEXEC));
-	return fd;
+	return new DeviceHandle($, `anon_inode:${name}`, path, file_flags, vnode, file);
+}
+
+/**
+ * Give something that isn't a file a descriptor, i.e. `anon_inode_getfd`.
+ * @param flags `O_NONBLOCK` and `O_CLOEXEC`
+ */
+export function anon_inode_getfd<T>(proc: Process, name: string, ops: FileOperations<T>, private_data: T, flags: number): number {
+	return fd_install(proc, anon_inode_getfile(proc.context, name, ops, private_data, flags), !!(flags & O_CLOEXEC));
 }
 
 /**

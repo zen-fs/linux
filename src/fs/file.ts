@@ -118,7 +118,7 @@ export class OpenDeviceFile implements DeviceFile {
 
 	/** @returns nothing when the driver doesn't have the command */
 	public find_ioctl(command: number): DeviceIoctl | undefined {
-		return find_ioctl(this.ops.ioctl, command);
+		return find_ioctl(this.ops.ioctl, command) ?? this.ops.other_ioctl;
 	}
 
 	public ioctlSync(op: DeviceIoctl, context: IoctlContext, command: number, args: unknown[]): unknown {

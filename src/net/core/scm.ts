@@ -95,8 +95,13 @@ export function scm_recv(proc: Process, received: ControlData, size: number, clo
 
 	const used = abi.write_control(messages).byteLength;
 	const room = Math.max(0, Math.floor((size - used - abi.ControlHeader.size) / 4));
-	const installed = files.splice(0, room).map(file => fd_install(proc, file, close_on_exec));
-	const truncated = used > size || files.length > 0;
+	const installed: number[] = [];
+	try {
+		for (const file of files.slice(0, room)) installed.push(fd_install(proc, file.ref(), close_on_exec));
+	} catch {
+		// The rest is left out when there are too many descriptors
+	}
+	const truncated = used > size || files.length > installed.length;
 	scm_destroy(received);
 
 	if (installed.length)

@@ -12,6 +12,11 @@ export interface TimerSetting {
 /** The longest that a timeout of the host can be, in milliseconds */
 export const max_timeout = 2 ** 31 - 1;
 
+/** `CLOCK_MONOTONIC`, i.e. `ktime_get`, in milliseconds */
+export function ktime_get(): number {
+	return performance.timeOrigin + performance.now();
+}
+
 /** A timer that can go off over and over, i.e. `struct k_itimer` */
 export class IntervalTimer {
 	protected ends: number = 0;
@@ -61,7 +66,7 @@ export class IntervalTimer {
 
 /** The time of the clocks that programs can wait for, in milliseconds */
 export function clock_now(clock: Clock): number {
-	return clock == Clock.Realtime || clock == Clock.RealtimeAlarm ? Date.now() : performance.timeOrigin + performance.now();
+	return clock == Clock.Realtime || clock == Clock.RealtimeAlarm ? Date.now() : ktime_get();
 }
 
 /** @param time in milliseconds */
