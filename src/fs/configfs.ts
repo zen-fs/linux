@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { CreationOptions, Inode, InodeLike } from '@zenfs/core';
+import type { CreationOptions, InodeLike } from '@zenfs/core';
 import { basename, dirname, join, relative } from '@zenfs/core/path';
 import { withErrno } from 'kerium';
 import { kernel_kobj, sysfs_create_mount_point } from '../kobject.js';

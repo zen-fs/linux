@@ -83,10 +83,10 @@ export class WebStorageDisk extends GenDisk {
 
 		try {
 			this.storage.setItem(key, decodeASCII(data));
-		} catch (e: any) {
+		} catch (e) {
 			throw Error.isError(e) && (e.name == 'QuotaExceededError' || e.name == 'NS_ERROR_DOM_QUOTA_REACHED')
 				? withErrno('ENOSPC', `${this.name} is full`)
-				: withErrno('EIO', `${this.name}: ${e}`);
+				: withErrno('EIO', `${this.name}: ${String(e)}`);
 		}
 	}
 

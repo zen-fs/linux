@@ -39,7 +39,7 @@
 	"scripts": {
 		"format": "prettier --write .",
 		"format:check": "prettier --check .",
-		"lint": "eslint src",
+		"lint": "eslint src uapi",
 		"build": "tsc -b",
 		"test": "npx zenfs-test -abcf",
 		"test:browser": "node tests/browser/run.ts",

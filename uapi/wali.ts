@@ -248,7 +248,7 @@ export const wali = {
 	SYS_fdatasync: (fd: number) => sys('fdatasync', fd),
 	SYS_dup: (fd: number) => sys('dup', fd),
 	SYS_dup2: (from: number, to: number) => sys('dup2', from, to),
-	SYS_fcntl: (fd: number, command: number, arg: number) => {
+	SYS_fcntl: (fd: number, command: FcntlCommand, arg: number) => {
 		switch (command) {
 			case FcntlCommand.GetLock: {
 				const result = sys('fcntl', fd, command, read_flock(read_at(arg, Flock.size)));
