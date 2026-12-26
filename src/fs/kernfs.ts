@@ -6,6 +6,9 @@ import { withErrno } from 'kerium';
 import { _throw, decodeUTF8, encodeUTF8 } from 'utilium';
 import { finish_nowait } from '../wait.js';
 
+/** What a file shows. One that takes a while can return a promise. */
+export type KFSContents = string | Uint8Array | Promise<string | Uint8Array>;
+
 /** A directory, e.g. a `KObject` in sysfs */
 export interface KFSDir<File extends KFSFile = KFSFile, Link extends KFSLink = KFSLink> {
 	/** Permissions, without a file type */
@@ -18,7 +21,8 @@ export interface KFSFile {
 	readonly mode: number;
 	/** How big the file says it is, in bytes. The default is a page. */
 	readonly size?: number;
-	show?(): string | Uint8Array;
+	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
+	show?(nowait: boolean): KFSContents;
 	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
 	store?(value: string, nowait: boolean): void | Promise<void>;
 }
@@ -30,6 +34,8 @@ export interface KFSLink {
 
 /** How big a file says it is when nobody has worked out how big it is, i.e. `PAGE_SIZE` */
 const attributeSize = 4096;
+
+const encode = (contents: string | Uint8Array): Uint8Array => (typeof contents == 'string' ? encodeUTF8(contents) : contents);
 
 /** What every one of the kernel's pseudo file systems does the same way. */
 export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSFile, Link extends KFSLink> extends Sync(FileSystem) {
@@ -117,8 +123,20 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 		if (this.is_dir(node)) return inode;
 
 		if (this.is_link(node)) inode.size = node.contents.length;
-		else inode.size = this.enableFileSize ? (node.show?.().length ?? 0) : (node.size ?? attributeSize);
+		else inode.size = node.size ?? (this.enableFileSize ? this.shown_size(node) : attributeSize);
 		return inode;
+	}
+
+	/** How big what a file shows is, or the default size if finding out would mean waiting */
+	protected shown_size(file: File): number {
+		if (!file.show) return 0;
+
+		try {
+			return encode(finish_nowait(file.show(true))).byteLength;
+		} catch (error) {
+			if ((error as { code?: string }).code != 'ENOTSUP') throw error;
+			return attributeSize;
+		}
 	}
 
 	public touchSync(path: string, metadata: Partial<InodeLike>): void {
@@ -131,15 +149,31 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 		return Array.from(node.keys());
 	}
 
-	public readSync(path: string, buffer: Uint8Array, start: number, end: number): number {
+	/**
+	 * Get what is in a file or link.
+	 * @throws EIO when there is nothing behind the file to show
+	 * @internal
+	 */
+	public show(path: string, nowait: boolean): Uint8Array | Promise<Uint8Array> {
 		const node = this._lookup(path);
 		if (this.is_dir(node)) throw withErrno('EISDIR');
+		if (this.is_link(node)) return encode(node.contents);
 
-		const data = this.is_link(node) ? node.contents : node.show ? (node.show() ?? '') : _throw(withErrno('EIO'));
-		const encoded = (typeof data == 'string' ? encodeUTF8(data) : data).subarray(start, end).subarray(0, buffer.byteLength);
-		buffer.set(encoded);
-		return encoded.byteLength;
+		const contents = node.show ? node.show(nowait) : _throw(withErrno('EIO'));
+		return contents instanceof Promise ? contents.then(encode) : encode(contents);
 	}
+
+	public readSync(path: string, buffer: Uint8Array, start: number, end: number): number {
+		const data = finish_nowait(this.show(path, true)).subarray(start, end).subarray(0, buffer.byteLength);
+		buffer.set(data);
+		return data.byteLength;
+	}
+
+	public override read = async (path: string, buffer: Uint8Array, start: number, end: number): Promise<number> => {
+		const data = (await this.show(path, false)).subarray(start, end).subarray(0, buffer.byteLength);
+		buffer.set(data);
+		return data.byteLength;
+	};
 
 	protected start_store(path: string, buffer: Uint8Array, offset: number, nowait: boolean): void | Promise<void> {
 		const node = this._lookup(path);

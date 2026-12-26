@@ -3,6 +3,7 @@ import type { CreationOptions, Inode, InodeLike } from '@zenfs/core';
 import { basename, dirname, join, relative } from '@zenfs/core/path';
 import { withErrno } from 'kerium';
 import { kernel_kobj, sysfs_create_mount_point } from '../kobject.js';
+import type { KFSContents } from './kernfs.js';
 import { KernelFS } from './kernfs.js';
 
 /** `/sys/kernel/config`, the empty directory this is mounted over */
@@ -17,7 +18,8 @@ export interface ConfigAttribute {
 	name?: string;
 	/** @default 0o644 */
 	mode: number;
-	show?(): string;
+	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
+	show?(nowait: boolean): KFSContents;
 	store?(value: string, nowait: boolean): void | Promise<void>;
 }
 
@@ -101,7 +103,7 @@ export class ConfigItem {
 	 */
 	public create_attribute(
 		name: string,
-		show?: ((item: this) => string) | null,
+		show?: ((item: this, nowait: boolean) => KFSContents) | null,
 		store?: ((item: this, value: string, nowait: boolean) => void | Promise<void>) | null,
 		mode: number = store ? (show ? 0o644 : 0o200) : 0o444
 	): ConfigAttribute {
@@ -110,7 +112,7 @@ export class ConfigItem {
 		const attr: ConfigAttribute = {
 			name,
 			mode,
-			show: show ? () => show(this) : undefined,
+			show: show ? nowait => show(this, nowait) : undefined,
 			store: store ? (value: string, nowait: boolean) => store(this, value, nowait) : undefined,
 		};
 

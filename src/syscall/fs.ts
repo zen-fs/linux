@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { FSContext, InodeLike } from '@zenfs/core';
 import { fs } from '@zenfs/core';
-import { O_DIRECTORY, O_NONBLOCK } from '@zenfs/core/constants';
+import { O_DIRECTORY, O_NONBLOCK, O_WRONLY } from '@zenfs/core/constants';
 import type { StatsFs } from '@zenfs/core/node/stats';
+import type { Handle } from '@zenfs/core/vfs/file';
 import { dupFD, fromFD, toFD } from '@zenfs/core/vfs/file';
 import { ioctl as ioctlAsync } from '@zenfs/core/vfs/ioctl';
 import * as vfs from '@zenfs/core/vfs/sync';
@@ -17,12 +18,13 @@ import { Cap, require_capable } from '../capability.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../fs/devtmpfs.js';
 import type { OpenDeviceFile } from '../fs/file.js';
 import { DeviceHandle } from '../fs/file.js';
+import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
 import { close_file, open_file } from '../fs/open.js';
 import { create_pipe } from '../fs/pipe.js';
 import type { Process } from '../process.js';
 import { processes } from '../process.js';
-import { wait_event, wait_event_any, watch_interrupts } from '../wait.js';
+import { interruptible, wait_event, wait_event_any, watch_interrupts } from '../wait.js';
 import { define_syscall, thread_of } from './table.js';
 
 /** Leave a `struct stat` in the region, which is where `stat` and friends put their answer */
@@ -116,12 +118,42 @@ async function read_device(proc: Process, handle: DeviceHandle, interrupted: () 
 	}
 }
 
+/** What each open file showed, so reading the rest of it doesn't make it up again, i.e. the buffer of `struct seq_file` */
+const shown = new WeakMap<Handle, Uint8Array>();
+
+/** Read from a file that is made up as it is read, which can take as long as it wants */
+async function read_shown(
+	proc: Process,
+	handle: Handle,
+	filesystem: Pick<KernelFS<KFSDir, KFSFile, KFSLink>, 'show'>,
+	length: number,
+	position?: number
+): Promise<number> {
+	if (handle.flag & O_WRONLY) throw withErrno('EBADF');
+
+	const start = position ?? handle.position;
+	const interrupted = watch_interrupts(proc);
+
+	// This has to start before anything is waited for, while the process is still the current one
+	const showing = (position === undefined && start ? shown.get(handle) : undefined) ?? filesystem.show(handle.vnode.path, false);
+	const contents = showing instanceof Promise ? await interruptible(showing, proc) : showing;
+	if (interrupted()) throw withErrno('EINTR');
+
+	shown.set(handle, contents);
+	const data = contents.subarray(start, start + length);
+	if (position === undefined) handle.position = start + data.byteLength;
+	handle.inode.atimeMs = Date.now();
+	handle.vnode.metadataDirty = true;
+	return thread_of(proc).put(data);
+}
+
 define_syscall('read', async (proc, fd, count, position) => {
 	const handle = fromFD(proc.context, fd);
 	const { region } = thread_of(proc);
 	const length = Math.min(count, region.byteLength);
 	const start = position < 0 ? undefined : position;
 
+	if (handle.fs instanceof KernelFS) return await read_shown(proc, handle, handle.fs, length, start);
 	if (!(handle instanceof DeviceHandle)) return thread_of(proc).filled(handle.readSync(region, 0, length, start));
 
 	handle.assert_readable();

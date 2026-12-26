@@ -2,7 +2,7 @@
 import { withErrno } from 'kerium';
 import { kernel_kobj, sysfs_create_mount_point } from '../kobject.js';
 import { parse_bool, parse_number } from '../param.js';
-import { KernelFS, type KFSDir } from './kernfs.js';
+import { KernelFS, type KFSContents, type KFSDir } from './kernfs.js';
 
 /** `/sys/kernel/debug`, the empty directory this is mounted over */
 sysfs_create_mount_point(kernel_kobj, 'debug');
@@ -26,7 +26,8 @@ export function ref<T extends object, K extends keyof T>(object: T, key: K): Deb
  * What a file in debugfs does when it is read or written, i.e. `struct file_operations`.
  */
 export interface DebugFileOps {
-	read?: () => string | Uint8Array;
+	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
+	read?: (nowait: boolean) => KFSContents;
 	write?: (value: string) => void;
 }
 
@@ -121,7 +122,7 @@ export class DebugLink extends DebugEntry {
 
 export class DebugFile extends DebugEntry {
 	/** These come straight from the operations the file was made with */
-	public show?: () => string | Uint8Array;
+	public show?: (nowait: boolean) => KFSContents;
 	public store?: (value: string, nowait: boolean) => void | Promise<void>;
 
 	public constructor(

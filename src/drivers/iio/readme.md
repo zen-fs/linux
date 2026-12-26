@@ -33,4 +33,5 @@ To ask for permission, call `request_sensors('accel_3d', 'gyro_3d')`, or write t
 No names, or an empty line, means every sensor.
 
 A sensor only runs while its buffer is enabled or one of its `raw` attributes was read in the last `websensor.autosuspend` milliseconds.
-Reading `raw` starts it, and fails with `EAGAIN` until there is a value.
+Reading `raw` starts it and waits for the first reading, for up to 5 seconds. A synchronous call like `fs.readFileSync` can't wait,
+so it fails with `ENOTSUP` unless the sensor is already running.

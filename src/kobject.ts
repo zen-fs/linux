@@ -2,6 +2,7 @@
 import { S_IWUSR } from '@zenfs/core/constants';
 import { basename, dirname, relative } from '@zenfs/core/path';
 import { withErrno } from 'kerium';
+import type { KFSContents } from './fs/kernfs.js';
 
 /**
  * The root, before the binding for `sysfs_root` has been initialized.
@@ -51,7 +52,7 @@ export class KObject {
 		if (!attr) return;
 
 		const bound: Attribute = { ...attr, name };
-		if (this.show) bound.show = () => this.show!(attr);
+		if (this.show) bound.show = nowait => this.show!(attr, nowait);
 		if (this.store) bound.store = (value, nowait) => this.store!(attr, value, nowait);
 		return bound;
 	}
@@ -75,7 +76,7 @@ export class KObject {
 		this.dispose();
 	}
 
-	show?(attr: Attribute): string;
+	show?(attr: Attribute, nowait: boolean): KFSContents;
 	store?(attr: Attribute, value: string, nowait: boolean): void | Promise<void>;
 
 	/**
@@ -140,7 +141,7 @@ export class KObject {
 	 */
 	create_attribute(
 		name: string,
-		show?: ((kobj: KObject) => string) | null,
+		show?: ((kobj: KObject, nowait: boolean) => KFSContents) | null,
 		store?: ((kobj: KObject, value: string, nowait: boolean) => void | Promise<void>) | null,
 		mode: number = store ? (show ? 0o644 : 0o200) : 0o444
 	): Attribute {
@@ -149,7 +150,7 @@ export class KObject {
 		const attr: Attribute = {
 			name,
 			mode,
-			show: show ? () => show(this) : undefined,
+			show: show ? nowait => show(this, nowait) : undefined,
 			store: store ? (value: string, nowait: boolean) => store(this, value, nowait) : undefined,
 		};
 
@@ -174,7 +175,8 @@ export interface Attribute {
 	mode: number;
 	/** The most there can be to read in bytes, for binary attributes that can be bigger than a page */
 	readonly size?: number;
-	show?(): string | Uint8Array;
+	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
+	show?(nowait: boolean): KFSContents;
 	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
 	store?(value: string, nowait: boolean): void | Promise<void>;
 }

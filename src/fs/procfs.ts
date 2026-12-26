@@ -10,13 +10,15 @@ import { init_uts, set_domainname, set_hostname } from '../uts.js';
 import * as block_dev from './block_dev.js';
 import { sectorSize } from './block_dev.js';
 import * as char_dev from './char_dev.js';
+import type { KFSContents } from './kernfs.js';
 import { KernelFS } from './kernfs.js';
 
 /** A file in procfs. Unlike sysfs attributes, most of these are generated wholesale when read. */
 export interface ProcFile {
 	/** @default 0o444 */
 	mode: number;
-	show(): string;
+	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
+	show(nowait: boolean): KFSContents;
 	store?(value: string, nowait: boolean): void | Promise<void>;
 }
 
@@ -56,7 +58,7 @@ export class ProcDir {
 export type ProcEntry = ProcDir | ProcLink | ProcFile;
 
 /** Shorthand for a read-only generated file */
-function file(show: () => string, mode: number = 0o444): ProcFile {
+function file(show: ProcFile['show'], mode: number = 0o444): ProcFile {
 	return { mode, show };
 }
 

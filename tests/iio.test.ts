@@ -2,9 +2,10 @@
 import { fs } from '@zenfs/core';
 import { O_NONBLOCK, O_RDONLY } from '@zenfs/core/constants';
 import type { SensorHost } from '@zenfs/linux';
-import { IIODevice, industrialio, request_sensors, wait_for_device_probe, web_sensor } from '@zenfs/linux';
+import { IIODevice, industrialio, request_sensors, Signal, wait_for_device_probe, web_sensor } from '@zenfs/linux';
 import { IIO_BUFFER_GET_FD_IOCTL, IIO_GET_EVENT_FD_IOCTL } from '@zenfs/linux/uapi/iio';
 import { Errno } from 'kerium';
+import { decodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
 import { afterEach, before, beforeEach, suite, test } from 'node:test';
 import { setImmediate, setTimeout } from 'node:timers/promises';
@@ -130,6 +131,7 @@ const classes = { Accelerometer, Magnetometer, AmbientLightSensor, RelativeOrien
 const devices = '/sys/bus/iio/devices';
 const request = '/sys/bus/platform/devices/websensor/request';
 const read = (path: string): string => fs.readFileSync(`${devices}/${path}`, 'utf8');
+const read_later = (path: string): Promise<string> => fs.promises.readFile(`${devices}/${path}`, 'utf8');
 const write = (path: string, value: string): void => fs.writeFileSync(`${devices}/${path}`, value);
 
 /** Find a device by the name of its sensor */
@@ -267,10 +269,17 @@ suite('Channel attributes', () => {
 	test('raw values', async () => {
 		await load({ accelerometer: 'granted' });
 		const device = find('accel_3d');
-		assert.throws(() => read(device + '/in_accel_x_raw'), { code: 'EAGAIN' });
+		assert.throws(() => read(device + '/in_accel_x_raw'), { code: 'ENOTSUP' });
+		await setImmediate();
+		assert.equal(page.running.size, 0);
 
+		const readings = Promise.all([read_later(device + '/in_accel_x_raw'), read_later(device + '/in_accel_y_raw')]);
 		const sensor = await running();
+		// It keeps running for longer than `autosuspend` while something waits
+		await setTimeout(40);
+		assert.throws(() => read(device + '/in_accel_x_raw'), { code: 'ENOTSUP' });
 		sensor.report({ x: 0.1, y: -9.81, z: -0 });
+		assert.deepEqual(await readings, ['100000\n', '-9810000\n']);
 		assert.equal(read(device + '/in_accel_x_raw'), '100000\n');
 		assert.equal(read(device + '/in_accel_y_raw'), '-9810000\n');
 		assert.equal(read(device + '/in_accel_z_raw'), '0\n');
@@ -278,7 +287,45 @@ suite('Channel attributes', () => {
 
 		await setTimeout(60);
 		assert.equal(page.running.size, 0);
-		assert.throws(() => read(device + '/in_accel_x_raw'), { code: 'EAGAIN' });
+		assert.throws(() => read(device + '/in_accel_x_raw'), { code: 'ENOTSUP' });
+	});
+
+	test('a raw value through a syscall', async () => {
+		await load({ accelerometer: 'granted' });
+		const path = `${devices}/${find('accel_3d')}/in_accel_x_raw`;
+		const proc = make_process();
+		proc.catch_signal(Signal.USR1);
+		const fd = await syscall(proc, 'open', path, O_RDONLY, 0);
+
+		const interrupted = syscall(proc, 'read', fd, 64, -1);
+		await running();
+		proc.kill(Signal.USR1);
+		assert.equal(await interrupted, -Errno.EINTR);
+
+		const reading = syscall(proc, 'read', fd, 64, -1);
+		(await running()).report({ x: 2 });
+		assert.equal(await reading, 8);
+		assert.equal(decodeUTF8(region_of(proc)), '2000000\n');
+		assert.equal(await syscall(proc, 'read', fd, 64, -1), 0);
+		await syscall(proc, 'close', fd);
+	});
+
+	test('no reading in time', async context => {
+		await load({ accelerometer: 'granted' });
+		context.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+		const reading = read_later(find('accel_3d') + '/in_accel_x_raw');
+		await running();
+		context.mock.timers.tick(5000);
+		await assert.rejects(reading, { code: 'ETIMEDOUT' });
+		assert.equal(page.running.size, 0);
+	});
+
+	test('the sensor goes away before its first reading', async () => {
+		await load({ accelerometer: 'granted' });
+		const reading = read_later(find('accel_3d') + '/in_accel_x_raw');
+		(await running()).fail('NotReadableError');
+		await assert.rejects(reading, { code: 'ENODEV' });
+		assert.deepEqual(names(), []);
 	});
 
 	test('sampling frequency', async () => {
@@ -291,8 +338,14 @@ suite('Channel attributes', () => {
 		write(path, '12.5\n');
 		assert.equal(read(path), '12.500000\n');
 		assert.equal(page.running.size, 0);
-		assert.throws(() => read(find('accel_3d') + '/in_accel_x_raw'), { code: 'EAGAIN' });
+		const reading = read_later(find('accel_3d') + '/in_accel_x_raw');
 		assert.equal((await running()).options.frequency, 12.5);
+
+		write(path, '30');
+		const sensor = await running();
+		assert.equal(sensor.options.frequency, 30);
+		sensor.report({ x: 1 });
+		assert.equal(await reading, '1000000\n');
 	});
 
 	test('units and quaternions', async () => {
@@ -304,9 +357,9 @@ suite('Channel attributes', () => {
 			['relative_orientation', 'in_rot_quaternion', { quaternion: [0, 0.6, -0.8, 1] }, '0 600000000 -800000000 1000000000 \n', '0.000000001\n'],
 		] as const) {
 			const device = find(name);
-			assert.throws(() => read(`${device}/${attribute}_raw`), { code: 'EAGAIN' });
+			const value = read_later(`${device}/${attribute}_raw`);
 			(await running()).report(reading);
-			assert.equal(read(`${device}/${attribute}_raw`), raw);
+			assert.equal(await value, raw);
 			assert.equal(read(`${device}/${attribute.replace(/_(x|quaternion)$/, '')}_scale`), scale);
 			while (page.running.size) await setTimeout(5);
 		}

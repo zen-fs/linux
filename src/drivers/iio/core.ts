@@ -54,8 +54,8 @@ export interface IIODeviceInit {
 	parent?: Device;
 	owner?: Module;
 	channels: readonly IIOChannel[];
-	/** This has to answer right away. One that would have to wait throws `EAGAIN`. */
-	read_raw(this: void, channel: IIOChannel, info: IIOChannelInfo): IIOValue;
+	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
+	read_raw(this: void, channel: IIOChannel, info: IIOChannelInfo, nowait: boolean): IIOValue | Promise<IIOValue>;
 	write_raw?(this: void, channel: IIOChannel, info: IIOChannelInfo, value: number): void;
 	/** Start giving scans to `push_to_buffers`. The buffer stays disabled if this throws. */
 	enable(this: void): void;
@@ -109,7 +109,10 @@ export class IIODevice extends Device {
 				for (const name of names) {
 					attrs[prefix + name] ??= {
 						mode: 0o644,
-						show: () => format_value(read_raw(channel, name)),
+						show(nowait) {
+							const value = read_raw(channel, name, nowait);
+							return value instanceof Promise ? value.then(format_value) : format_value(value);
+						},
 						store(text) {
 							if (!write_raw) throw withErrno('EINVAL');
 							write_raw(channel, name, parse_value(text));

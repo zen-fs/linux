@@ -3,6 +3,7 @@ import { withErrno } from 'kerium';
 import { debug, err, info } from 'kerium/log';
 import { Device } from '../../device.js';
 import { Module } from '../../module.js';
+import { wait_event_any, WaitQueue } from '../../wait.js';
 import type { PlatformDevice } from '../base/platform.js';
 import { PlatformDriver } from '../base/platform.js';
 import type { IIOSamples } from './buffer.js';
@@ -185,6 +186,9 @@ async function check_sensor(host: SensorHost, name: SensorName, signal: AbortSig
 	}
 }
 
+/** How long to wait for a reading in milliseconds, which is what `hid-sensor-hub` waits for */
+const reading_timeout = 5000;
+
 /** An IIO device backed by a `Sensor`, which only runs while something uses it */
 export class WebSensor extends IIODevice {
 	protected sensor?: SensorLike;
@@ -194,6 +198,12 @@ export class WebSensor extends IIODevice {
 
 	/** Set while the sensor is kept running for attributes */
 	protected autosuspend?: ReturnType<typeof setTimeout>;
+
+	/** Woken by readings, and by the sensor going away */
+	protected readonly read_wait = new WaitQueue();
+
+	/** How many attributes are waiting for the first reading */
+	protected waiting: number = 0;
 
 	protected readonly kind: SensorKind;
 
@@ -208,7 +218,7 @@ export class WebSensor extends IIODevice {
 			parent,
 			owner: web_sensor,
 			channels: kinds[kind_name].channels,
-			read_raw: (channel, info) => this.read_raw(channel, info),
+			read_raw: (channel, info, nowait) => this.read_raw(channel, info, nowait),
 			write_raw: (channel, info, value) => this.write_raw(info, value),
 			enable: () => this.start(),
 			disable: () => this.stop_unused(),
@@ -219,6 +229,7 @@ export class WebSensor extends IIODevice {
 	}
 
 	protected readonly reading = (): void => {
+		this.read_wait.wake_up();
 		if (this.sensor && this.buffer.active) this.push_to_buffers(this.raw_values(this.sensor), this.time_ns(this.sensor.timestamp ?? undefined));
 	};
 
@@ -243,7 +254,7 @@ export class WebSensor extends IIODevice {
 	}
 
 	protected stop_unused(): void {
-		if (!this.buffer.active && this.autosuspend === undefined) this.stop();
+		if (!this.buffer.active && !this.waiting && this.autosuspend === undefined) this.stop();
 	}
 
 	/** Start the sensor if it isn't running, and keep it running for a while */
@@ -264,11 +275,35 @@ export class WebSensor extends IIODevice {
 		return this.kind.values(sensor).map(value => (typeof value == 'number' ? to_raw(value) : value.map(to_raw)));
 	}
 
-	protected read_raw(channel: IIOChannel, info: IIOChannelInfo): IIOValue {
+	/**
+	 * Start the sensor and wait for its first reading.
+	 * @throws ETIMEDOUT when there isn't one in time, like when the page is hidden
+	 */
+	protected async first_reading({ scan_index }: IIOChannel): Promise<IIOValue> {
+		this.waiting++;
+
+		try {
+			this.start();
+			const ready = await wait_event_any([this.read_wait], () => this.gone || !!this.sensor?.hasReading, undefined, reading_timeout);
+			if (this.gone) throw withErrno('ENODEV');
+			if (!ready || !this.sensor) throw withErrno('ETIMEDOUT');
+
+			this.keep_running();
+			return this.raw_values(this.sensor)[scan_index!];
+		} finally {
+			this.waiting--;
+			this.stop_unused();
+		}
+	}
+
+	protected read_raw(channel: IIOChannel, info: IIOChannelInfo, nowait: boolean): IIOValue | Promise<IIOValue> {
 		switch (info) {
 			case 'raw':
+				if (!this.sensor?.hasReading) {
+					if (nowait) throw withErrno('ENOTSUP');
+					return this.first_reading(channel);
+				}
 				this.keep_running();
-				if (!this.sensor?.hasReading) throw withErrno('EAGAIN');
 				return this.raw_values(this.sensor)[channel.scan_index!];
 			case 'scale':
 				return this.kind.scale;
@@ -293,6 +328,7 @@ export class WebSensor extends IIODevice {
 		clearTimeout(this.autosuspend);
 		this.autosuspend = undefined;
 		this.stop();
+		this.read_wait.wake_up();
 	}
 }
 
