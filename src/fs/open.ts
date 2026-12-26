@@ -2,10 +2,11 @@
 import type { FSContext } from '@zenfs/core';
 import { fs } from '@zenfs/core';
 import type { Handle } from '@zenfs/core/vfs/file';
-import { fromFD } from '@zenfs/core/vfs/file';
+import { parse } from '@zenfs/core/vfs/flags';
 import * as vfs from '@zenfs/core/vfs/sync';
 import { DevTmpFS } from './devtmpfs.js';
-import { DeviceHandle } from './file.js';
+import { DeviceHandle, fget } from './file.js';
+import { KernelFS } from './kernfs.js';
 import { remove_locks } from './locks.js';
 
 export interface OpenedFile {
@@ -43,7 +44,7 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
  * @returns once the driver has released the file, if this was the last reference to one
  */
 export async function close_file($: FSContext, fd: number): Promise<void> {
-	const handle = fromFD($, fd);
+	const handle = fget($, fd);
 	remove_locks($, handle);
 	fs.closeSync.call($, fd);
 	if (handle instanceof DeviceHandle) await handle.released;

@@ -213,6 +213,13 @@ export class SharedDeviceFile extends OpenDeviceFile {
 	}
 }
 
+/** The open file of a descriptor. @throws EBADF when there isn't one */
+export function fget({ descriptors }: FSContext, fd: number): Handle {
+	const handle = descriptors.get(fd);
+	if (!handle) throw withErrno('EBADF');
+	return handle;
+}
+
 function view_of(buffer: ArrayBufferView, offset: number, length: number): Uint8Array {
 	return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength).subarray(offset, offset + length);
 }

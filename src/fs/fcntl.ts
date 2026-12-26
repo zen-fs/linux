@@ -2,13 +2,12 @@
 import { InodeFlags } from '@zenfs/core';
 import { O_APPEND, O_CREAT, O_DIRECT, O_EXCL, O_NOATIME, O_NOCTTY, O_NONBLOCK, O_TRUNC, S_IFIFO, S_IFMT } from '@zenfs/core/constants';
 import type { Handle } from '@zenfs/core/vfs/file';
-import { fromFD } from '@zenfs/core/vfs/file';
 import * as abi from '@zenfs/linux/uapi/abi';
 import { withErrno } from 'kerium';
 import { Cap, require_capable } from '../capability.js';
 import type { Process } from '../process.js';
 import { thread_of } from '../syscall/table.js';
-import { DeviceHandle } from './file.js';
+import { DeviceHandle, fget } from './file.js';
 import { get_lock, set_lock } from './locks.js';
 
 /** The flags `F_SETFL` can change, i.e. `SETFL_MASK` */
@@ -27,7 +26,7 @@ export function flags_of(handle: Handle): number {
  * `GetLock` leaves its answer in the region.
  */
 export async function fcntl_lock(proc: Process, fd: number, command: abi.FcntlCommand, lock: abi.FlockFields): Promise<number> {
-	const handle = fromFD(proc.context, fd);
+	const handle = fget(proc.context, fd);
 
 	switch (command) {
 		case abi.FcntlCommand.GetLock:
@@ -72,7 +71,7 @@ function set_flags(proc: Process, handle: Handle, wanted: number): void {
 }
 
 export function fcntl(proc: Process, fd: number, command: abi.FcntlCommand, arg: number): number {
-	const handle = fromFD(proc.context, fd);
+	const handle = fget(proc.context, fd);
 
 	switch (command) {
 		case abi.FcntlCommand.Duplicate:

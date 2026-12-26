@@ -29,6 +29,8 @@ import { withErrno } from 'kerium';
 import { packed, struct, types as t } from 'memium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI } from '../../fs/devtmpfs.js';
+import { fget } from '../../fs/file.js';
+import { KernelFS } from '../../fs/kernfs.js';
 import type { ProcessMemory } from '../../mm/nommu.js';
 import { execve } from '../../fs/exec.js';
 import { fork } from '../../fork.js';
@@ -331,7 +333,7 @@ const nothing = (): number => 0;
 const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<SyscallHandler<never>>> = {
 	// Memory
 	SYS_mmap(proc, _address, length, _protection, flags, fd, offset) {
-		const file = flags & MapFlag.Anonymous ? undefined : fromFD(proc.context, fd);
+		const file = flags & MapFlag.Anonymous ? undefined : fget(proc.context, fd);
 		return memory_of(proc).mmap(length, flags, file, offset);
 	},
 	SYS_munmap: (proc, address, length) => memory_of(proc).munmap(address, length),

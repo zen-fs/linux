@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { fromFD } from '@zenfs/core/vfs/file';
 import { maxAddressSize, MessageFlag, ReceivedHeader, SOCK_TYPE_MASK, SocketFlag, write_received } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
+import { fget } from '../fs/file.js';
 import type { Socket } from '../net/socket.js';
 import {
 	sock_accept,
@@ -28,7 +28,7 @@ import { define_syscall, thread_of } from './table.js';
  * @throws ENOTSOCK when it is something else
  */
 function socket_of(proc: Process, fd: number): Socket {
-	const socket = sock_from_file(fromFD(proc.context, fd));
+	const socket = sock_from_file(fget(proc.context, fd));
 	if (!socket) throw withErrno('ENOTSOCK');
 	return socket;
 }

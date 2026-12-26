@@ -4,7 +4,8 @@ import { fs } from '@zenfs/core';
 import { O_DIRECTORY, O_NONBLOCK, O_WRONLY } from '@zenfs/core/constants';
 import type { StatsFs } from '@zenfs/core/node/stats';
 import type { Handle } from '@zenfs/core/vfs/file';
-import { fromFD, toFD } from '@zenfs/core/vfs/file';
+import { toFD } from '@zenfs/core/vfs/file';
+import { chroot, flush } from '@zenfs/core/vfs/shared';
 import { ioctl as ioctlAsync } from '@zenfs/core/vfs/ioctl';
 import * as vfs from '@zenfs/core/vfs/sync';
 import * as xattr from '@zenfs/core/vfs/xattr';
@@ -17,7 +18,7 @@ import { Cap, require_capable } from '../capability.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../fs/devtmpfs.js';
 import type { OpenDeviceFile } from '../fs/file.js';
 import { fcntl, fcntl_lock } from '../fs/fcntl.js';
-import { DeviceHandle } from '../fs/file.js';
+import { DeviceHandle, fget } from '../fs/file.js';
 import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
 import { close_file, open_file } from '../fs/open.js';
@@ -163,7 +164,7 @@ async function read_shown(
 
 /** Read from a descriptor, which is what every way of reading ends up doing @returns how many bytes were read */
 export async function ksys_read(proc: Process, fd: number, into: Uint8Array, position: number): Promise<number> {
-	const handle = fromFD(proc.context, fd);
+	const handle = fget(proc.context, fd);
 	const length = into.byteLength;
 	const start = position < 0 ? undefined : position;
 	if (start !== undefined) assert_seekable(handle);
@@ -201,7 +202,7 @@ define_syscall('read', async (proc, fd, count, position) => {
 });
 
 define_syscall('write', async (proc, fd, data, position) => {
-	const handle = fromFD(proc.context, fd);
+	const handle = fget(proc.context, fd);
 	const start = position < 0 ? undefined : position;
 	if (start !== undefined) assert_seekable(handle);
 
@@ -236,7 +237,7 @@ define_syscall('write', async (proc, fd, data, position) => {
 });
 
 define_syscall('lseek', (proc, fd, offset, whence) => {
-	const handle = fromFD(proc.context, fd);
+	const handle = fget(proc.context, fd);
 	assert_seekable(handle);
 
 	switch (whence) {
@@ -257,10 +258,10 @@ define_syscall('lseek', (proc, fd, offset, whence) => {
 	return handle.position;
 });
 
-define_syscall('ftruncate', (proc, fd, length) => fromFD(proc.context, fd).truncateSync(length));
+define_syscall('ftruncate', (proc, fd, length) => fget(proc.context, fd).truncateSync(length));
 
 function fsync(proc: Process, fd: number): void | Promise<void> {
-	const handle = fromFD(proc.context, fd);
+	const handle = fget(proc.context, fd);
 	return handle instanceof DeviceHandle ? handle.fsync() : handle.syncSync();
 }
 
@@ -281,7 +282,7 @@ define_syscall('dup2', async (proc, oldfd, newfd) => {
 });
 
 async function run_ioctl(proc: Process, fd: number, request: number, argument: unknown): Promise<unknown> {
-	const handle = fromFD(proc.context, fd);
+	const handle = fget(proc.context, fd);
 	const file = handle instanceof DeviceHandle ? handle.file : undefined;
 	const op = file?.find_ioctl(request);
 
@@ -324,7 +325,7 @@ define_syscall('poll', async (proc, fds, timeout) => {
 	const entries = await Promise.all(
 		fds.map(async ({ fd, events }) => {
 			try {
-				const handle = fromFD(proc.context, fd);
+				const handle = fget(proc.context, fd);
 				const file = handle instanceof DeviceHandle ? handle.file : undefined;
 				await file?.opening;
 				return { events: events | EPOLLERR | EPOLLHUP, file, queue: file?.ops.poll_wait?.(file) };
@@ -372,7 +373,7 @@ function stat_path(proc: Process, path: string, lstat: boolean): number {
 define_syscall('stat', (proc, path) => stat_path(proc, path, false));
 define_syscall('lstat', (proc, path) => stat_path(proc, path, true));
 define_syscall('fstat', (proc, fd) => {
-	const { fs, inode } = fromFD(proc.context, fd);
+	const { fs, inode } = fget(proc.context, fd);
 	return give_stat(proc, fs, inode);
 });
 
@@ -400,11 +401,11 @@ function give_statfs(proc: Process, path: string): number {
 }
 
 define_syscall('statfs', (proc, path) => give_statfs(proc, path));
-define_syscall('fstatfs', (proc, fd) => give_statfs(proc, fromFD(proc.context, fd).path));
+define_syscall('fstatfs', (proc, fd) => give_statfs(proc, fget(proc.context, fd).path));
 
 /** Lay out the entries of a directory that haven't been read yet @returns how many bytes they took */
 export function ksys_getdents(proc: Process, fd: number, into: Uint8Array): number {
-	const handle = fromFD(proc.context, fd);
+	const handle = fget(proc.context, fd);
 	const entries = vfs.readdir.call(proc.context, handle.path);
 	const { length, position } = write_dirents(into, entries, handle.position);
 	if (!length && position < entries.length) throw withErrno('EINVAL');
