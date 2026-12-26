@@ -634,6 +634,22 @@ export const enum Whence {
 	End = 2,
 }
 
+export const O_CLOEXEC = 0o2000000;
+
+/** What `fcntl` can do, from `<asm-generic/fcntl.h>` and `<linux/fcntl.h>` */
+export const F_DUPFD = 0,
+	F_GETFD = 1,
+	F_SETFD = 2,
+	F_GETFL = 3,
+	F_SETFL = 4,
+	F_GETLK = 5,
+	F_SETLK = 6,
+	F_SETLKW = 7,
+	F_DUPFD_CLOEXEC = 1030;
+
+/** The one descriptor flag there is */
+export const FD_CLOEXEC = 1;
+
 /**
  * Every syscall, with the types both sides are held to.
  *
@@ -654,6 +670,8 @@ export interface Syscalls {
 	fdatasync(fd: number): number;
 	dup(fd: number): number;
 	dup2(oldfd: number, newfd: number): number;
+	/** @param command an `F_*` */
+	fcntl(fd: number, command: number, arg: number): number;
 	/** Leaves the answer in the region, for a command that has one. See `./ioctl.js` for what each takes and gives. */
 	ioctl(fd: number, request: number, arg: unknown): number;
 

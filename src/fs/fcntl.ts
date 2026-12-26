@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import { InodeFlags } from '@zenfs/core';
+import { O_APPEND, O_CREAT, O_DIRECT, O_EXCL, O_NOATIME, O_NOCTTY, O_NONBLOCK, O_TRUNC, S_IFIFO, S_IFMT } from '@zenfs/core/constants';
+import type { Handle } from '@zenfs/core/vfs/file';
+import { fromFD } from '@zenfs/core/vfs/file';
+import * as abi from '@zenfs/linux/uapi/abi';
+import { withErrno } from 'kerium';
+import { Cap, require_capable } from '../capability.js';
+import type { Process } from '../process.js';
+import { DeviceHandle } from './file.js';
+
+/** The flags `F_SETFL` can change, i.e. `SETFL_MASK` */
+const changeable_flags = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME;
+
+/** The flags that only mean something while a file is being opened */
+const open_flags = O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | abi.O_CLOEXEC;
+
+/** The `O_*` flags of an open file, i.e. `f_flags` */
+export function flags_of(handle: Handle): number {
+	return (handle instanceof DeviceHandle ? handle.file.flags : handle.flag) & ~open_flags;
+}
+
+/** Give a file another descriptor, which is the first free one from `lowest` on */
+function dup_fd(proc: Process, handle: Handle, lowest: number, close_on_exec: boolean): number {
+	if (lowest < 0) throw withErrno('EINVAL');
+
+	const { descriptors } = proc.context;
+	let fd = lowest;
+	while (descriptors.has(fd)) fd++;
+
+	descriptors.set(fd, handle.ref());
+	proc.set_close_on_exec(fd, close_on_exec);
+	return fd;
+}
+
+function set_flags(proc: Process, handle: Handle, wanted: number): void {
+	const { inode } = handle;
+	const flags = flags_of(handle);
+
+	if ((wanted ^ flags) & O_APPEND && inode.flags! & InodeFlags.Append) throw withErrno('EPERM');
+	if (wanted & ~flags & O_NOATIME && proc.context.credentials.euid != inode.uid) require_capable(proc, Cap.FOWNER);
+	if (wanted & O_DIRECT && (inode.mode & S_IFMT) != S_IFIFO) throw withErrno('EINVAL');
+
+	const changed = (wanted & changeable_flags) | (flags & ~changeable_flags);
+	if (changed == flags) return;
+
+	/** @todo Files that aren't devices need core to have a way of changing the flags of a `Handle` */
+	if (!(handle instanceof DeviceHandle)) throw withErrno('ENOTSUP', 'The flags of this file can not be changed');
+	handle.file.flags = changed;
+}
+
+/** @param command an `F_*` */
+export function fcntl(proc: Process, fd: number, command: number, arg: number): number {
+	const handle = fromFD(proc.context, fd);
+
+	switch (command) {
+		case abi.F_DUPFD:
+			return dup_fd(proc, handle, arg, false);
+		case abi.F_DUPFD_CLOEXEC:
+			return dup_fd(proc, handle, arg, true);
+		case abi.F_GETFD:
+			return proc.close_on_exec.has(fd) ? abi.FD_CLOEXEC : 0;
+		case abi.F_SETFD:
+			proc.set_close_on_exec(fd, !!(arg & abi.FD_CLOEXEC));
+			return 0;
+		case abi.F_GETFL:
+			return flags_of(handle);
+		case abi.F_SETFL:
+			set_flags(proc, handle, arg);
+			return 0;
+		default:
+			throw withErrno('EINVAL');
+	}
+}

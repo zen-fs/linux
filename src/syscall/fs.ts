@@ -4,12 +4,12 @@ import { fs } from '@zenfs/core';
 import { O_DIRECTORY, O_NONBLOCK, O_WRONLY } from '@zenfs/core/constants';
 import type { StatsFs } from '@zenfs/core/node/stats';
 import type { Handle } from '@zenfs/core/vfs/file';
-import { dupFD, fromFD, toFD } from '@zenfs/core/vfs/file';
+import { fromFD, toFD } from '@zenfs/core/vfs/file';
 import { ioctl as ioctlAsync } from '@zenfs/core/vfs/ioctl';
 import * as vfs from '@zenfs/core/vfs/sync';
 import * as xattr from '@zenfs/core/vfs/xattr';
 import type { StatFsFields } from '@zenfs/linux/uapi/abi';
-import { capabilityXattr, Ioctl, Stat, StatFs, Whence, write_dirents } from '@zenfs/linux/uapi/abi';
+import { capabilityXattr, F_DUPFD, Ioctl, O_CLOEXEC, Stat, StatFs, Whence, write_dirents } from '@zenfs/linux/uapi/abi';
 import type { IoctlLayout } from '@zenfs/linux/uapi/ioctl';
 import { _IOC_SIZE, ioctl_layout, ioctl_size } from '@zenfs/linux/uapi/ioctl';
 import { withErrno } from 'kerium';
@@ -17,6 +17,7 @@ import { encodeUTF8 } from 'utilium';
 import { Cap, require_capable } from '../capability.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../fs/devtmpfs.js';
 import type { OpenDeviceFile } from '../fs/file.js';
+import { fcntl } from '../fs/fcntl.js';
 import { DeviceHandle } from '../fs/file.js';
 import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
@@ -64,7 +65,9 @@ define_syscall('open', async (proc, path, flags, mode) => {
 		throw error;
 	}
 
-	return toFD(handle, proc.context);
+	const fd = toFD(handle, proc.context);
+	proc.set_close_on_exec(fd, !!(flags & O_CLOEXEC));
+	return fd;
 });
 
 define_syscall('close', (proc, fd) => close_file(proc.context, fd));
@@ -78,7 +81,7 @@ function poll(file: OpenDeviceFile | undefined): number {
 }
 
 /** Sleep until a device is ready for one of `events`, the way `n_tty_read` waits on `read_wait` */
-async function wait_ready(proc: Process, { file, flag }: DeviceHandle, events: number, can_start?: () => boolean): Promise<void> {
+async function wait_ready(proc: Process, { file }: DeviceHandle, events: number, can_start?: () => boolean): Promise<void> {
 	await file.opening;
 
 	const queue = file.ops.poll_wait?.(file);
@@ -86,13 +89,13 @@ async function wait_ready(proc: Process, { file, flag }: DeviceHandle, events: n
 		can_start ? can_start() || !!(poll(file) & (EPOLLERR | EPOLLHUP)) : !!(poll(file) & (events | EPOLLERR | EPOLLHUP));
 
 	if (!queue || ready()) return;
-	if (flag & O_NONBLOCK) throw withErrno('EAGAIN');
+	if (file.flags & O_NONBLOCK) throw withErrno('EAGAIN');
 	await wait_event(queue, ready, proc);
 }
 
 /** Whether an operation failed because something else got to the device first, so a blocking caller has to sleep again */
-function should_retry({ file, flag }: DeviceHandle, error: unknown): boolean {
-	return (error as { code?: string }).code == 'EAGAIN' && !(flag & O_NONBLOCK) && !!file.ops.poll_wait?.(file);
+function should_retry({ file }: DeviceHandle, error: unknown): boolean {
+	return (error as { code?: string }).code == 'EAGAIN' && !(file.flags & O_NONBLOCK) && !!file.ops.poll_wait?.(file);
 }
 
 /** Read from a device, going back to sleep when another reader took what this one was woken for */
@@ -226,7 +229,8 @@ function fsync(proc: Process, fd: number): void | Promise<void> {
 
 define_syscall('fsync', fsync);
 define_syscall('fdatasync', fsync);
-define_syscall('dup', (proc, fd) => dupFD(proc.context, fd));
+define_syscall('dup', (proc, fd) => fcntl(proc, fd, F_DUPFD, 0));
+define_syscall('fcntl', fcntl);
 
 define_syscall('dup2', async (proc, oldfd, newfd) => {
 	if (oldfd == newfd) return newfd;
@@ -234,6 +238,7 @@ define_syscall('dup2', async (proc, oldfd, newfd) => {
 	const handle = fromFD(proc.context, oldfd);
 	const closing = proc.context.descriptors.has(newfd) ? close_file(proc.context, newfd) : undefined;
 	proc.context.descriptors.set(newfd, handle.ref());
+	proc.set_close_on_exec(newfd, false);
 	await closing;
 	return newfd;
 });
@@ -318,7 +323,9 @@ define_syscall('poll', async (proc, fds, timeout) => {
 });
 
 define_syscall('pipe', (proc, flags) => {
-	const [read, write] = create_pipe(proc.context, flags);
+	const ends = create_pipe(proc.context, flags);
+	for (const fd of ends) proc.set_close_on_exec(fd, !!(flags & O_CLOEXEC));
+	const [read, write] = ends;
 
 	const { region } = thread_of(proc);
 	const answer = new DataView(region.buffer, region.byteOffset);

@@ -64,6 +64,11 @@ export function dup2(oldfd: number, newfd: number): number {
 	return syscall('dup2', oldfd, newfd);
 }
 
+/** @param command an `F_*` */
+export function fcntl(fd: number, command: number, arg: number = 0): number {
+	return syscall('fcntl', fd, command, arg);
+}
+
 /**
  * @param arg a value, or the bytes of one
  * @returns what the command answers with, or what it returned when it has no answer

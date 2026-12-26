@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { FSContext } from '@zenfs/core';
 import { boundContexts, defaultContext } from '@zenfs/core';
+import { O_CLOEXEC } from '@zenfs/linux/uapi/abi';
 import { withErrno } from 'kerium';
 import { cap_last, initial_capabilities } from '../capability.js';
 import { initConfig } from '../init.js';
@@ -10,6 +11,7 @@ import { init_uts, set_domainname, set_hostname } from '../uts.js';
 import * as block_dev from './block_dev.js';
 import { sectorSize } from './block_dev.js';
 import * as char_dev from './char_dev.js';
+import { flags_of } from './fcntl.js';
 import type { KFSContents } from './kernfs.js';
 import { KernelFS } from './kernfs.js';
 
@@ -117,7 +119,11 @@ class FdInfoDir extends ProcDir {
 		const handle = this.ctx.descriptors.get(Number(name));
 		if (!handle || !/^\d+$/.test(name)) return;
 
-		return file(() => `pos:\t${handle.position}\nflags:\t0${handle.flag.toString(8)}\nino:\t${handle.inode.ino}\n`);
+		return file(() => {
+			const close_on_exec = processes.get(this.ctx.id)?.close_on_exec.has(Number(name));
+			const flags = flags_of(handle) | (close_on_exec ? O_CLOEXEC : 0);
+			return `pos:\t${handle.position}\nflags:\t0${flags.toString(8)}\nino:\t${handle.inode.ino}\n`;
+		});
 	}
 
 	public keys(): Iterable<string> {

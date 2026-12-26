@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { Errno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
-import { capabilityVersion, CapData, CapHeader } from './abi.js';
+import { capabilityVersion, CapData, CapHeader, F_GETLK, F_SETLK, F_SETLKW } from './abi.js';
 import type { Syscalls } from './abi.js';
 import './asound.js';
 import './hidraw.js';
@@ -256,7 +256,11 @@ export const wali = {
 	SYS_fdatasync: (fd: number) => sys('fdatasync', fd),
 	SYS_dup: (fd: number) => sys('dup', fd),
 	SYS_dup2: (from: number, to: number) => sys('dup2', from, to),
-	SYS_fcntl: (fd: number, cmd: number) => (cmd == 0 ? sys('dup', fd) : 0n),
+	SYS_fcntl: (fd: number, command: number, arg: number) => {
+		// There are no file locks, so nothing is ever in the way of one
+		if (command == F_GETLK || command == F_SETLK || command == F_SETLKW) return 0n;
+		return sys('fcntl', fd, command, arg);
+	},
 	SYS_ioctl: (fd: number, request: number, ptr: number) => {
 		// Wasm hands over an `i32`, so the numbers with the top bit set arrive negative
 		const command = request >>> 0;

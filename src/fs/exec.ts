@@ -6,11 +6,13 @@ import * as xattr from '@zenfs/core/vfs/xattr';
 import type { FileCapabilities } from '@zenfs/linux/uapi/abi';
 import { capabilityXattr, VfsCapData, vfsCapRevision2 } from '@zenfs/linux/uapi/abi';
 import { UV } from 'kerium';
+import { warn } from 'kerium/log';
 import { decodeASCII } from 'utilium';
 import { capabilities_on_exec } from '../capability.js';
 import type { ProcessInit } from '../process.js';
 import { Process } from '../process.js';
 import { Thread } from '../thread.js';
+import { close_file } from './open.js';
 
 export const binPrmBufSize = 256;
 
@@ -92,6 +94,17 @@ export function search_binary_handler(prm: BinPrm): BinFmt {
 	throw UV('ENOEXEC', 'execve', prm.filename);
 }
 
+/** Close what the next program shouldn't have, i.e. `do_close_on_exec` */
+async function close_on_exec(proc: Process): Promise<void> {
+	const { descriptors } = proc.context;
+	const closing = [...proc.close_on_exec].filter(fd => descriptors.has(fd)).map(fd => close_file(proc.context, fd));
+	proc.close_on_exec.clear();
+
+	for (const result of await Promise.allSettled(closing)) {
+		if (result.status == 'rejected') warn(`${proc.comm}: failed to close a descriptor: ${String(result.reason)}`);
+	}
+}
+
 /**
  * Replace what `proc` is running with `path`.
  *
@@ -150,6 +163,10 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 	const data = fs.readFileSync.call<FSContext, [string], Uint8Array>(proc.context, interpreter);
 
 	proc.thread?.kill();
+	proc.thread = undefined;
+
+	await close_on_exec(proc);
+	if (proc.zombie) return;
 
 	proc.thread = new Thread(proc);
 	if (proc.tty) proc.tty.foreground = proc;

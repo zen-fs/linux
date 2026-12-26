@@ -112,6 +112,9 @@ export class Process {
 	 */
 	public readonly sigHandlers = new Map<Signal, Set<SignalHandler>>();
 
+	/** The descriptors `execve` closes. `F_SETFD` changes this. */
+	public readonly close_on_exec = new Set<number>();
+
 	/** A pid is the id of the process' context. */
 	public get pid(): number {
 		return this.context.id;
@@ -141,6 +144,7 @@ export class Process {
 		if (init.parent)
 			for (const [fd, handle] of init.parent.context.descriptors) {
 				this.context.descriptors.set(fd, handle.ref());
+				this.set_close_on_exec(fd, init.parent.close_on_exec.has(fd));
 			}
 		else {
 			const { handle, opening } = open_file(this.context, init.console ?? '/dev/console', { flag: O_RDWR });
@@ -167,6 +171,12 @@ export class Process {
 		if (!fs.statSync.call(this.context, target)!.isDirectory()) throw UV('ENOTDIR', { syscall: 'chdir', path: target });
 		this.context.pwd = target;
 		this.env.PWD = target;
+	}
+
+	/** This has to be called for every new descriptor, since the last one with its number may have been different */
+	public set_close_on_exec(fd: number, close: boolean): void {
+		if (close) this.close_on_exec.add(fd);
+		else this.close_on_exec.delete(fd);
 	}
 
 	/** Ask to be told when a signal arrives, like `sigaction` with a handler. */

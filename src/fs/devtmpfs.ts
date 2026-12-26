@@ -29,7 +29,7 @@ export interface DeviceFile<PrivateData = any> {
 	readonly inode: InodeLike;
 	/** The device number of the node, i.e. `inode.rdev` */
 	readonly devt: DevT;
-	/** The `O_*` flags the file was opened with */
+	/** The `O_*` flags of the file. Some can change while it is open, like `O_NONBLOCK`. */
 	readonly flags: number;
 	/** Whether this is the file that calls which don't go through a syscall share. Those don't say what they opened it for. */
 	readonly shared: boolean;
