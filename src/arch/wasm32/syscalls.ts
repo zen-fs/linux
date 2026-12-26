@@ -19,7 +19,7 @@ import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI } from '../../fs/devtmp
 import type { ProcessMemory } from '../../mm/nommu.js';
 import type { Process } from '../../process.js';
 import { signal_of } from '../../signal.js';
-import { ksys_read } from '../../syscall/fs.js';
+import { ksys_getdents, ksys_read } from '../../syscall/fs.js';
 import type { SyscallHandler, SyscallTable } from '../../syscall/table.js';
 import { ksys, thread_of } from '../../syscall/table.js';
 
@@ -342,7 +342,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_llistxattr: (proc, path, pointer, size) => fill_xattr(proc, pointer, size, 'listxattr', path_of(proc, path), true),
 
 	// Directories and names
-	SYS_getdents64: (proc, fd, pointer, size) => fill_part(proc, pointer, size, 'getdents', fd),
+	SYS_getdents64: (proc, fd, pointer, size) => ksys_getdents(proc, fd, memory_of(proc).range(pointer, size)),
 	SYS_mkdir: (proc, path, mode) => ksys(proc, 'mkdir', path_of(proc, path), mode),
 	SYS_mkdirat: (proc, dirfd, path, mode) => ksys(proc, 'mkdir', path_at(proc, dirfd, path), mode),
 	SYS_rmdir: (proc, path) => ksys(proc, 'rmdir', path_of(proc, path)),

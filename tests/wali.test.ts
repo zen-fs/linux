@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { fs } from '@zenfs/core';
-import { O_RDONLY } from '@zenfs/core/constants';
+import { O_DIRECTORY, O_RDONLY } from '@zenfs/core/constants';
 import { execve, Process, Signal, spawn } from '@zenfs/linux';
-import { MapFlag, MremapFlag } from '@zenfs/linux/uapi/abi';
+import { MapFlag, MremapFlag, read_dirents } from '@zenfs/linux/uapi/abi';
 import { Errno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
@@ -102,6 +102,33 @@ suite('Syscalls', () => {
 			{ name: 'SYS_nonsense', args: [1, 2n] },
 		]);
 		assert.deepEqual(results, [-Errno.EFAULT, -Errno.EFAULT, -Errno.EFAULT, -Errno.ENOSYS]);
+	});
+
+	test('reading a directory', async () => {
+		fs.mkdirSync('/listed', { recursive: true });
+		for (const name of ['one', 'two', 'three']) fs.writeFileSync('/listed/' + name, name);
+
+		const { results, memory } = await run(
+			[
+				{ name: 'SYS_open', args: [scratch, O_DIRECTORY, 0] },
+				{ name: 'SYS_getdents64', args: [opened, 512, 8] },
+				{ name: 'SYS_getdents64', args: [opened, 512, 60] },
+				{ name: 'SYS_getdents64', args: [opened, 600, 400] },
+				{ name: 'SYS_getdents64', args: [opened, 512, 8] },
+			],
+			memory_with({ [scratch]: '/listed' })
+		);
+
+		assert.deepEqual([results[0], results[1], results[4]], [opened, -Errno.EINVAL, 0]);
+		const parts = [memory.subarray(512, 512 + results[2]), memory.subarray(600, 600 + results[3])].map(part => read_dirents(part));
+		assert.ok(parts.every(entries => entries.length));
+		assert.deepEqual(
+			parts
+				.flat()
+				.map(({ name }) => name)
+				.sort(),
+			['one', 'three', 'two']
+		);
 	});
 
 	test('interrupting', async () => {

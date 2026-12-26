@@ -203,19 +203,20 @@ export interface DirentFields {
 
 /**
  * Lay entries out as `linux_dirent64` records, stopping when there is no more room.
- * @returns how many bytes they took
+ * @param position the entry to start with
+ * @returns how many bytes they took, and the entry to continue with
  */
-export function write_dirents(into: Uint8Array, entries: readonly DirentFields[]): number {
+export function write_dirents(into: Uint8Array, entries: readonly DirentFields[], position: number = 0): { length: number; position: number } {
 	let offset = 0;
 
-	for (const entry of entries) {
+	for (const entry of entries.slice(position)) {
 		const name = encodeUTF8(entry.name);
 
 		// The fixed part, the name, its NUL, and enough padding to keep the next record aligned
 		const reclen = Math.ceil((direntNameOffset + name.byteLength + 1) / 8) * 8;
 		if (offset + reclen > into.byteLength) break;
 
-		Object.assign(new Dirent64(into.buffer, into.byteOffset + offset), { ino: entry.ino, off: offset + reclen, reclen, type: entry.type });
+		Object.assign(new Dirent64(into.buffer, into.byteOffset + offset), { ino: entry.ino, off: ++position, reclen, type: entry.type });
 
 		into.set(name, offset + direntNameOffset);
 		into.fill(0, offset + direntNameOffset + name.byteLength, offset + reclen);
@@ -223,7 +224,7 @@ export function write_dirents(into: Uint8Array, entries: readonly DirentFields[]
 		offset += reclen;
 	}
 
-	return offset;
+	return { length: offset, position };
 }
 
 export function read_dirents(from: Uint8Array): DirentFields[] {
@@ -758,7 +759,7 @@ export interface Syscalls {
 	fstatfs(fd: number): number;
 
 	// Directories
-	/** @returns the number of bytes of `linux_dirent64` records left in the region */
+	/** @returns the number of bytes of `linux_dirent64` records left in the region, which is 0 at the end of the directory */
 	getdents(fd: number): number;
 	mkdir(path: string, mode: number): number;
 	rmdir(path: string): number;

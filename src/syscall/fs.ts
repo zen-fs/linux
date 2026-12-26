@@ -388,10 +388,17 @@ function give_statfs(proc: Process, path: string): number {
 define_syscall('statfs', (proc, path) => give_statfs(proc, path));
 define_syscall('fstatfs', (proc, fd) => give_statfs(proc, fromFD(proc.context, fd).path));
 
-define_syscall('getdents', (proc, fd) => {
-	const entries = vfs.readdir.call(proc.context, fromFD(proc.context, fd).path);
-	return thread_of(proc).filled(write_dirents(thread_of(proc).region, entries));
-});
+/** Lay out the entries of a directory that haven't been read yet @returns how many bytes they took */
+export function ksys_getdents(proc: Process, fd: number, into: Uint8Array): number {
+	const handle = fromFD(proc.context, fd);
+	const entries = vfs.readdir.call(proc.context, handle.path);
+	const { length, position } = write_dirents(into, entries, handle.position);
+	if (!length && position < entries.length) throw withErrno('EINVAL');
+	handle.position = position;
+	return length;
+}
+
+define_syscall('getdents', (proc, fd) => thread_of(proc).filled(ksys_getdents(proc, fd, thread_of(proc).region)));
 
 define_syscall('mkdir', (proc, path, mode) => void vfs.mkdir.call(proc.context, path, { mode }));
 define_syscall('rmdir', (proc, path) => fs.rmdirSync.call(proc.context, path));
