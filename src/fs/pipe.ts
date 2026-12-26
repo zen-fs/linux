@@ -102,7 +102,11 @@ function release_end(pipe: Pipe, write: boolean): void {
 }
 
 const read_ops: FileOperations<Pipe> = {
-	read: ({ private_data: pipe }, buffer, start, end) => pipe.take(buffer.subarray(0, end - start)),
+	read({ private_data: pipe }, buffer, start, end) {
+		const into = buffer.subarray(0, end - start);
+		if (into.byteLength && !pipe.readable && pipe.open.write) throw withErrno('EAGAIN');
+		return pipe.take(into);
+	},
 	poll: ({ private_data: pipe }) => (pipe.readable || !pipe.open.write ? EPOLLIN : 0),
 	poll_wait: ({ private_data: pipe }) => pipe.wait,
 	release: ({ private_data: pipe }) => release_end(pipe, false),
@@ -112,6 +116,7 @@ const write_ops: FileOperations<Pipe> = {
 	write({ private_data: pipe }, buffer) {
 		// Nothing left to read it, so the write is pointless and Linux says so rather than buffering
 		if (!pipe.open.read) throw withErrno('EPIPE');
+		if (buffer.byteLength && !pipe.writable) throw withErrno('EAGAIN');
 		return pipe.put(buffer);
 	},
 	poll: ({ private_data: pipe }) => (pipe.writable || !pipe.open.read ? EPOLLOUT : 0),

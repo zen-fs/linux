@@ -98,6 +98,11 @@ async function wait_ready(proc: Process, { file, flag }: DeviceHandle, events: n
 	await wait_event(queue, ready, proc);
 }
 
+/** Whether an operation failed because something else got to the device first, so a blocking caller has to sleep again */
+function should_retry({ file, flag }: DeviceHandle, error: unknown): boolean {
+	return (error as { code?: string }).code == 'EAGAIN' && !(flag & O_NONBLOCK) && !!file.ops.poll_wait?.(file);
+}
+
 /** Read from a device, going back to sleep when another reader took what this one was woken for */
 async function read_device(proc: Process, handle: DeviceHandle, interrupted: () => boolean, buffer: Uint8Array, start?: number): Promise<number> {
 	const { file } = handle;
@@ -114,7 +119,7 @@ async function read_device(proc: Process, handle: DeviceHandle, interrupted: () 
 		try {
 			return await handle.read(buffer, 0, buffer.byteLength, start);
 		} catch (error) {
-			if ((error as { code?: string }).code != 'EAGAIN' || handle.flag & O_NONBLOCK || !file.ops.poll_wait?.(file)) throw error;
+			if (!should_retry(handle, error)) throw error;
 		}
 
 		if (interrupted()) throw withErrno('EINTR');
@@ -148,8 +153,19 @@ define_syscall('write', async (proc, fd, data, position) => {
 		handle.assert_writable();
 		await handle.file.opening;
 		if (!handle.file.ops.write) throw withErrno('EINVAL');
-		await wait_ready(proc, handle, EPOLLOUT);
-		return await handle.write(data, 0, data.byteLength, start);
+		const interrupted = watch_interrupts(proc);
+
+		while (true) {
+			await wait_ready(proc, handle, EPOLLOUT);
+
+			try {
+				return await handle.write(data, 0, data.byteLength, start);
+			} catch (error) {
+				if (!should_retry(handle, error)) throw error;
+			}
+
+			if (interrupted()) throw withErrno('EINTR');
+		}
 	}
 
 	// Storing to an attribute can take as long as it wants

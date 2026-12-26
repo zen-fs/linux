@@ -2,8 +2,9 @@
 import { fs } from '@zenfs/core';
 import { O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY, S_IFCHR } from '@zenfs/core/constants';
 import type { IoctlOps } from '@zenfs/core/internal/ioctl';
-import type { DeviceFile, FileOperations } from '@zenfs/linux';
+import type { DeviceFile, FileOperations, Process } from '@zenfs/linux';
 import { devtmpfs, EPOLLHUP, EPOLLIN, Signal, toDev, WaitQueue } from '@zenfs/linux';
+import { pipeCapacity } from '@zenfs/linux/fs/pipe';
 import { Errno, withErrno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
@@ -271,6 +272,41 @@ suite('Open device files', () => {
 		}
 		for (const { reading } of readings) assert.equal(await reading, 1);
 		assert.deepEqual([...region_of(proc), ...region_of(child)], [1, 2]);
+	});
+});
+
+suite('Contended pipes', () => {
+	async function make_pipe(proc: Process): Promise<[read: number, write: number]> {
+		await syscall(proc, 'pipe', 0);
+		const [read, write] = new Int32Array(region_of(proc).buffer);
+		return [read, write];
+	}
+
+	test('a reader that was too late keeps waiting', async () => {
+		const proc = make_process();
+		const [read, write] = await make_pipe(proc);
+		const child = make_process({ parent: proc });
+		const readings = [proc, child].map(reader => syscall(reader, 'read', read, 1, -1));
+
+		for (let i = 0; i < 2; i++) {
+			await setImmediate();
+			await syscall(proc, 'write', write, new Uint8Array(1), -1);
+		}
+		assert.deepEqual(await Promise.all(readings), [1, 1]);
+	});
+
+	test('a writer that was too late keeps waiting', async () => {
+		const proc = make_process();
+		const [read, write] = await make_pipe(proc);
+		const child = make_process({ parent: proc });
+		await syscall(proc, 'write', write, new Uint8Array(pipeCapacity), -1);
+		const writings = [proc, child].map(writer => syscall(writer, 'write', write, new Uint8Array(1), -1));
+
+		for (let i = 0; i < 2; i++) {
+			await setImmediate();
+			await syscall(proc, 'read', read, 1, -1);
+		}
+		assert.deepEqual(await Promise.all(writings), [1, 1]);
 	});
 });
 
