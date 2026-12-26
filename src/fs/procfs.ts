@@ -14,6 +14,7 @@ import * as block_dev from './block_dev.js';
 import { sectorSize } from './block_dev.js';
 import * as char_dev from './char_dev.js';
 import { flags_of } from './fcntl.js';
+import { DeviceHandle } from './file.js';
 import type { KFSContents } from './kernfs.js';
 import { KernelFS } from './kernfs.js';
 import { get_anon_bdev } from './super.js';
@@ -158,7 +159,8 @@ class FdInfoDir extends ProcDir {
 		return file(() => {
 			const close_on_exec = processes.get(this.ctx.id)?.close_on_exec.has(Number(name));
 			const flags = flags_of(handle) | (close_on_exec ? O_CLOEXEC : 0);
-			return `pos:\t${handle.position}\nflags:\t0${flags.toString(8)}\nino:\t${handle.inode.ino}\n`;
+			const extra = handle instanceof DeviceHandle ? (handle.file.ops.show_fdinfo?.(handle.file) ?? '') : '';
+			return `pos:\t${handle.position}\nflags:\t0${flags.toString(8)}\nino:\t${handle.inode.ino}\n${extra}`;
 		});
 	}
 

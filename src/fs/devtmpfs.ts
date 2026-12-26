@@ -121,6 +121,8 @@ export interface FileOperations<PrivateData = any> {
 	 * @returns what to call once the mapping is gone, i.e. `vm_ops->close`
 	 */
 	mmap?: (file: DeviceFile<PrivateData>, area: DeviceMapping) => void | (() => void);
+	/** Lines for `/proc/<pid>/fdinfo` that are only there for this kind of file */
+	show_fdinfo?: (file: DeviceFile<PrivateData>) => string;
 	/** By command. One with a size of 0 handles every size of it, see `_IOC` in `uapi/ioctl`. */
 	ioctl?: Record<number, DeviceIoctl<PrivateData>>;
 	/** Called for commands that `ioctl` doesn't have, which fail with `ENOTTY` without this */

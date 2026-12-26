@@ -171,9 +171,12 @@ function bind_file(sk: UnixSock, path: string, proc: Process): void {
 	bound_files.set(sk.file.vnode, sk);
 }
 
+/** Whether who sent something matters to a socket, i.e. `unix_may_passcred` */
+const passes_sender = (sk: UnixSock): boolean => sk.pass_credentials || sk.pass_pidfd;
+
 /** Give a socket a name if others need to know where to answer, i.e. `unix_autobind` */
 function autobind(sk: UnixSock): void {
-	if (sk.address || !sk.pass_credentials) return;
+	if (sk.address || !passes_sender(sk)) return;
 
 	while (!sk.address) {
 		const number = crypto.getRandomValues(new Uint32Array(1))[0] & 0xfffff;
@@ -314,6 +317,7 @@ function control_of(sk: UnixSock, packet: UnixPacket, peeking: boolean): Control
 	return {
 		files: peeking ? files.map(file => file.ref()) : files.splice(0),
 		credentials: sk.pass_credentials ? credentials : undefined,
+		process: sk.pass_pidfd ? credentials?.process : undefined,
 		timestamp: sk.timestamps ? timestamp : undefined,
 	};
 }
@@ -363,7 +367,7 @@ async function receive_stream(sk: UnixSock, length: number, flags: number, proc?
 
 	/** @returns whether what came next can't be received at once with it */
 	const take = (packet: UnixPacket): boolean => {
-		if (first && sk.pass_credentials && !same_sender(first, packet)) return true;
+		if (first && passes_sender(sk) && !same_sender(first, packet)) return true;
 		if (first && packet.files.length) return true;
 		if (!first) scm = control_of(sk, packet, peeking);
 		first ??= packet;
@@ -447,7 +451,12 @@ async function connect_stream(sk: UnixSock, address: Uint8Array, flags: number, 
 	const embryo = new UnixSock(accepted, 0);
 	accepted.sk = embryo;
 
-	Object.assign(embryo, { address: other.address, pass_credentials: other.pass_credentials, peer_credentials: credentials_of(proc) });
+	Object.assign(embryo, {
+		address: other.address,
+		pass_credentials: other.pass_credentials,
+		pass_pidfd: other.pass_pidfd,
+		peer_credentials: credentials_of(proc),
+	});
 	embryo.peer_groups = proc?.context.credentials.groups ?? [];
 	sk.peer_credentials = other.peer_credentials;
 	sk.peer_groups = other.peer_groups;

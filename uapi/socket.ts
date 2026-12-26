@@ -88,6 +88,10 @@ export enum SocketOption {
 	PeerGroups = 59,
 	ReceiveTimeoutNew = 66,
 	SendTimeoutNew = 67,
+	/** Whether to give a descriptor for the process that sent something */
+	PassPidfd = 76,
+	/** A descriptor for the process on the other end */
+	PeerPidfd = 77,
 }
 
 /** The size of a `struct sockaddr_storage`, which no address is bigger than */
@@ -107,9 +111,9 @@ export function timeval_bytes(time: number): Uint8Array {
 /** `struct ucred` */
 export class UserCredentials extends struct('ucred', { pid: t.int32, uid: t.uint32, gid: t.uint32 }) {}
 
-export function credentials_bytes(credentials: { pid: number; uid: number; gid: number }): Uint8Array {
+export function credentials_bytes({ pid, uid, gid }: { pid: number; uid: number; gid: number }): Uint8Array {
 	const ucred = new UserCredentials(new ArrayBuffer(UserCredentials.size));
-	Object.assign(ucred, credentials);
+	Object.assign(ucred, { pid, uid, gid });
 	return new Uint8Array(ucred.buffer);
 }
 
@@ -119,6 +123,8 @@ export enum ControlType {
 	Rights = 1,
 	/** Who sent the data, as `UserCredentials` */
 	Credentials = 2,
+	/** A descriptor for the process that sent the data */
+	Pidfd = 4,
 	/** When the data was sent, as a `Timeval` */
 	Timestamp = 29,
 }

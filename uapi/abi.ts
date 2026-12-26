@@ -7,6 +7,7 @@ import type { Type } from 'memium';
 import { array, FieldBuilder, packed, primitive, registerType, struct, types as t } from 'memium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
 import type { EpollEventFields, EpollOp } from './event.js';
+import type { ChildCode } from './signal.js';
 import type { Message } from './socket.js';
 
 /**
@@ -683,9 +684,30 @@ export enum WaitOption {
 	NoHang = 1,
 	/** Children that were stopped count too */
 	Untraced = 2,
+	/** Children that exited count, which `wait4` always has */
+	Exited = 4,
 	/** Children that were continued count too */
 	Continued = 8,
+	/** Leave the child as it is, so that it can be waited for again */
+	NoWait = 0x1000000,
 }
+
+/** Which children `waitid` waits for, i.e. `P_*` */
+export enum WaitTarget {
+	All = 0,
+	Process = 1,
+	Group = 2,
+	Descriptor = 3,
+}
+
+/** What happened to a child */
+export class WaitInfo extends struct('waitid_info', {
+	pid: t.int32,
+	uid: t.uint32,
+	cause: t.int32.$type<ChildCode>(),
+	/** An exit code or a signal */
+	status: t.int32,
+}) {}
 
 /** Flags of `mmap` */
 export enum MapFlag {
@@ -966,6 +988,20 @@ export interface Syscalls {
 	execve(path: string, argv: string[], env: Record<string, string>): number;
 	/** Block until a child exits. Without a pid, until any child does. @returns its exit code */
 	wait(pid: number): number;
+	/**
+	 * Leaves a `WaitInfo` in the region
+	 * @param id a pid, a process group, or a descriptor
+	 * @param options some of `WaitOption`
+	 * @returns 0 when nothing happened and `options` has `NoHang`, or 1
+	 */
+	waitid(target: WaitTarget, id: number, options: number): number;
+
+	// Descriptors for processes
+	/** @param flags some of `OpenFlag` in `./pidfd.js` */
+	pidfd_open(pid: number, flags: number): number;
+	/** @param flags one of `SignalFlag` in `./pidfd.js` */
+	pidfd_send_signal(fd: number, signal: number, flags: number): number;
+	pidfd_getfd(fd: number, target: number, flags: number): number;
 
 	// Signals
 	kill(pid: number, signal: number): number;

@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** The process and signal syscalls */
-import { CapData, UtsName } from '@zenfs/linux/uapi/abi';
+import { O_NONBLOCK } from '@zenfs/core/constants';
+import { CapData, UtsName, WaitInfo, WaitOption, WaitTarget } from '@zenfs/linux/uapi/abi';
+import { ChildCode } from '@zenfs/linux/uapi/signal';
 import { withErrno } from 'kerium';
 import { Cap, cap_set, require_capable } from '../capability.js';
 import { execve, spawn } from '../fs/exec.js';
-import type { Process } from '../process.js';
-import { kill, processes } from '../process.js';
-import { signal_of } from '../signal.js';
+import { flags_of } from '../fs/fcntl.js';
+import { fget } from '../fs/file.js';
+import { pidfd_getfd, pidfd_open, pidfd_process, pidfd_send_signal } from '../fs/pidfs.js';
+import type { ChildEvent, Process } from '../process.js';
+import { kill, processes, wait_clone_options } from '../process.js';
+import { Signal, signal_of } from '../signal.js';
 import { init_uts, set_domainname, set_hostname } from '../uts.js';
 import { give_setting } from './event.js';
 import { define_syscall, thread_of } from './table.js';
@@ -37,6 +42,60 @@ define_syscall('execve', async (proc, path, argv, env) => {
 });
 
 define_syscall('wait', (proc, pid) => proc.wait(pid));
+
+/** What a wait status says, i.e. `struct waitid_info` */
+function wait_info({ child, status }: ChildEvent): { cause: ChildCode; status: number } {
+	if (child.dead) return child.killed_by ? { cause: ChildCode.Killed, status: child.killed_by } : { cause: ChildCode.Exited, status: status >> 8 };
+	return status == 0xffff ? { cause: ChildCode.Continued, status: Signal.CONT } : { cause: ChildCode.Stopped, status: status >> 8 };
+}
+
+const waitid_options = WaitOption.NoHang | WaitOption.Untraced | WaitOption.Exited | WaitOption.Continued | WaitOption.NoWait;
+
+/** Find out which children to wait for, i.e. `kernel_waitid_prepare` */
+function waitid_target(proc: Process, target: WaitTarget, id: number): { matches: (child: Process) => boolean; nowait?: boolean } {
+	switch (target) {
+		case WaitTarget.All:
+			return { matches: () => true };
+		case WaitTarget.Process:
+			if (id <= 0) throw withErrno('EINVAL');
+			return { matches: ({ pid }) => pid == id };
+		case WaitTarget.Group: {
+			if (id < 0) throw withErrno('EINVAL');
+			const group = id || proc.pgid;
+			return { matches: ({ pgid }) => pgid == group };
+		}
+		case WaitTarget.Descriptor: {
+			if (id < 0) throw withErrno('EINVAL');
+			const handle = fget(proc.context, id);
+			const found = pidfd_process(handle);
+			return { matches: child => child === found, nowait: !!(flags_of(handle) & O_NONBLOCK) };
+		}
+		default:
+			throw withErrno('EINVAL');
+	}
+}
+
+define_syscall('waitid', async (proc, target, id, options) => {
+	if (options & ~(waitid_options | wait_clone_options)) throw withErrno('EINVAL');
+	if (!(options & (WaitOption.Exited | WaitOption.Untraced | WaitOption.Continued))) throw withErrno('EINVAL');
+
+	const { matches, nowait } = waitid_target(proc, target, id);
+	const event = await proc.wait_for_child(matches, nowait ? options | WaitOption.NoHang : options);
+	if (!event) {
+		if (options & WaitOption.NoHang) return 0;
+		throw withErrno('EAGAIN');
+	}
+
+	const { pid, context } = event.child;
+	const { region } = thread_of(proc);
+	Object.assign(new WaitInfo(region.buffer, region.byteOffset), { pid, uid: context.credentials.uid, ...wait_info(event) });
+	thread_of(proc).filled(WaitInfo.size);
+	return 1;
+});
+
+define_syscall('pidfd_open', pidfd_open);
+define_syscall('pidfd_send_signal', (proc, fd, signal, flags) => pidfd_send_signal(proc, fd, signal, undefined, flags));
+define_syscall('pidfd_getfd', pidfd_getfd);
 
 define_syscall('setitimer', (proc, which, value, interval) => give_setting(proc, proc.setitimer(which, value, interval)));
 

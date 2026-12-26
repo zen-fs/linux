@@ -8,6 +8,7 @@ import type { WaitQueue } from '../../wait.js';
 import { wait_event_any } from '../../wait.js';
 import type { Socket } from '../socket.js';
 import type { SocketCredentials } from './scm.js';
+import { pidfd_create } from '../../fs/pidfs.js';
 import { no_credentials } from './scm.js';
 
 /** Which ways a socket has been shut down, i.e. `RCV_SHUTDOWN` and `SEND_SHUTDOWN` */
@@ -47,6 +48,9 @@ export abstract class Sock {
 
 	/** Whether to say who sent something, i.e. `SO_PASSCRED` */
 	public pass_credentials: boolean = false;
+
+	/** Whether to give a descriptor for what sent something, i.e. `SO_PASSPIDFD` */
+	public pass_pidfd: boolean = false;
 
 	/** Whether to say when something was sent, i.e. `SO_TIMESTAMP` */
 	public timestamps: boolean = false;
@@ -153,8 +157,8 @@ function read_timeout(value: Uint8Array): number {
 	return sec || usec ? sec * 1000 + Math.ceil(usec / 1000) : -1;
 }
 
-/** Get an option at the `SOL_SOCKET` level */
-export function sk_getsockopt(sk: Sock, option: abi.SocketOption): Uint8Array {
+/** Get an option at the `SOL_SOCKET` level @param length how much room there is for it */
+export function sk_getsockopt(sk: Sock, option: abi.SocketOption, length: number, proc?: Process): Uint8Array {
 	switch (option) {
 		case abi.SocketOption.ReuseAddress:
 			return int_bytes(Number(sk.reuse));
@@ -166,6 +170,12 @@ export function sk_getsockopt(sk: Sock, option: abi.SocketOption): Uint8Array {
 			return int_bytes(sk.family);
 		case abi.SocketOption.PassCredentials:
 			return int_bytes(Number(sk.pass_credentials));
+		case abi.SocketOption.PassPidfd:
+			return int_bytes(Number(sk.pass_pidfd));
+		case abi.SocketOption.PeerPidfd:
+			if (length < 4) throw withErrno('EINVAL');
+			if (!proc || !sk.peer_credentials.process) throw withErrno('ENODATA');
+			return int_bytes(pidfd_create(proc, sk.peer_credentials.process));
 		case abi.SocketOption.PeerCredentials:
 			return abi.credentials_bytes(sk.peer_credentials);
 		case abi.SocketOption.PeerGroups:
@@ -206,6 +216,9 @@ export function sk_setsockopt(sk: Sock, option: abi.SocketOption, value: Uint8Ar
 			break;
 		case abi.SocketOption.PassCredentials:
 			sk.pass_credentials = !!int;
+			break;
+		case abi.SocketOption.PassPidfd:
+			sk.pass_pidfd = !!int;
 			break;
 		case abi.SocketOption.TimestampOld:
 			sk.timestamps = !!int;

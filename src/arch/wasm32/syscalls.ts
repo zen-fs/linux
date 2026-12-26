@@ -26,6 +26,7 @@ import {
 	SignalMaskCommand,
 	Stat,
 	ulong,
+	WaitInfo,
 } from '@zenfs/linux/uapi/abi';
 import { EpollEvent, EpollOp, TimerFlag } from '@zenfs/linux/uapi/event';
 import type { GuestMemory } from '@zenfs/linux/uapi/ioctl';
@@ -43,6 +44,7 @@ import { epoll_wait } from '../../fs/eventpoll.js';
 import { fget } from '../../fs/file.js';
 import { AnsweredError } from '../../fs/ioctl.js';
 import { KernelFS } from '../../fs/kernfs.js';
+import { pidfd_send_signal } from '../../fs/pidfs.js';
 import { timerfd_gettime, timerfd_settime } from '../../fs/timerfd.js';
 import type { ProcessMemory } from '../../mm/nommu.js';
 import { execve } from '../../fs/exec.js';
@@ -1063,6 +1065,26 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		if (status_pointer) memory.write(status_pointer, new Uint8Array(new Int32Array([result.status]).buffer));
 		if (usage) memory.range(usage, rusage_size).fill(0);
 		return result.child.pid;
+	},
+	async SYS_waitid(proc, target, id, pointer, options, usage) {
+		const memory = memory_of(proc);
+		const found = await ksys(proc, 'waitid', target, id, options);
+		if (found && usage) memory.range(usage, rusage_size).fill(0);
+		if (!pointer) return 0;
+
+		const { answer } = thread_of(proc);
+		const { cause = 0, pid = 0, uid = 0, status = 0 } = found ? new WaitInfo(answer.slice().buffer) : {};
+		Object.assign(memory.struct(SigInfo, pointer), { signo: found ? Signal.CHLD : 0, errno: 0, code: cause, pid, uid, value: status });
+		return 0;
+	},
+	SYS_pidfd_open: (proc, pid, flags) => ksys(proc, 'pidfd_open', pid, flags),
+	SYS_pidfd_getfd: (proc, fd, target, flags) => ksys(proc, 'pidfd_getfd', fd, target, flags),
+	SYS_pidfd_send_signal(proc, fd, signal, pointer, flags) {
+		if (!pointer) return ksys(proc, 'pidfd_send_signal', fd, signal, flags);
+		const { signo, code, pid, uid, value } = memory_of(proc).struct(SigInfo, pointer);
+		if (signo != signal) throw withErrno('EINVAL');
+		pidfd_send_signal(proc, fd, signal, { code, pid, uid, value }, flags);
+		return 0;
 	},
 	SYS_nanosleep: (proc, pointer, remaining) => sleep(proc, time_of(memory_of(proc).struct(Timespec, pointer)), remaining),
 	SYS_clock_nanosleep(proc, clock, flags, pointer, remaining) {

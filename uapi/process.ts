@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** The process and signal syscalls */
-import type { CapFields } from './abi.js';
-import { CapData, UtsName } from './abi.js';
+import type { CapFields, WaitTarget } from './abi.js';
+import { CapData, UtsName, WaitInfo } from './abi.js';
 import { copyOut, init, syscall } from './base.js';
 
 export { off_signal, on_signal, ready, type SignalHandler } from './base.js';
@@ -67,6 +67,28 @@ export function execve(path: string, argv: string[] = [path], env: Record<string
  */
 export function wait(pid: number = -1): number {
 	return syscall('wait', pid);
+}
+
+/**
+ * Wait for something to happen to a child.
+ * @param id a pid, a process group, or a descriptor
+ * @param options some of `WaitOption`
+ * @returns nothing when nothing did and `options` has `NoHang`
+ */
+export function waitid(target: WaitTarget, id: number, options: number): WaitInfo | undefined {
+	return syscall('waitid', target, id, options) ? copyOut(WaitInfo) : undefined;
+}
+
+export function pidfd_open(pid: number, flags: number = 0): number {
+	return syscall('pidfd_open', pid, flags);
+}
+
+export function pidfd_send_signal(fd: number, signal: number, flags: number = 0): void {
+	syscall('pidfd_send_signal', fd, signal, flags);
+}
+
+export function pidfd_getfd(fd: number, target: number): number {
+	return syscall('pidfd_getfd', fd, target, 0);
 }
 
 export function kill(pid: number, signal: number): void {

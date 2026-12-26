@@ -200,9 +200,9 @@ export async function sock_shutdown(socket: Socket, how: ShutdownMode): Promise<
 }
 
 /** @param length how much room there is for the value */
-export function sock_getsockopt(socket: Socket, level: number, option: number, length: number): Uint8Array {
+export function sock_getsockopt(socket: Socket, level: number, option: number, length: number, proc?: Process): Uint8Array {
 	if (length < 0) throw withErrno('EINVAL');
-	const value = level == SOL_SOCKET ? sk_getsockopt(socket.sk, option) : operation(socket, 'getsockopt')(socket, level, option);
+	const value = level == SOL_SOCKET ? sk_getsockopt(socket.sk, option, length, proc) : operation(socket, 'getsockopt')(socket, level, option);
 	return value.subarray(0, length);
 }
 

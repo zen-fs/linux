@@ -294,4 +294,34 @@ suite('Control data', () => {
 		assert.equal(await forged({ pid: 1, uid: 5, gid: 0 }), -Errno.EPERM);
 		assert.equal(await forged({ pid: child.pid, uid: 0, gid: 0 }), -Errno.EPERM);
 	});
+
+	test('descriptors for processes', async () => {
+		const [first, second] = await pair(SocketType.Datagram);
+		const enable = new Uint8Array(new Int32Array([1]).buffer);
+		await syscall(proc, 'setsockopt', second, SOL_SOCKET, SocketOption.PassPidfd, enable);
+		const child = make_process({ parent: proc });
+		await syscall(child, 'sendmsg', first, { data: Uint8Array.of(1) }, 0);
+		child.exit(0);
+		await syscall(proc, 'wait', child.pid);
+
+		const pid_of = (fd: number): string => fs.readFileSync(`/proc/${proc.pid}/fdinfo/${fd}`, 'utf8').split('\n')[3];
+
+		// Even the one that is gone has one
+		const message = await receive(second, 10, 0, 100);
+		assert.ok(typeof message == 'object');
+		const [{ type, data }] = read_control(message.control);
+		assert.equal(type, ControlType.Pidfd);
+		assert.equal(pid_of(new Int32Array(data.slice().buffer)[0]), 'Pid:\t-1');
+
+		await syscall(proc, 'sendmsg', first, { data: Uint8Array.of(1) }, 0);
+		const truncated = await receive(second, 10, 0, 16);
+		assert.ok(typeof truncated == 'object');
+		assert.equal(truncated.flags, MessageFlag.ControlTruncated);
+
+		assert.equal(await syscall(proc, 'getsockopt', first, SOL_SOCKET, SocketOption.PeerPidfd, 4), 0);
+		assert.equal(pid_of(new Int32Array(region_of(proc).buffer)[0]), `Pid:\t${proc.pid}`);
+		assert.equal(await syscall(proc, 'getsockopt', first, SOL_SOCKET, SocketOption.PeerPidfd, 2), -Errno.EINVAL);
+		const alone = await syscall(proc, 'socket', Unix, SocketType.Stream, 0);
+		assert.equal(await syscall(proc, 'getsockopt', alone, SOL_SOCKET, SocketOption.PeerPidfd, 4), -Errno.ENODATA);
+	});
 });

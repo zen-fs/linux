@@ -61,6 +61,16 @@ export function comm_of(path: string): string {
 	return path.slice(path.lastIndexOf('/') + 1).slice(0, comm_size - 1);
 }
 
+/** `__WNOTHREAD`, `__WALL` and `__WCLONE`, which make no difference without threads */
+export const wait_clone_options = 0xe0000000;
+
+/** Something that happened to a child */
+export interface ChildEvent {
+	readonly child: Process;
+	/** A wait status */
+	readonly status: number;
+}
+
 const kIsProcessExit = Symbol('process.exit');
 
 /** A process, basically the same as `struct task_struct` */
@@ -110,11 +120,22 @@ export class Process {
 	public readonly exited: Promise<number> = this._exited.promise;
 
 	/** Whether everything the process had is released too, which is when it can be waited for, i.e. `exit_state` */
-	protected dead: boolean = false;
+	public dead: boolean = false;
+
+	/** Whether the process has been waited for, so nothing is left of it */
+	public reaped: boolean = false;
+
+	/** Woken when the process has exited, and when it has been waited for, i.e. `wait_pidfd` */
+	public readonly exit_wait = new WaitQueue();
 
 	/** Whether the process has stopped but not yet been waited for */
 	public get zombie(): boolean {
 		return this.code !== undefined;
+	}
+
+	/** How the process ended, as a wait status */
+	public get wait_status(): number {
+		return this.killed_by ?? ((this.code ?? 0) & 0xff) << 8;
 	}
 
 	/** Whatever forked this process, or whatever adopted it once that exited. */
@@ -542,13 +563,14 @@ export class Process {
 	protected notify_parent(): void {
 		this.dead = true;
 		this._exited.resolve(this.code!);
+		this.exit_wait.wake_up();
 
 		const { parent } = this;
 		if (!parent) return;
 
 		const unwanted = parent.ignored.has(Signal.CHLD) || !!((parent.actions.get(Signal.CHLD)?.flags ?? 0) & SignalActionFlag.NoChildWait);
 		const { killed_by } = this;
-		if (killed_by) parent.kill(Signal.CHLD, this.info(default_action(killed_by) == 'core' ? ChildCode.Dumped : ChildCode.Killed, killed_by));
+		if (killed_by) parent.kill(Signal.CHLD, this.info(ChildCode.Killed, killed_by));
 		else parent.kill(Signal.CHLD, this.info(ChildCode.Exited, this.code! & 0xff));
 		if (unwanted) this.reap();
 		parent.child_wait.wake_up();
@@ -562,33 +584,36 @@ export class Process {
 		this.parent = undefined;
 		processes.delete(this.pid);
 		if (this.context !== defaultContext) boundContexts.delete(this.pid);
+		this.reaped = true;
+		this.exit_wait.wake_up();
 	}
 
 	/**
 	 * Wait for something to happen to a child, i.e. `do_wait`.
-	 * @param pid which child, 0 for the ones in the same process group, -1 for any, or the negated id of a process group
+	 * @param matches which children
+	 * @param options some of `WaitOption`
 	 * @returns nothing when that would mean waiting and `options` has `NoHang`
 	 * @throws ECHILD when there is no such child
 	 */
-	public async wait_child(pid: number, options: number = 0): Promise<{ child: Process; status: number } | undefined> {
-		const pgid = pid ? -pid : this.pgid;
-		let found: { child: Process; status: number } | undefined;
+	public async wait_for_child(matches: (child: Process) => boolean, options: number): Promise<ChildEvent | undefined> {
+		let found: ChildEvent | undefined;
 
 		const find = (): boolean => {
-			const children = [...this.children].filter(child => pid == -1 || (pid > 0 ? child.pid == pid : child.pgid == pgid));
+			const children = [...this.children].filter(matches);
 			if (!children.length) throw withErrno('ECHILD');
 
 			for (const child of children) {
-				const { job_status, dead, killed_by, code } = child;
+				const { job_status, dead, wait_status } = child;
 
 				if (dead) {
-					child.reap();
-					found = { child, status: killed_by ?? (code! & 0xff) << 8 };
+					if (!(options & WaitOption.Exited)) continue;
+					if (!(options & WaitOption.NoWait)) child.reap();
+					found = { child, status: wait_status };
 					return true;
 				}
 
 				if (job_status === undefined || !(options & (job_status == 0xffff ? WaitOption.Continued : WaitOption.Untraced))) continue;
-				child.job_status = undefined;
+				if (!(options & WaitOption.NoWait)) child.job_status = undefined;
 				found = { child, status: job_status };
 				return true;
 			}
@@ -598,6 +623,18 @@ export class Process {
 
 		await wait_event_any([this.child_wait], find, this, options & WaitOption.NoHang ? 0 : -1);
 		return found;
+	}
+
+	/**
+	 * Wait for something to happen to a child, i.e. `kernel_wait4`.
+	 * @param pid which child, 0 for the ones in the same process group, -1 for any, or the negated id of a process group
+	 * @returns nothing when that would mean waiting and `options` has `NoHang`
+	 * @throws ECHILD when there is no such child
+	 */
+	public async wait_child(pid: number, options: number = 0): Promise<ChildEvent | undefined> {
+		if (options & ~(WaitOption.NoHang | WaitOption.Untraced | WaitOption.Continued | wait_clone_options)) throw withErrno('EINVAL');
+		const pgid = pid ? -pid : this.pgid;
+		return await this.wait_for_child(child => pid == -1 || (pid > 0 ? child.pid == pid : child.pgid == pgid), options | WaitOption.Exited);
 	}
 
 	/**

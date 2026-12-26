@@ -114,7 +114,7 @@ define_syscall('recvmsg', async (proc, fd, length, controllen, flags) => {
 define_syscall('shutdown', (proc, fd, how) => sock_shutdown(socket_of(proc, fd), how));
 
 define_syscall('getsockopt', (proc, fd, level, option, length) => {
-	thread_of(proc).put(sock_getsockopt(socket_of(proc, fd), level, option, length));
+	thread_of(proc).put(sock_getsockopt(socket_of(proc, fd), level, option, length, proc));
 	return 0;
 });
 
