@@ -209,7 +209,7 @@ export class UsbfsIsoPacket extends struct('usbdevfs_iso_packet_desc', {
 
 /** `struct usbdevfs_urb`, which {@link UsbfsIsoPacket}s follow for an isochronous transfer */
 export class UsbfsUrb extends struct('usbdevfs_urb', {
-	type: t.uint8,
+	type: t.uint8.$type<UsbfsUrbType>(),
 	endpoint: t.uint8,
 	status: t.int32,
 	flags: t.uint32,
