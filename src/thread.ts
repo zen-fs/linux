@@ -213,8 +213,11 @@ export class Thread {
 
 		const value = await dispatch(this.proc, name, args);
 
+		// Nothing can return to a thread that exited or was replaced
+		if (!this.host) return;
+
 		if (!sync) {
-			this.host?.post({ $: 'return', id, value, region: this.region.slice(0, this.control.length) });
+			this.host.post({ $: 'return', id, value, region: this.region.slice(0, this.control.length) });
 			return;
 		}
 
