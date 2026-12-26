@@ -43,6 +43,7 @@
 		"build": "tsc -b",
 		"test": "npx zenfs-test -abcf",
 		"test:browser": "node tests/browser/run.ts",
+		"wc": "wc -l $(git ls-files |  grep -v package-lock.json | grep -vi 'license.md' | grep -v 'tests/') | sort -h",
 		"prepublishOnly": "npm run build"
 	},
 	"devDependencies": {
