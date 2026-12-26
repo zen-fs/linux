@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Usage: node tests/browser/run.ts <command of a Chromium-based browser or Firefox> [test file...]
+// Tests in here that need a browser end in `.browser.ts`, which keeps Node from running them.
 import { wasm_entry } from '@zenfs/linux/arch/wasm32/entry';
 import { pcm_worklet } from '@zenfs/linux/sound/webaudio/entry';
 import { build } from 'esbuild';
@@ -26,7 +27,7 @@ if (!browser) {
 }
 
 const tests = join(import.meta.dirname, '..');
-const all = globSync(['*.test.ts', 'browser/*.test.ts'], { cwd: tests }).sort();
+const all = globSync(['*.test.ts', 'browser/*.{test,browser}.ts'], { cwd: tests }).sort();
 const files = (only.length ? only.map(path => relative(tests, path)) : all).map(file => file.slice(0, -'.ts'.length));
 
 const { outputFiles } = await build({
