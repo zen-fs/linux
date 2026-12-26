@@ -12,11 +12,13 @@ So a driver only has to implement `write`, and call `TTY.receive` when someone t
 
 ## Drivers
 
-| Driver           | Node                       | Backed by                           |
-| ---------------- | -------------------------- | ----------------------------------- |
-| `console` (4:64) | `/dev/console0`            | the host's `process.stdout`/`stdin` |
-| `xterm` (4:192+) | `/dev/xterm<n>`            | an xterm.js `Terminal`              |
-| `tty` (5:0, 5:1) | `/dev/tty`, `/dev/console` | whichever terminal is the console   |
+| Driver              | Node                       | Backed by                           |
+| ------------------- | -------------------------- | ----------------------------------- |
+| `console` (dynamic) | `/dev/console0`            | the host's `process.stdout`/`stdin` |
+| `xterm` (4:192+)    | `/dev/xterm<n>`            | an xterm.js `Terminal`              |
+| `tty` (5:0, 5:1)    | `/dev/tty`, `/dev/console` | whichever terminal is the console   |
+
+A driver with a `major` of 0 has one allocated when it registers. 4:64 to 4:191 are left for `/dev/ttyS<n>`.
 
 On Node the host's streams are found on their own, the way a driver probes for hardware.
 In a browser there is nothing to find, so an xterm.js terminal has to be handed over:

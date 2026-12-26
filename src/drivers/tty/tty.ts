@@ -350,6 +350,7 @@ export interface TTYDriverInit extends Partial<
 	Pick<TTYDriver, 'name_base' | 'minor_start' | 'lines' | 'type' | 'subtype' | 'init_termios' | 'owner'>
 > {
 	name: string;
+	/** 0 to have one allocated when the driver registers */
 	major: number;
 	ops: TTYOperations;
 }
@@ -359,7 +360,8 @@ export interface TTYDriverInit extends Partial<
  */
 export class TTYDriver {
 	public readonly name!: string;
-	public readonly major!: number;
+	/** 0 while there isn't one yet, for a driver that has it allocated when it registers */
+	public major!: number;
 	public readonly ops!: TTYOperations;
 
 	/** The number the driver starts counting names from, e.g. 1 for `/dev/ttyS1` being line 0 */
@@ -382,12 +384,15 @@ export class TTYDriver {
 	/** The lines that have been created, by index */
 	public readonly ttys = new Map<number, TTY>();
 
+	protected readonly dynamic_major: boolean;
+
 	/** Only set while the driver is registered */
 	protected cdev?: CharDevice;
 
 	public constructor(init: TTYDriverInit) {
-		if (!init.name || !init.major || !init.ops) throw withErrno('EINVAL');
+		if (!init.name || init.major === undefined || !init.ops) throw withErrno('EINVAL');
 		Object.assign(this, init);
+		this.dynamic_major = !init.major;
 
 		this.fops.ioctl = {};
 		for (const [command, op] of Object.entries({ ...this.ops.ioctl, ...tty_ioctls }))
@@ -433,9 +438,10 @@ export class TTYDriver {
 	public register(): void {
 		if (this.cdev) throw withErrno('EBUSY');
 
-		const dev_t = { major: this.major, minor: this.minor_start };
+		if (this.dynamic_major) this.major = char_dev.alloc_region(this.minor_start, this.lines, this.name).major;
+		else char_dev.register_region({ major: this.major, minor: this.minor_start }, this.lines, this.name);
 
-		char_dev.register_region(dev_t, this.lines, this.name);
+		const dev_t = { major: this.major, minor: this.minor_start };
 
 		this.cdev = new CharDevice(this.fops, this.owner);
 
@@ -443,6 +449,7 @@ export class TTYDriver {
 			this.cdev.add(dev_t, this.lines);
 		} catch (e) {
 			char_dev.unregister_region(dev_t, this.lines);
+			if (this.dynamic_major) this.major = 0;
 			delete this.cdev;
 			throw e;
 		}
@@ -462,6 +469,7 @@ export class TTYDriver {
 		delete this.cdev;
 
 		char_dev.unregister_region({ major: this.major, minor: this.minor_start }, this.lines);
+		if (this.dynamic_major) this.major = 0;
 	}
 
 	public [Symbol.dispose](): void {

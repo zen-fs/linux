@@ -32,8 +32,7 @@ let detach: (() => void) | undefined;
 /** The driver behind the terminal a Node process was started on. */
 export const node_driver = new TTYDriver({
 	name: 'console',
-	major: 4,
-	minor_start: 64,
+	major: 0,
 	lines: 1,
 	type: 'console',
 	ops: {
