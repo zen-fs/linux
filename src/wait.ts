@@ -2,6 +2,7 @@
 import { withErrno } from 'kerium';
 import { err } from 'kerium/log';
 import type { Process } from './process.js';
+import { max_timeout } from './timer.js';
 
 /**
  * Somewhere for tasks to sleep until something happens, i.e. `wait_queue_head_t`.
@@ -108,7 +109,7 @@ export async function wait_event_any(queues: readonly WaitQueue[], condition: ()
 
 		const remove = [...queues.map(queue => queue.wait_with(resolve)), proc?.sigwait.wait_with(resolve)];
 
-		const timer = deadline == Infinity ? undefined : setTimeout(resolve, Math.max(0, deadline - Date.now()));
+		const timer = deadline == Infinity ? undefined : setTimeout(resolve, Math.min(Math.max(0, deadline - Date.now()), max_timeout));
 
 		try {
 			await promise;

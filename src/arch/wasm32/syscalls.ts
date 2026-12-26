@@ -53,11 +53,10 @@ import type { SyscallHandler, SyscallTable } from '../../syscall/table.js';
 import { ksys, thread_of } from '../../syscall/table.js';
 import { memory_usage, uptime } from '../../sysinfo.js';
 import type { TimerSetting } from '../../timer.js';
-import { IntervalTimer } from '../../timer.js';
+import { clock_now, ClockTimer } from '../../timer.js';
 import { wait_event_any, watch_interrupts } from '../../wait.js';
 
 const AT_FDCWD = -100;
-const TIMER_ABSTIME = 1;
 
 /** What `utimensat` takes in place of nanoseconds */
 const UTIME_NOW = 0x3fffffff;
@@ -511,11 +510,6 @@ function timespec_of(time: number): { sec: number; nsec: number } {
 	return { sec, nsec: Math.round((time - sec * 1000) * 1e6) };
 }
 
-/** The time of the clocks that programs can wait for, in milliseconds */
-function clock_now(clock: Clock): number {
-	return clock == Clock.Realtime ? Date.now() : performance.timeOrigin + performance.now();
-}
-
 function timer_create(proc: Process, clock: number, event_pointer: number, id_pointer: number): number {
 	if (!(clock in Clock)) throw withErrno('EINVAL');
 	const memory = memory_of(proc);
@@ -530,19 +524,9 @@ function timer_create(proc: Process, clock: number, event_pointer: number, id_po
 	return put_words(memory, [id], [id_pointer]);
 }
 
-/** A timer that also knows which clock it is for */
-class ClockTimer extends IntervalTimer {
-	public constructor(
-		expired: () => void,
-		public readonly clock: Clock
-	) {
-		super(expired);
-	}
-}
-
 function timer_of(proc: Process, id: number): ClockTimer {
 	const timer = proc.timers.get(id);
-	if (!(timer instanceof ClockTimer)) throw withErrno('EINVAL');
+	if (!timer) throw withErrno('EINVAL');
 	return timer;
 }
 
@@ -554,12 +538,7 @@ function put_itimerspec(memory: ProcessMemory, pointer: number, { value, interva
 
 function timer_settime(proc: Process, id: number, flags: number, pointer: number, old_pointer: number): number {
 	const memory = memory_of(proc);
-	const timer = timer_of(proc, id);
-	const setting = memory.struct(Itimerspec, pointer);
-	const wanted = time_of(setting.value);
-	const now = flags & TIMER_ABSTIME ? clock_now(timer.clock) : 0;
-
-	const previous = timer.arm({ value: wanted && Math.max(1e-3, wanted - now), interval: time_of(setting.interval) });
+	const previous = timer_of(proc, id).set(flags, read_itimerspec(memory, pointer));
 	if (old_pointer) put_itimerspec(memory, old_pointer, previous);
 	return 0;
 }
@@ -575,6 +554,12 @@ async function sleep(proc: Process, duration: number, remaining: number): Promis
 	} catch (error) {
 		if (remaining) {
 			Object.assign(memory.struct(Timespec, remaining), timespec_of(Math.max(0, end - Date.now())));
+function read_itimerspec(memory: ProcessMemory, pointer: number): TimerSetting {
+	const { value, interval } = memory.struct(Itimerspec, pointer);
+	for (const { sec, nsec } of [value, interval]) if (sec < 0 || nsec < 0 || nsec >= 1e9) throw withErrno('EINVAL');
+	return { value: time_of(value), interval: time_of(interval) };
+}
+
 		}
 		throw error;
 	}

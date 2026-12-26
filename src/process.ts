@@ -19,7 +19,7 @@ import type { SignalDisposition, SignalHandler, SignalLike } from './signal.js';
 import { default_action, SIG_DFL, SIG_IGN, sig_kernel_only, Signal, signal_name, signal_of } from './signal.js';
 import type { ProcessMemory } from './mm/nommu.js';
 import type { Thread } from './thread.js';
-import type { TimerSetting } from './timer.js';
+import type { ClockTimer, TimerSetting } from './timer.js';
 import { IntervalTimer } from './timer.js';
 import { wait_event, wait_event_any, WaitQueue } from './wait.js';
 
@@ -561,7 +561,7 @@ export class Process {
 	protected readonly itimers = new Map<number, IntervalTimer>();
 
 	/** What `timer_create` made, by id */
-	public readonly timers = new Map<number, IntervalTimer>();
+	public readonly timers = new Map<number, ClockTimer>();
 
 	/** Arm or disarm an interval timer, i.e. `setitimer` */
 	public setitimer(which: number, value: number, interval: number): TimerSetting {
@@ -571,7 +571,7 @@ export class Process {
 
 	/** Get rid of the timers from `timer_create`, i.e. `exit_itimers` */
 	public delete_timers(): void {
-		for (const timer of this.timers.values()) timer.arm({ value: 0, interval: 0 });
+		for (const timer of this.timers.values()) timer.cancel();
 		this.timers.clear();
 	}
 
