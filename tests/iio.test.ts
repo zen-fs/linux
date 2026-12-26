@@ -128,6 +128,9 @@ class RelativeOrientationSensor extends FakeSensor {
 
 const classes = { Accelerometer, Magnetometer, AmbientLightSensor, RelativeOrientationSensor };
 
+/** Browsers can have more than the fake ones */
+const all_classes = [...Object.keys(classes), 'AbsoluteOrientationSensor', 'GravitySensor', 'Gyroscope', 'LinearAccelerationSensor'];
+
 const devices = '/sys/bus/iio/devices';
 const request = '/sys/bus/platform/devices/websensor/request';
 const read = (path: string): string => fs.readFileSync(`${devices}/${path}`, 'utf8');
@@ -180,7 +183,7 @@ afterEach(async () => {
 
 suite('Finding sensors', () => {
 	test('nothing without the API', async () => {
-		for (const name of Object.keys(classes)) delete (globalThis as SensorHost)[name as keyof typeof classes];
+		for (const name of all_classes) Object.assign(globalThis, { [name]: undefined });
 		await load({});
 		assert.equal(fs.existsSync(request), false);
 		await assert.rejects(request_sensors(), { code: 'ENODEV' });

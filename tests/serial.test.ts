@@ -257,6 +257,7 @@ before(async () => {
 
 suite('Without the Web Serial API', () => {
 	test('the module does nothing', async () => {
+		Object.defineProperty(navigator, 'serial', { value: undefined, configurable: true });
 		await web_serial.init();
 		assert.equal(char_dev.name({ major: 4, minor: 64 }), undefined);
 		await assert.rejects(request_serial_port(), { code: 'ENODEV' });

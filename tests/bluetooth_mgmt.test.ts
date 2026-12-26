@@ -5,6 +5,7 @@ import * as abi from '@zenfs/linux/uapi/bluetooth';
 import * as mgmt from '@zenfs/linux/uapi/mgmt';
 import { AddressFamily, MessageFlag, SocketFlag, SocketOption, SocketType, SOL_SOCKET } from '@zenfs/linux/uapi/socket';
 import { Errno } from 'kerium';
+import { encodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
 import { afterEach, before, beforeEach, suite, test } from 'node:test';
 import { setImmediate, setTimeout } from 'node:timers/promises';
@@ -19,7 +20,7 @@ web.grant([monitor], [0x180d]);
 
 const address = 'ee:1b:7a:9c:7d:a8';
 const device = [...abi.str2ba(address), abi.BluetoothAddressType.LeRandom];
-const heart = [6, mgmt.EirType.NameComplete, ...Buffer.from('Heart')];
+const heart = [6, mgmt.EirType.NameComplete, ...encodeUTF8('Heart')];
 
 const { MGMT_INDEX_NONE: NONE } = mgmt;
 
@@ -363,7 +364,7 @@ suite('Discovery', () => {
 
 		resolve();
 		const [picked, ...rest] = await received_until(mgmt.MgmtEvent.Discovering, 0);
-		const name = [6, 9, ...Buffer.from('Ünit')];
+		const name = [6, 9, ...encodeUTF8('Ünit')];
 		web.gesture = true;
 		const { address } = await request_bluetooth_device({ acceptAllDevices: true });
 		assert.deepEqual(picked, found([...abi.str2ba(address), 2], name));

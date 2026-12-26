@@ -62,6 +62,7 @@ async function load(battery: FakeBattery): Promise<void> {
 
 suite('Battery', () => {
 	test('loads without the API, and when it is not allowed', async () => {
+		set_host(undefined);
 		await web_battery.init();
 		assert.equal(fs.existsSync('/sys/bus/platform/devices/webbattery'), false);
 		await web_battery.dispose();

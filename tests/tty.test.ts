@@ -2,7 +2,7 @@
 import { fs } from '@zenfs/core';
 import { O_RDWR } from '@zenfs/core/constants';
 import type { TTYOperations } from '@zenfs/linux';
-import { char_dev, node_driver, TTYDriver, tty, TtyIoctl, xterm_driver } from '@zenfs/linux';
+import { char_dev, node_driver, probe_stdio, TTYDriver, tty, TtyIoctl, xterm_driver } from '@zenfs/linux';
 
 import { cflags } from '@zenfs/linux/uapi/abi';
 import { Errno, withErrno } from 'kerium';
@@ -37,9 +37,12 @@ suite('Terminals', () => {
 	});
 
 	test('4:64 is free', () => {
-		assert.ok(node_driver.major);
 		assert.equal(xterm_driver.major, 4);
 		for (let minor = 64; minor < 192; minor++) assert.equal(char_dev.name({ major: 4, minor }), undefined);
+	});
+
+	test('the terminal Node has is the console', { skip: !probe_stdio() }, () => {
+		assert.ok(node_driver.major);
 		assert.ok(fs.existsSync('/dev/console0'));
 	});
 

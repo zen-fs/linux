@@ -362,6 +362,7 @@ suite('Permission', () => {
 });
 
 test('a host without the API', async () => {
+	Object.defineProperty(navigator, 'requestMIDIAccess', { value: undefined, configurable: true });
 	await web_midi.init();
 	assert.equal(fs.existsSync('/sys/devices/platform/webmidi'), false);
 	await assert.rejects(request_midi_access(), { code: 'ENODEV' });

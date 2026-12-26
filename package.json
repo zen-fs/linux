@@ -42,10 +42,13 @@
 		"lint": "eslint src",
 		"build": "tsc -b",
 		"test": "npx zenfs-test -abcf",
+		"test:browser": "node tests/browser/run.ts",
 		"prepublishOnly": "npm run build"
 	},
 	"devDependencies": {
 		"@zenfs/devel": "^2.0.1",
+		"assert": "^2.1.0",
+		"esbuild": "^0.28.2",
 		"eslint": "^10.1.0",
 		"prettier": "^3.2.5",
 		"typedoc": "^0.28.18",
