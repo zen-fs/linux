@@ -23,6 +23,8 @@ export interface BinPrm {
 	proc: Process;
 	/** The path of the executable */
 	filename: string;
+	/** The path that was given for the executable, which can be a symbolic link to it */
+	path: string;
 	/** The first {@link binPrmBufSize} bytes of it, for recognizing the format */
 	buf: Uint8Array;
 	argv: string[];
@@ -61,7 +63,8 @@ const binfmt_script = {
 
 		if (!name || (truncated && name.length == text.trimStart().length)) throw UV('ENOEXEC', 'execve', prm.filename);
 
-		prm.argv = [name, ...(arg ? [arg] : []), prm.filename, ...prm.argv.slice(1)];
+		prm.argv = [name, ...(arg ? [arg] : []), prm.path, ...prm.argv.slice(1)];
+		prm.path = name;
 		prm.filename = fs.realpathSync.call(prm.proc.context, name) as string;
 	},
 } satisfies BinFmt;
@@ -115,7 +118,7 @@ async function close_on_exec(proc: Process): Promise<void> {
 export async function execve(proc: Process, path: string, argv: string[] = [path], env: Record<string, string> = proc.env): Promise<void> {
 	const $ = proc.context;
 
-	const prm: BinPrm = { proc, filename: fs.realpathSync.call($, path) as string, buf: new Uint8Array(0), argv, env: { ...env } };
+	const prm: BinPrm = { proc, filename: fs.realpathSync.call($, path) as string, path, buf: new Uint8Array(0), argv, env: { ...env } };
 
 	let image: ThreadImage | void = undefined;
 	for (let depth = 0; !image; depth++) {
