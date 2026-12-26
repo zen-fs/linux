@@ -4,6 +4,7 @@ import { O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY, S_IFCHR } from '@zenfs/core/con
 import type { IoctlOps } from '@zenfs/core/internal/ioctl';
 import type { DeviceFile, FileOperations, Process } from '@zenfs/linux';
 import { devtmpfs, EPOLLHUP, EPOLLIN, Signal, toDev, WaitQueue } from '@zenfs/linux';
+import { shared_file_timeout } from '@zenfs/linux/fs/file';
 import { pipeCapacity } from '@zenfs/linux/fs/pipe';
 import { Errno, withErrno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
@@ -364,6 +365,138 @@ suite('The file the kernel opens', () => {
 		resolve();
 		await setImmediate();
 		assert.equal(counts.release, 1);
+	});
+});
+
+suite('The shared file while it is idle', () => {
+	/** Let promises settle without the timers that are mocked */
+	const settle = (): Promise<unknown> => setImmediate();
+
+	test('is released and opened again', async context => {
+		context.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+		const { counts, ops } = counted({
+			read: file => file.private_data as number,
+			write() {},
+			ioctl: { 5: ($, file) => file.private_data as number },
+		});
+		const device = register_device('idle', ops);
+
+		fs.writeFileSync(device.path, 'a');
+		context.mock.timers.tick(shared_file_timeout - 1);
+		assert.equal(counts.release, 0);
+		await fs.promises.writeFile(device.path, 'a');
+		context.mock.timers.tick(shared_file_timeout - 1);
+		assert.equal(counts.release, 0);
+		context.mock.timers.tick(1);
+		assert.equal(counts.release, 1);
+
+		assert.equal(await fs.promises.readFile(device.path).then(() => counts.open), 2);
+		context.mock.timers.tick(shared_file_timeout);
+		assert.equal(counts.release, 2);
+
+		device.unregister();
+		assert.equal(counts.release, 2);
+	});
+
+	test('leaves an exclusive device to processes', async context => {
+		context.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+		let busy = false;
+		const { path } = register_device('exclusive', {
+			open() {
+				if (busy) throw withErrno('EBUSY');
+				busy = true;
+			},
+			release: () => void (busy = false),
+			write() {},
+		});
+		const proc = make_process();
+		fs.writeFileSync(path, 'a');
+		assert.equal(await syscall(proc, 'open', path, O_RDWR, 0), -Errno.EBUSY);
+
+		context.mock.timers.tick(shared_file_timeout);
+		const fd = await syscall(proc, 'open', path, O_RDWR, 0);
+		assert(fd >= 0);
+		assert.throws(() => fs.writeFileSync(path, 'a'), { code: 'EBUSY' });
+
+		context.mock.timers.tick(shared_file_timeout * 3);
+		assert.equal(await syscall(proc, 'write', fd, new Uint8Array(1), -1), 1);
+		await syscall(proc, 'close', fd);
+		fs.writeFileSync(path, 'a');
+	});
+
+	test("doesn't cut off an operation", async context => {
+		context.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+		const { promise, resolve } = Promise.withResolvers<void>();
+		const { counts, ops } = counted({ write: (file, buffer, offset, nowait) => (nowait ? undefined : promise) });
+		const { path } = register_device('long', ops);
+
+		fs.writeFileSync(path, 'a');
+		const writing = fs.promises.writeFile(path, 'a');
+		await settle();
+		for (let i = 0; i < 4; i++) context.mock.timers.tick(shared_file_timeout);
+		assert.equal(counts.release, 0);
+
+		resolve();
+		await writing;
+		context.mock.timers.tick(shared_file_timeout - 1);
+		assert.equal(counts.release, 0);
+		context.mock.timers.tick(1);
+		assert.equal(counts.release, 1);
+	});
+
+	test('operations wait for the release', async context => {
+		context.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+		const { promise, resolve } = Promise.withResolvers<void>();
+		const { counts, ops } = counted({ write() {}, ioctl: { 5: ($, file) => file.private_data as number } });
+		const { path } = register_device('releasing', {
+			...ops,
+			release() {
+				counts.release++;
+				return promise;
+			},
+		});
+		fs.writeFileSync(path, 'a');
+		context.mock.timers.tick(shared_file_timeout);
+		assert.equal(counts.release, 1);
+
+		assert.throws(() => fs.writeFileSync(path, 'a'), { code: 'EAGAIN' });
+		const writings = [fs.promises.writeFile(path, 'a'), fs.promises.writeFile(path, 'a')];
+		await settle();
+		assert.equal(counts.open, 1);
+		resolve();
+		await Promise.all(writings);
+		assert.equal(counts.open, 2);
+		fs.writeFileSync(path, 'a');
+	});
+
+	test('is not released while it is opening', async context => {
+		context.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+		const { promise, resolve } = Promise.withResolvers<void>();
+		const { counts, ops } = counted({ open: () => promise, write() {} });
+		const { path } = register_device('slowly-opened', ops);
+		assert.throws(() => fs.writeFileSync(path, 'a'), { code: 'EAGAIN' });
+		context.mock.timers.tick(shared_file_timeout * 2);
+		resolve();
+		await settle();
+		fs.writeFileSync(path, 'a');
+		assert.equal(counts.release, 0);
+		context.mock.timers.tick(shared_file_timeout);
+		assert.equal(counts.release, 1);
+	});
+
+	test('unregistering while it is releasing', async context => {
+		context.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+		const { promise, resolve } = Promise.withResolvers<void>();
+		let releases = 0;
+		const device = register_device('releasing-gone', { write() {}, release: () => (releases++, promise) });
+		fs.writeFileSync(device.path, 'a');
+		context.mock.timers.tick(shared_file_timeout);
+		const writing = assert.rejects(fs.promises.writeFile(device.path, 'a'));
+		await settle();
+		device.unregister();
+		resolve();
+		await writing;
+		assert.equal(releases, 1);
 	});
 });
 

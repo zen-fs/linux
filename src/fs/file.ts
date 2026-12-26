@@ -77,6 +77,11 @@ export class OpenDeviceFile implements DeviceFile {
 		if (this.opening) throw withErrno('EAGAIN');
 	}
 
+	/** Keep the file from being released for not being used, which only happens to the shared file */
+	public use(): Disposable | undefined {
+		return undefined;
+	}
+
 	public readSync(buffer: Uint8Array, start: number, end: number): number {
 		this.assert_open();
 		if (!this.ops.read) throw withErrno('EINVAL');
@@ -119,6 +124,91 @@ export class OpenDeviceFile implements DeviceFile {
 	public async ioctl(op: DeviceIoctl, context: IoctlContext & { process?: Process }, command: number, args: unknown[]): Promise<unknown> {
 		await this.opening;
 		return await op({ ...context, command, nowait: false }, this, ...args);
+	}
+}
+
+/** How long the shared file of a device stays open without being used, in milliseconds */
+export const shared_file_timeout = 5000;
+
+/**
+ * The file that calls which don't go through a syscall share.
+ * Nothing closes it, so it is released once it hasn't been used for `shared_file_timeout`.
+ * The synchronous methods fail with EAGAIN while the driver is still releasing the file.
+ */
+export class SharedDeviceFile extends OpenDeviceFile {
+	/** Set while the driver is releasing the file. It can't be used again after that. */
+	public releasing?: Promise<void>;
+
+	/** How many operations are running, including opening the file */
+	protected running: number = 0;
+
+	/** When the last operation finished, in milliseconds */
+	protected last_used: number = 0;
+
+	protected timer?: ReturnType<typeof setTimeout>;
+
+	public constructor(
+		ops: FileOperations,
+		path: string,
+		inode: InodeLike,
+		devt: DevT,
+		/** Called when the file is released, before anything waiting on `releasing` continues */
+		protected readonly released: () => void
+	) {
+		super(ops, path, inode, devt, O_RDWR, true);
+	}
+
+	public override open(): Promise<void> | undefined {
+		const opening = super.open();
+		if (!opening) return;
+
+		const using = this.use();
+		const done = (): void => using[Symbol.dispose]();
+		opening.then(done, done);
+		return opening;
+	}
+
+	public override use(): Disposable {
+		this.running++;
+
+		return {
+			[Symbol.dispose]: () => {
+				this.running--;
+				this.last_used = Date.now();
+				if (!this.running && this.opened && !this.timer) this.release_after(shared_file_timeout);
+			},
+		};
+	}
+
+	protected release_after(delay: number): void {
+		this.timer = setTimeout(() => {
+			this.timer = undefined;
+			if (this.running) return;
+
+			const left = this.last_used + shared_file_timeout - Date.now();
+			if (left > 0) this.release_after(left);
+			else void this.release();
+		}, delay);
+
+		// This can't keep Node running, and browsers have no such thing
+		(this.timer as { unref?(): void }).unref?.();
+	}
+
+	public override release(): Promise<void> | undefined {
+		clearTimeout(this.timer);
+		this.timer = undefined;
+		if (this.releasing) return this.releasing;
+		if (this.opening) return super.release();
+
+		const releasing = super.release();
+		if (releasing) this.releasing = releasing.then(this.released);
+		else this.released();
+		return this.releasing;
+	}
+
+	protected override assert_open(): void {
+		super.assert_open();
+		if (this.releasing) throw withErrno('EAGAIN');
 	}
 }
 

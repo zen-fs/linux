@@ -50,6 +50,15 @@ The following filesystems are (will be) provided:
 - procfs (`/proc`)
 - devtmpfs (`/dev`)
 
+### Device files
+
+A process that opens a device gets an open file of its own, which is released when it closes the last descriptor for it.
+
+`fs` calls that a page makes itself, like `fs.readSync` or `fs.promises.writeFile`, share one open file for each device.
+That file is released once it hasn't been used for 5 seconds, and the next call opens the device again.
+Everything the driver keeps with an open file is gone then: input that wasn't read is lost, claimed USB interfaces are given up, and a serial port is closed.
+A device that only one file can have open is busy for processes until that happens. An operation that takes longer than 5 seconds isn't cut off.
+
 ## License
 
 [@zenfs/linux](https://github.com/zen-fs/linux) is licensed under the [LGPL 3.0 or later](https://www.gnu.org/licenses/lgpl-3.0.html) and [COPYING.md](https://github.com/zen-fs/linux/blob/main/COPYING.md).

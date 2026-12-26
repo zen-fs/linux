@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { InodeLike } from '@zenfs/core';
 import { InMemoryStore, InodeFlags, isBlockDevice, isCharacterDevice, StoreFS } from '@zenfs/core';
-import { O_RDWR, S_IFBLK, S_IFCHR } from '@zenfs/core/constants';
+import { S_IFBLK, S_IFCHR } from '@zenfs/core/constants';
 import type { IoctlContext } from '@zenfs/core/internal/ioctl';
 import { dirname } from '@zenfs/core/path';
 import { withErrno } from 'kerium';
@@ -12,13 +12,15 @@ import type { Process } from '../process.js';
 import type { WaitQueue } from '../wait.js';
 import * as block_dev from './block_dev.js';
 import * as char_dev from './char_dev.js';
-import { DeviceHandle, OpenDeviceFile } from './file.js';
+import { DeviceHandle, OpenDeviceFile, SharedDeviceFile } from './file.js';
 
 /**
  * An open file a device driver is operating on, i.e. `struct file`.
  *
  * Descriptors that share an open file share one of these.
  * File system calls that don't go through a syscall share one for the whole kernel.
+ * That one is released when it hasn't been used for a few seconds, and opened again by the next call.
+ * Whatever a driver keeps with it is lost then, such as interfaces that were claimed or input that wasn't read.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export interface DeviceFile<PrivateData = any> {
@@ -102,7 +104,7 @@ export const EPOLLERR = 0x008;
 export const EPOLLHUP = 0x010;
 
 /** The files direct file system calls go through, by device number */
-const kernel_files = { char: new Map<number, OpenDeviceFile>(), block: new Map<number, OpenDeviceFile>() };
+const kernel_files = { char: new Map<number, SharedDeviceFile>(), block: new Map<number, SharedDeviceFile>() };
 
 /**
  * Release the files the kernel has open on a range of device numbers.
@@ -223,37 +225,41 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 		if (path.lastIndexOf('/') > 0) this._delete_path(dirname(path));
 	}
 
+	/** @throws ENXIO when nothing has claimed the node's device number */
+	protected operations_of(inode: InodeLike): FileOperations {
+		const devt = fromDev(inode.rdev);
+		const device = isCharacterDevice(inode) ? char_dev.lookup(devt) : block_dev.lookup(devt);
+		if (!device) throw withErrno('ENXIO');
+		return device.ops;
+	}
+
 	/**
 	 * Make a file for the node at `path`, if it is a device node. The file still has to be opened.
 	 * @throws ENXIO when nothing has claimed the node's device number
 	 * @internal
 	 */
-	public _open_device(path: string, inode: InodeLike, flags?: number, shared?: boolean): OpenDeviceFile | undefined {
+	public _open_device(path: string, inode: InodeLike, flags?: number): OpenDeviceFile | undefined {
 		if (!isCharacterDevice(inode) && !isBlockDevice(inode)) return;
-
-		const devt = fromDev(inode.rdev);
-
-		const device = isCharacterDevice(inode) ? char_dev.lookup(devt) : block_dev.lookup(devt);
-		if (!device) throw withErrno('ENXIO');
-
-		return new OpenDeviceFile(device.ops, path, inode, devt, flags, shared);
+		return new OpenDeviceFile(this.operations_of(inode), path, inode, fromDev(inode.rdev), flags);
 	}
 
 	/**
 	 * The file the kernel has open on the node at `path`, if it is a device node.
-	 * This opens it when it isn't, which can still be going on when this returns.
+	 * This opens it when it isn't, which can still be going on when this returns. It can also still be releasing.
 	 */
-	protected kernel_file(path: string, inode: InodeLike = this.statSync(path)): OpenDeviceFile | undefined {
-		const files = kernel_files[isBlockDevice(inode) ? 'block' : 'char'];
+	protected kernel_file(path: string, inode: InodeLike = this.statSync(path)): SharedDeviceFile | undefined {
+		if (!isBlockDevice(inode) && !isCharacterDevice(inode)) return;
 
-		const existing = isBlockDevice(inode) || isCharacterDevice(inode) ? files.get(inode.rdev) : undefined;
+		const files = kernel_files[isBlockDevice(inode) ? 'block' : 'char'];
+		const existing = files.get(inode.rdev);
 		if (existing) {
 			existing.inode = inode;
 			return existing;
 		}
 
-		const file = this._open_device(path, inode, O_RDWR, true);
-		if (!file) return;
+		const file = new SharedDeviceFile(this.operations_of(inode), path, inode, fromDev(inode.rdev), () => {
+			if (files.get(inode.rdev) === file) files.delete(inode.rdev);
+		});
 
 		// Nothing is kept when this throws, so the next use tries again
 		const opening = file.open();
@@ -267,39 +273,50 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 		return file;
 	}
 
-	/** The file an ioctl is for, which is the descriptor's own when there is one */
-	protected ioctl_file(context: IoctlContext): OpenDeviceFile | undefined {
-		return context.file instanceof DeviceHandle ? context.file.file : this.kernel_file(context.path, context.inode);
+	/** Like `kernel_file`, but opens a file that is releasing again after it is done */
+	protected async usable_kernel_file(path: string, inode?: InodeLike): Promise<SharedDeviceFile | undefined> {
+		while (true) {
+			const file = this.kernel_file(path, inode);
+			if (!file?.releasing) return file;
+			await file.releasing;
+		}
 	}
 
 	public readSync(path: string, buffer: Uint8Array, start: number, end: number): number {
 		const file = this.kernel_file(path);
+		using _ = file?.use();
 		return file ? file.readSync(buffer, start, end) : super.readSync(path, buffer, start, end);
 	}
 
 	public async read(path: string, buffer: Uint8Array, start: number, end: number): Promise<number> {
-		const file = this.kernel_file(path);
+		const file = await this.usable_kernel_file(path);
+		using _ = file?.use();
 		return file ? await file.read(buffer, start, end) : await super.read(path, buffer, start, end);
 	}
 
 	public writeSync(path: string, buffer: Uint8Array, offset: number): number {
 		const file = this.kernel_file(path);
+		using _ = file?.use();
 		return file ? file.writeSync(buffer, offset) : super.writeSync(path, buffer, offset);
 	}
 
 	public async write(path: string, buffer: Uint8Array, offset: number): Promise<number> {
-		const file = this.kernel_file(path);
+		const file = await this.usable_kernel_file(path);
+		using _ = file?.use();
 		return file ? await file.write(buffer, offset) : await super.write(path, buffer, offset);
 	}
 
 	public ioctlSync(context: IoctlContext, command: number, ...args: unknown[]): unknown {
-		const file = this.ioctl_file(context);
+		// A descriptor that has a file of its own is what the ioctl is for
+		const file = context.file instanceof DeviceHandle ? context.file.file : this.kernel_file(context.path, context.inode);
+		using _ = file?.use();
 		const op = file?.find_ioctl(command);
 		return file && op ? file.ioctlSync(op, context, command, args) : super.ioctlSync(context, command, ...args);
 	}
 
 	public async ioctl(context: IoctlContext, command: number, ...args: unknown[]): Promise<unknown> {
-		const file = this.ioctl_file(context);
+		const file = context.file instanceof DeviceHandle ? context.file.file : await this.usable_kernel_file(context.path, context.inode);
+		using _ = file?.use();
 		const op = file?.find_ioctl(command);
 		return file && op ? await file.ioctl(op, context, command, args) : await super.ioctl(context, command, ...args);
 	}
