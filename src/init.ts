@@ -21,6 +21,8 @@ import { SysFS } from './fs/sysfs.js';
 import { kobj_init } from './kobject.js';
 import { find_module } from './module.js';
 import { Process } from './process.js';
+import { snd } from './sound/index.js';
+import { web_midi } from './sound/webmidi/index.js';
 
 /** Where init might be. These are tried in order, the same ones `kernel_init` falls back to. */
 const init_paths: string[] = ['/sbin/init', '/etc/init', '/bin/init', '/bin/sh'];
@@ -248,6 +250,8 @@ export async function init(options: InitOptions = {}): Promise<Process> {
 	await web_battery.init();
 	await industrialio.init();
 	await web_sensor.init();
+	await snd.init();
+	await web_midi.init();
 
 	await wait_for_device_probe();
 	flush_kernel_log();

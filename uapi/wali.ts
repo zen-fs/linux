@@ -3,6 +3,7 @@ import { Errno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
 import { capabilityVersion, CapData, CapHeader } from './abi.js';
 import type { Syscalls } from './abi.js';
+import './asound.js';
 import { pending, returned, syscall_raw } from './base.js';
 import type { GuestMemory } from './ioctl.js';
 import { gather_ioctl, scatter_ioctl } from './ioctl.js';

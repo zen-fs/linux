@@ -34,6 +34,9 @@ export * from './drivers/power/supply/index.js';
 export * from './drivers/tty/index.js';
 export * from './drivers/webstorage/index.js';
 
+export * from './sound/index.js';
+export * from './sound/webmidi/index.js';
+
 export * as block_dev from './fs/block_dev.js';
 export * as char_dev from './fs/char_dev.js';
 
