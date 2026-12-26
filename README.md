@@ -83,6 +83,7 @@ Signal handlers run when a program returns from a syscall, so one that never mak
 
 Threads for these programs are started with a script of their own.
 If you use a bundler that doesn't handle `new URL('./wasm_entry.js', import.meta.url)`, add `@zenfs/linux/arch/wasm32/wasm_entry` as an entry point and put the result next to the script that has `@zenfs/linux` in it, as `wasm_entry.js`.
+[Audio](src/sound/readme.md#web-audio) needs the same for `pcm_worklet.js`.
 
 ## License
 

@@ -59,7 +59,7 @@ import type { SyscallHandler, SyscallTable } from '../../syscall/table.js';
 import { ksys, thread_of } from '../../syscall/table.js';
 import { memory_usage, uptime } from '../../sysinfo.js';
 import type { TimerSetting } from '../../timer.js';
-import { clock_now, ClockTimer } from '../../timer.js';
+import { clock_now, ClockTimer, timespec_of } from '../../timer.js';
 import { wait_event_any } from '../../wait.js';
 
 const AT_FDCWD = -100;
@@ -541,11 +541,6 @@ function time_of(time: Timespec | Timeval): number {
 
 function timeval_of(time: number): { sec: number; usec: number } {
 	return { sec: Math.floor(time / 1000), usec: Math.round((time % 1000) * 1000) };
-}
-
-function timespec_of(time: number): { sec: number; nsec: number } {
-	const sec = Math.floor(time / 1000);
-	return { sec, nsec: Math.round((time - sec * 1000) * 1e6) };
 }
 
 function timer_create(proc: Process, clock: number, event_pointer: number, id_pointer: number): number {

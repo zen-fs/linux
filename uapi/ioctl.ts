@@ -68,6 +68,8 @@ export interface GuestMemory {
 	/** @returns a copy */
 	read(pointer: number, length: number): Uint8Array;
 	write(pointer: number, data: Uint8Array): void;
+	/** @returns everything from a pointer on, which changes along with the memory. It is empty when the pointer is outside of the memory. */
+	view(pointer: number): Uint8Array;
 }
 
 /**

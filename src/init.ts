@@ -31,6 +31,7 @@ import { kobj_init } from './kobject.js';
 import { find_module } from './module.js';
 import { Process } from './process.js';
 import { snd } from './sound/index.js';
+import { web_audio } from './sound/webaudio/index.js';
 import { web_midi } from './sound/webmidi/index.js';
 
 /** Where init might be. These are tried in order, the same ones `kernel_init` falls back to. */
@@ -261,6 +262,7 @@ export async function init(options: InitOptions = {}): Promise<Process> {
 	await industrialio.init();
 	await web_sensor.init();
 	await snd.init();
+	await web_audio.init();
 	await web_midi.init();
 	await videodev.init();
 	await webcam.init();

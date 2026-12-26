@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { SndCtlEventMask } from '@zenfs/linux/uapi/asound';
 import { withErrno } from 'kerium';
 import { pick } from 'utilium';
 import { Device } from '../../device.js';
 import type { DeviceFile, FileOperations } from '../../fs/devtmpfs.js';
 import { EPOLLERR, EPOLLHUP } from '../../fs/devtmpfs.js';
 import { ProcDir, ProcLink } from '../../fs/procfs.js';
-import type { ControlFile } from './control.js';
-import { SoundControl } from './control.js';
+import { WaitQueue } from '../../wait.js';
+import type { ControlFile, SoundElementInit } from './control.js';
+import { SoundControl, SoundElement } from './control.js';
 import { snd_info_file, snd_proc_root, SNDRV_CARDS, sound_class } from './sound.js';
 
 /** Part of a card, i.e. `struct snd_device` */
@@ -70,6 +72,12 @@ export class SoundCard {
 	/** Files open on the card's control device */
 	public readonly ctl_files = new Set<ControlFile>();
 
+	/** What programs can change, in the order of their numbers */
+	public readonly elements: SoundElement[] = [];
+
+	/** Woken when something happens to an element, or the card goes away */
+	public readonly change_sleep = new WaitQueue();
+
 	/** Set once the card is disconnected */
 	public shutdown: boolean = false;
 
@@ -104,6 +112,17 @@ export class SoundCard {
 
 	public get registered(): boolean {
 		return this.device.registered;
+	}
+
+	/** Give the card something that programs can change, i.e. `snd_ctl_add` @throws EBUSY if it already has one like it */
+	public add_element(init: SoundElementInit): SoundElement {
+		const element = new SoundElement(this, this.elements.length + 1, init);
+		const { id } = element;
+		id.numid = 0;
+		if (this.elements.some(other => other.matches(id))) throw withErrno('EBUSY');
+		this.elements.push(element);
+		element.notify(SndCtlEventMask.Add);
+		return element;
 	}
 
 	/** Make the card and its devices available. It is disconnected if that fails. */

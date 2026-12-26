@@ -49,6 +49,7 @@ export * from './net/bluetooth/index.js';
 export * from './net/unix/index.js';
 
 export * from './sound/index.js';
+export * from './sound/webaudio/index.js';
 export * from './sound/webmidi/index.js';
 
 export * as block_dev from './fs/block_dev.js';

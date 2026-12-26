@@ -55,6 +55,11 @@ export class ProcessMemory extends WebAssemblyMemory implements GuestMemory {
 		return bytes.subarray(0, length);
 	}
 
+	/** Everything from a pointer on, without copying it. It is empty when the pointer is outside of the memory. */
+	public view(pointer: number): Uint8Array {
+		return this.at(Math.min(pointer >>> 0, this.byteLength));
+	}
+
 	/** Copy out of the memory, i.e. `copy_from_user` */
 	public read(pointer: number, length: number): Uint8Array {
 		return this.range(pointer, length).slice();

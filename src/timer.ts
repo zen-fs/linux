@@ -64,6 +64,12 @@ export function clock_now(clock: Clock): number {
 	return clock == Clock.Realtime || clock == Clock.RealtimeAlarm ? Date.now() : performance.timeOrigin + performance.now();
 }
 
+/** @param time in milliseconds */
+export function timespec_of(time: number): { sec: number; nsec: number } {
+	const sec = Math.floor(time / 1000);
+	return { sec, nsec: Math.floor((time - sec * 1000) * 1e6) };
+}
+
 /** A timer that goes by a clock */
 export class ClockTimer extends IntervalTimer {
 	public constructor(

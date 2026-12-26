@@ -7,6 +7,7 @@ import { before, test } from 'node:test';
 
 const apis: Record<string, boolean> = {
 	gamepad: 'getGamepads' in navigator,
+	webaudio: 'AudioContext' in globalThis,
 	webbattery: 'getBattery' in navigator,
 	webbluetooth: 'bluetooth' in navigator,
 	webcam: 'mediaDevices' in navigator,

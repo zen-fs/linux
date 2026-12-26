@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { O_APPEND, O_NONBLOCK, O_RDWR, O_WRONLY } from '@zenfs/core/constants';
+import { Clock } from '@zenfs/linux/uapi/abi';
 import type { SndRawmidiInfo, SndRawmidiParams, SndRawmidiStatus } from '@zenfs/linux/uapi/asound';
 import {
 	SndControlIoctl,
@@ -21,7 +22,9 @@ import { pick } from 'utilium';
 import { Device } from '../../device.js';
 import type { DeviceFile, FileOperations } from '../../fs/devtmpfs.js';
 import { EPOLLIN, EPOLLOUT } from '../../fs/devtmpfs.js';
+import type { Process } from '../../process.js';
 import { current } from '../../process.js';
+import { clock_now } from '../../timer.js';
 import { wait_event, wait_event_any, WaitQueue } from '../../wait.js';
 import type { ControlFile } from './control.js';
 import { snd_ctl_get_preferred_subdevice, snd_ctl_register_ioctl } from './control.js';
@@ -258,7 +261,7 @@ export class RawMidiSubstream {
 	/** i.e. `receive_with_tstamp_framing` */
 	protected receive_framed(runtime: RawMidiRuntime, data: Uint8Array): number {
 		const clock: SndRawmidiClock = runtime.mode & SNDRV_RAWMIDI_MODE_CLOCK_MASK;
-		const now = clock == SndRawmidiClock.RealTime ? Date.now() : performance.now();
+		const now = clock_now(clock == SndRawmidiClock.RealTime ? Clock.Realtime : Clock.Monotonic);
 		const timed = clock != SndRawmidiClock.None;
 
 		let count = 0;
@@ -576,7 +579,7 @@ export class RawMidi implements SoundDevice {
 		return data.byteLength;
 	}
 
-	protected write(file: DeviceFile<RawMidiFile>, buffer: Uint8Array, nowait: boolean): number | Promise<number> {
+	protected write(file: DeviceFile<RawMidiFile>, buffer: Uint8Array, nowait: boolean, process?: Process): number | Promise<number> {
 		const { output } = file.private_data;
 		if (!output?.runtime) throw withErrno('EIO');
 		if (output.append && buffer.byteLength > output.runtime.buffer_size) throw withErrno('EIO');
@@ -586,7 +589,7 @@ export class RawMidi implements SoundDevice {
 		if (nowait) throw withErrno('ENOTSUP');
 
 		const ready = (): boolean => output.disconnected || output.can_write(buffer.byteLength);
-		return wait_event(this.sleep, ready).then(() => output.write(buffer));
+		return wait_event(this.sleep, ready, process).then(() => output.write(buffer));
 	}
 
 	protected poll({ private_data: { input, output } }: DeviceFile<RawMidiFile>): number {
@@ -611,7 +614,7 @@ export class RawMidi implements SoundDevice {
 		open: file => this.open(file),
 		release: file => this.release(file),
 		read: (file, buffer) => this.read(file, buffer),
-		write: (file, buffer, offset, nowait) => this.write(file, buffer, nowait),
+		write: (file, buffer, offset, nowait, process) => this.write(file, buffer, nowait, process),
 		poll: file => this.poll(file),
 		poll_wait: () => this.sleep,
 		ioctl: {

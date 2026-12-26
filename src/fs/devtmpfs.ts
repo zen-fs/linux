@@ -85,7 +85,13 @@ export interface FileOperations<PrivateData = any> {
 		proc?: Process
 	) => number | void | Promise<number | void>;
 	/** @returns how many bytes were written, or nothing if it was all of them */
-	write?: (file: DeviceFile<PrivateData>, buffer: Uint8Array, offset: number, nowait: boolean) => number | void | Promise<number | void>;
+	write?: (
+		file: DeviceFile<PrivateData>,
+		buffer: Uint8Array,
+		offset: number,
+		nowait: boolean,
+		proc?: Process
+	) => number | void | Promise<number | void>;
 	/** Set for devices without positions, where seeking fails with `ESPIPE`, i.e. `stream_open` */
 	stream?: boolean;
 	/** Called before a process reads or writes, for terminals to stop the ones in the background */

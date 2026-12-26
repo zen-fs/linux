@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Usage: node tests/browser/run.ts <command of a Chromium-based browser or Firefox> [test file...]
 import { wasm_entry } from '@zenfs/linux/arch/wasm32/entry';
+import { pcm_worklet } from '@zenfs/linux/sound/webaudio/entry';
 import { build } from 'esbuild';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -33,6 +34,7 @@ const { outputFiles } = await build({
 	entryPoints: [
 		...[...files, 'browser/page', 'browser/test', 'guest/main', 'guest/net'].map(file => ({ in: file + '.ts', out: file })),
 		{ in: fileURLToPath(wasm_entry), out: 'wasm_entry' },
+		{ in: fileURLToPath(pcm_worklet), out: 'pcm_worklet' },
 	],
 	outdir: '/',
 	outbase: '.',

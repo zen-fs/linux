@@ -20,11 +20,15 @@ export const SNDRV_CARDS = 8;
 export enum SoundDeviceType {
 	Control = 0,
 	RawMidi = 8,
+	PcmPlayback = 16,
+	PcmCapture = 24,
 }
 
 const type_names: Record<SoundDeviceType, string> = {
 	[SoundDeviceType.Control]: 'control',
 	[SoundDeviceType.RawMidi]: 'raw midi',
+	[SoundDeviceType.PcmPlayback]: 'digital audio playback',
+	[SoundDeviceType.PcmCapture]: 'digital audio capture',
 };
 
 /** i.e. `struct snd_minor` */
@@ -83,12 +87,13 @@ export function snd_info_file(show: () => string): ProcFile {
 }
 
 /** i.e. `alsa_sound_init` */
-export function alsa_sound_init(show_cards: () => string): void {
+export function alsa_sound_init(show_cards: () => string, show_pcms: () => string): void {
 	char_dev.register(snd_major, 'alsa', snd_fops);
 
 	snd_proc_root = new ProcDir({
 		cards: snd_info_file(show_cards),
 		devices: snd_info_file(show_devices),
+		pcm: snd_info_file(show_pcms),
 		version: snd_info_file(() => `Advanced Linux Sound Architecture Driver Version k${init_uts.release}.\n`),
 	});
 	proc_root.children.set('asound', snd_proc_root);

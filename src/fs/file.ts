@@ -105,10 +105,10 @@ export class OpenDeviceFile implements DeviceFile {
 		return finish_nowait(this.ops.write(this, data, offset, true)) ?? data.byteLength;
 	}
 
-	public async write(data: Uint8Array, offset: number): Promise<number> {
+	public async write(data: Uint8Array, offset: number, proc?: Process): Promise<number> {
 		await this.opening;
 		if (!this.ops.write) throw withErrno('EINVAL');
-		return (await this.ops.write(this, data, offset, false)) ?? data.byteLength;
+		return (await this.ops.write(this, data, offset, false, proc)) ?? data.byteLength;
 	}
 
 	public async sync(): Promise<void> {
@@ -323,11 +323,12 @@ export class DeviceHandle extends Handle {
 		buffer: Uint8Array,
 		offset: number = 0,
 		length: number = buffer.byteLength - offset,
-		position?: number | null
+		position?: number | null,
+		proc?: Process
 	): Promise<number> {
 		this.assert_writable();
 		const start = position ?? this.position;
-		const count = await this.file.write(buffer.subarray(offset, offset + length), start);
+		const count = await this.file.write(buffer.subarray(offset, offset + length), start, proc);
 		this.did_write(start + count, position != null);
 		return count;
 	}

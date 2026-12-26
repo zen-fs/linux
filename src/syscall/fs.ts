@@ -256,7 +256,7 @@ define_syscall('write', async (proc, fd, data, position) => {
 			await wait_ready(proc, handle, EPOLLOUT, can_start);
 
 			try {
-				return await handle.write(data, 0, data.byteLength, start);
+				return await handle.write(data, 0, data.byteLength, start, proc);
 			} catch (error) {
 				if (!should_retry(handle, error)) throw error;
 			}
