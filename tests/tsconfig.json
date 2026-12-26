@@ -1,0 +1,12 @@
+{
+	"extends": "../tsconfig.json",
+	"compilerOptions": {
+		"noEmit": true,
+		"lib": ["ESNext", "ESNext.AsyncIterable", "WebWorker"],
+		"rootDir": ".",
+		"allowImportingTsExtensions": true,
+		"erasableSyntaxOnly": true
+	},
+	"references": [],
+	"include": ["**/*.ts"]
+}
