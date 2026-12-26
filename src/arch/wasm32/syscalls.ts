@@ -41,6 +41,9 @@ import { SIG_DFL, Signal, signal_of } from '../../signal.js';
 import { ksys_getdents, ksys_read } from '../../syscall/fs.js';
 import type { SyscallHandler, SyscallTable } from '../../syscall/table.js';
 import { ksys, thread_of } from '../../syscall/table.js';
+import { memory_usage, uptime } from '../../sysinfo.js';
+import type { TimerSetting } from '../../timer.js';
+import { IntervalTimer } from '../../timer.js';
 import { wait_event_any, watch_interrupts } from '../../wait.js';
 
 const AT_FDCWD = -100;
@@ -58,6 +61,19 @@ class Pollfd extends struct('pollfd', { fd: t.int32, events: t.uint16, revents: 
 class Timespec extends struct('timespec', { sec: long, nsec: long }) {}
 
 class Itimerval extends struct('itimerval', { interval: Timeval, value: Timeval }) {}
+
+class Itimerspec extends struct('itimerspec', { interval: Timespec, value: Timespec }) {}
+
+/** `struct sigevent` */
+class Sigevent extends struct('sigevent', { value: t.uint32, signal: t.int32, notify: t.int32.$type<SignalNotify>(), tid: t.int32 }) {}
+
+/** How a program finds out that something happened, i.e. `SIGEV_*` */
+enum SignalNotify {
+	Signal = 0,
+	None = 1,
+	/** A process only has one thread, so this is the same as `Signal` */
+	ThreadId = 4,
+}
 
 /** With the padding that musl has in place of the other half of a 64-bit `size_t` */
 class Msghdr extends struct('msghdr', {
@@ -222,6 +238,64 @@ function timeval_of(time: number): { sec: number; usec: number } {
 	return { sec: Math.floor(time / 1000), usec: Math.round((time % 1000) * 1000) };
 }
 
+function timespec_of(time: number): { sec: number; nsec: number } {
+	const sec = Math.floor(time / 1000);
+	return { sec, nsec: Math.round((time - sec * 1000) * 1e6) };
+}
+
+/** The time of the clocks that programs can wait for, in milliseconds */
+function clock_now(clock: Clock): number {
+	return clock == Clock.Realtime ? Date.now() : performance.timeOrigin + performance.now();
+}
+
+function timer_create(proc: Process, clock: number, event_pointer: number, id_pointer: number): number {
+	if (!(clock in Clock)) throw withErrno('EINVAL');
+	const memory = memory_of(proc);
+	const { signal, notify } = event_pointer ? memory.struct(Sigevent, event_pointer) : { signal: Signal.ALRM, notify: SignalNotify.Signal };
+	if (!(notify in SignalNotify)) throw withErrno('EINVAL');
+	const raised = notify == SignalNotify.None ? undefined : signal_of(signal);
+
+	let id = 0;
+	while (proc.timers.has(id)) id++;
+	const timer = new ClockTimer(() => raised && proc.kill(raised), clock);
+	proc.timers.set(id, timer);
+	return put_words(memory, [id], [id_pointer]);
+}
+
+/** A timer that also knows which clock it is for */
+class ClockTimer extends IntervalTimer {
+	public constructor(
+		expired: () => void,
+		public readonly clock: Clock
+	) {
+		super(expired);
+	}
+}
+
+function timer_of(proc: Process, id: number): ClockTimer {
+	const timer = proc.timers.get(id);
+	if (!(timer instanceof ClockTimer)) throw withErrno('EINVAL');
+	return timer;
+}
+
+function put_itimerspec(memory: ProcessMemory, pointer: number, { value, interval }: TimerSetting): void {
+	const setting = memory.struct(Itimerspec, pointer);
+	Object.assign(setting.value, timespec_of(value));
+	Object.assign(setting.interval, timespec_of(interval));
+}
+
+function timer_settime(proc: Process, id: number, flags: number, pointer: number, old_pointer: number): number {
+	const memory = memory_of(proc);
+	const timer = timer_of(proc, id);
+	const setting = memory.struct(Itimerspec, pointer);
+	const wanted = time_of(setting.value);
+	const now = flags & TIMER_ABSTIME ? clock_now(timer.clock) : 0;
+
+	const previous = timer.arm({ value: wanted && Math.max(1e-3, wanted - now), interval: time_of(setting.interval) });
+	if (old_pointer) put_itimerspec(memory, old_pointer, previous);
+	return 0;
+}
+
 /** Sleep, unless a signal arrives first */
 async function sleep(proc: Process, duration: number, remaining: number): Promise<number> {
 	if (!(duration >= 0)) throw withErrno('EINVAL');
@@ -232,8 +306,7 @@ async function sleep(proc: Process, duration: number, remaining: number): Promis
 		await wait_event_any([], () => false, proc, duration);
 	} catch (error) {
 		if (remaining) {
-			const left = Math.max(0, end - Date.now());
-			Object.assign(memory.struct(Timespec, remaining), { sec: Math.floor(left / 1000), nsec: Math.round((left % 1000) * 1e6) });
+			Object.assign(memory.struct(Timespec, remaining), timespec_of(Math.max(0, end - Date.now())));
 		}
 		throw error;
 	}
@@ -548,8 +621,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		const time = time_of(memory_of(proc).struct(Timespec, pointer));
 		if (!(flags & TIMER_ABSTIME)) return sleep(proc, time, remaining);
 
-		const now = clock == Number(Clock.Realtime) ? Date.now() : performance.timeOrigin + performance.now();
-		return sleep(proc, Math.max(0, time - now), 0);
+		return sleep(proc, Math.max(0, time - clock_now(clock)), 0);
 	},
 	SYS_sched_yield: nothing,
 	SYS_getrlimit: nothing,
@@ -652,6 +724,22 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		const old = memory.struct(Itimerval, old_pointer);
 		Object.assign(old.value, timeval_of(previous.value));
 		Object.assign(old.interval, timeval_of(previous.interval));
+		return 0;
+	},
+	SYS_timer_create: timer_create,
+	SYS_timer_settime: timer_settime,
+	SYS_timer_gettime(proc, id, pointer) {
+		put_itimerspec(memory_of(proc), pointer, timer_of(proc, id).setting);
+		return 0;
+	},
+	/** Signals that weren't delivered yet aren't counted */
+	SYS_timer_getoverrun(proc, id) {
+		timer_of(proc, id);
+		return 0;
+	},
+	SYS_timer_delete(proc, id) {
+		timer_of(proc, id).arm({ value: 0, interval: 0 });
+		proc.timers.delete(id);
 		return 0;
 	},
 	SYS_alarm: (proc, seconds) => Math.ceil(proc.setitimer(0, seconds * 1000, 0).value / 1000),

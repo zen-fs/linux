@@ -17,6 +17,8 @@ import type { SignalDisposition, SignalHandler, SignalLike } from './signal.js';
 import { default_action, SIG_DFL, SIG_IGN, sig_kernel_only, Signal, signal_name, signal_of } from './signal.js';
 import type { ProcessMemory } from './mm/nommu.js';
 import type { Thread } from './thread.js';
+import type { TimerSetting } from './timer.js';
+import { IntervalTimer } from './timer.js';
 import { wait_event, wait_event_any, WaitQueue } from './wait.js';
 
 export interface ProcessInit {
@@ -399,7 +401,8 @@ export class Process {
 		if (this.code !== undefined) return;
 		this.code = code;
 
-		for (const which of [...this.timers.keys()]) this.setitimer(which, 0, 0);
+		for (const which of this.itimers.keys()) this.setitimer(which, 0, 0);
+		this.delete_timers();
 
 		this.thread?.kill();
 		this.thread = undefined;
@@ -512,36 +515,22 @@ export class Process {
 		return child.code!;
 	}
 
-	/**
-	 * The interval timers, by `ITIMER_*`, i.e. `signal->real_timer` and the two that count CPU time.
-	 */
-	protected readonly timers = new Map<number, { started: number; value: number; interval: number; timer: ReturnType<typeof setTimeout> }>();
+	/** The interval timers, by `ITIMER_*`, i.e. `signal->real_timer` and the two that count CPU time */
+	protected readonly itimers = new Map<number, IntervalTimer>();
 
-	/**
-	 * Arm or disarm an interval timer, i.e. `setitimer`.
-	 */
-	public setitimer(which: number, value: number, interval: number): { value: number; interval: number } {
-		const previous = this.timers.get(which);
+	/** What `timer_create` made, by id */
+	public readonly timers = new Map<number, IntervalTimer>();
 
-		const remaining = previous ? Math.max(0, previous.started + previous.value - Date.now()) : 0;
+	/** Arm or disarm an interval timer, i.e. `setitimer` */
+	public setitimer(which: number, value: number, interval: number): TimerSetting {
+		const timer = this.itimers.getOrInsertComputed(which, () => new IntervalTimer(() => this.kill(itimer_signals[which] ?? Signal.ALRM)));
+		return timer.arm({ value, interval });
+	}
 
-		if (previous) {
-			clearTimeout(previous.timer);
-			this.timers.delete(which);
-		}
-
-		if (value > 0) {
-			const fire = (): void => {
-				if (interval > 0) this.setitimer(which, interval, interval);
-				else this.timers.delete(which);
-
-				this.kill(itimer_signals[which] ?? Signal.ALRM);
-			};
-
-			this.timers.set(which, { started: Date.now(), value, interval, timer: setTimeout(fire, value) });
-		}
-
-		return { value: remaining, interval: previous?.interval ?? 0 };
+	/** Get rid of the timers from `timer_create`, i.e. `exit_itimers` */
+	public delete_timers(): void {
+		for (const timer of this.timers.values()) timer.arm({ value: 0, interval: 0 });
+		this.timers.clear();
 	}
 
 	/** Stop the process and drop what is left of it, without anyone waiting for its exit code */
