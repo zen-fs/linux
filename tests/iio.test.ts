@@ -15,7 +15,6 @@ before(async () => {
 	await boot();
 	await industrialio.init();
 	web_sensor.params.get('autosuspend')!.value = 20;
-	web_sensor.params.get('timeout')!.value = 50;
 });
 
 /** What the fake browser and its user are like */
@@ -201,8 +200,12 @@ suite('Finding sensors', () => {
 	});
 
 	test('a sensor that never answers', async () => {
+		const timeout = web_sensor.params.get('timeout')!;
+		const { value } = timeout;
+		timeout.value = 50;
 		page.silent = true;
 		await load({ accelerometer: 'granted' });
+		timeout.value = value;
 		assert.deepEqual(names(), []);
 	});
 
