@@ -14,6 +14,7 @@ export * from './wait.js';
 
 export * from './syscall/table.js';
 import './syscall/fs.js';
+import './syscall/net.js';
 import './syscall/proc.js';
 
 export * from './drivers/base/base.js';
@@ -37,6 +38,9 @@ export * from './drivers/tty/index.js';
 export * from './drivers/usb/index.js';
 export * from './drivers/tty/serial/index.js';
 export * from './drivers/webstorage/index.js';
+
+export * from './net/socket.js';
+export * from './net/core/sock.js';
 
 export * from './sound/index.js';
 export * from './sound/webmidi/index.js';

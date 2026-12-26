@@ -6,6 +6,7 @@
 import type { Type } from 'memium';
 import { array, FieldBuilder, packed, primitive, registerType, struct, types as t } from 'memium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
+import type { Message } from './socket.js';
 
 /**
  * A 64-bit field carried as a `number`.
@@ -746,6 +747,26 @@ export interface Syscalls {
 	sigaction(signal: number, caught: boolean): number;
 	poll(fds: readonly { fd: number; events: number }[], timeout: number): number;
 	pipe(flags: number): number;
+
+	// Sockets. An address is the bytes of a `sockaddr`.
+	/** @param type can have `SOCK_NONBLOCK` and `SOCK_CLOEXEC` in it */
+	socket(family: number, type: number, protocol: number): number;
+	bind(fd: number, address: Uint8Array): number;
+	connect(fd: number, address: Uint8Array): number;
+	listen(fd: number, backlog: number): number;
+	/** Leaves the address of the peer in the region */
+	accept(fd: number, flags: number): number;
+	/** This is also what `sendto` is made of */
+	sendmsg(fd: number, message: Message, flags: number): number;
+	/** Leaves the message in the region, see `write_received` in `./socket.js`. This is also what `recvfrom` is made of. */
+	recvmsg(fd: number, length: number, controllen: number, flags: number): number;
+	shutdown(fd: number, how: number): number;
+	/** Leaves the value in the region */
+	getsockopt(fd: number, level: number, option: number, length: number): number;
+	setsockopt(fd: number, level: number, option: number, value: Uint8Array): number;
+	/** Leaves an address in the region */
+	getsockname(fd: number): number;
+	getpeername(fd: number): number;
 
 	setitimer(which: number, value: number, interval: number): number;
 	// The system

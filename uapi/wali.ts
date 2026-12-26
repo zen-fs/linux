@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { Errno } from 'kerium';
+import { struct, types as t } from 'memium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
 import { capabilityVersion, CapData, CapHeader, F_GETLK, F_SETLK, F_SETLKW } from './abi.js';
 import type { Syscalls } from './abi.js';
@@ -13,6 +14,7 @@ import './joystick.js';
 import './serial.js';
 import { environ, argv as get_argv, getpid } from './process.js';
 import './usb.js';
+import { read_received } from './socket.js';
 
 /** The flags `__get_init_envfile` needs to leave the environment somewhere musl can read it */
 const O_WRONLY = 1,
@@ -237,17 +239,7 @@ export const wali = {
 		return BigInt(total);
 	},
 	SYS_writev: (fd: number, iov: number, count: number) => {
-		const parts = iovecs(iov, count);
-		const total = parts.reduce((sum, { length }) => sum + length, 0);
-
-		const data = new Uint8Array(total);
-		let offset = 0;
-		for (const { base, length } of parts) {
-			data.set(read_at(base, length), offset);
-			offset += length;
-		}
-
-		return sys('write', fd, data, -1);
+		return sys('write', fd, gather(iov, count), -1);
 	},
 
 	SYS_lseek: (fd: number, offset: bigint, whence: number) => sys('lseek', fd, Number(offset), whence),
@@ -277,6 +269,72 @@ export const wali = {
 	SYS_ppoll: (ptr: number, nfds: number, ts: number) => poll_fds(ptr, nfds, duration(ts, 1e6)),
 	SYS_select: (nfds: number, r: number, w: number, e: number, tv: number) => select_fds(nfds, r, w, e, duration(tv, 1e3)),
 	SYS_pselect6: (nfds: number, r: number, w: number, e: number, ts: number) => select_fds(nfds, r, w, e, duration(ts, 1e6)),
+
+	// Sockets
+	SYS_socket: (family: number, type: number, protocol: number) => sys('socket', family, type, protocol),
+	SYS_bind: (fd: number, address: number, length: number) => sys('bind', fd, read_at(address, length)),
+	SYS_connect: (fd: number, address: number, length: number) => sys('connect', fd, read_at(address, length)),
+	SYS_listen: (fd: number, backlog: number) => sys('listen', fd, backlog),
+	SYS_accept: (fd: number, address: number, length: number) => accept(fd, address, length, 0),
+	SYS_accept4: (fd: number, address: number, length: number, flags: number) => accept(fd, address, length, flags),
+	SYS_getsockname: (fd: number, address: number, length: number) => named('getsockname', address, length, fd),
+	SYS_getpeername: (fd: number, address: number, length: number) => named('getpeername', address, length, fd),
+	SYS_shutdown: (fd: number, how: number) => sys('shutdown', fd, how),
+	SYS_setsockopt: (fd: number, level: number, option: number, value: number, length: number) =>
+		sys('setsockopt', fd, level, option, read_at(value, length)),
+	SYS_getsockopt: (fd: number, level: number, option: number, value: number, length: number) => {
+		sync();
+		return named('getsockopt', value, length, fd, level, option, view.getInt32(length, true));
+	},
+
+	SYS_sendto: (fd: number, data: number, count: number, flags: number, address: number, length: number) =>
+		sys('sendmsg', fd, { data: read_at(data, count), name: address ? read_at(address, length) : undefined }, flags),
+	SYS_recvfrom: (fd: number, ptr: number, count: number, flags: number, address: number, length: number) => {
+		const received = syscall_raw('recvmsg', fd, count, 0, flags);
+		if (received < 0) return BigInt(received);
+
+		const { data, name } = read_received(returned);
+		sync();
+		bytes.set(data, ptr);
+		if (address) give_sized(address, length, name);
+		return BigInt(received);
+	},
+	SYS_sendmsg: (fd: number, ptr: number, flags: number) => {
+		const { name, namelen, iov, iovlen, control, controllen } = struct_at(Msghdr, ptr);
+		return sys(
+			'sendmsg',
+			fd,
+			{
+				data: gather(iov, iovlen),
+				name: name ? read_at(name, namelen) : undefined,
+				control: control ? read_at(control, controllen) : undefined,
+			},
+			flags
+		);
+	},
+	SYS_recvmsg: (fd: number, ptr: number, flags: number) => {
+		const header = struct_at(Msghdr, ptr);
+		const parts = iovecs(header.iov, header.iovlen);
+		const room = parts.reduce((sum, { length }) => sum + length, 0);
+
+		const received = syscall_raw('recvmsg', fd, room, header.control ? header.controllen : 0, flags);
+		if (received < 0) return BigInt(received);
+
+		const { data, name, control, flags: received_flags } = read_received(returned);
+
+		sync();
+		let offset = 0;
+		for (const { base, length } of parts) {
+			bytes.set(data.subarray(offset, offset + length), base);
+			offset += length;
+		}
+		if (header.name) bytes.set(name.subarray(0, header.namelen), header.name);
+		if (header.control) bytes.set(control, header.control);
+
+		Object.assign(header, { namelen: name.byteLength, controllen: control.byteLength, flags: received_flags });
+		bytes.set(new Uint8Array(header.buffer, header.byteOffset, Msghdr.size), ptr);
+		return BigInt(received);
+	},
 
 	// Metadata. The kernel writes a `struct stat` that is already the layout musl expects.
 	SYS_stat: (path: number, ptr: number) => filled_at('stat', ptr, getString(path)),
@@ -671,6 +729,54 @@ function select_fds(nfds: number, readfds: number, writefds: number, exceptfds: 
 	});
 
 	return BigInt(ready);
+}
+
+/** `struct msghdr`, with musl's padding for a 64-bit `size_t` in the kernel's structure */
+class Msghdr extends struct('msghdr', {
+	name: t.uint32,
+	namelen: t.uint32,
+	iov: t.uint32,
+	iovlen: t.uint32,
+	__pad1: t.uint32,
+	control: t.uint32,
+	controllen: t.uint32,
+	__pad2: t.uint32,
+	flags: t.uint32,
+}) {}
+
+/** Put an answer at a pointer when another says how much room it has, and is told how much there was to put */
+function give_sized(ptr: number, length: number, data: Uint8Array): void {
+	sync();
+	bytes.set(data.subarray(0, view.getUint32(length, true)), ptr);
+	view.setUint32(length, data.byteLength, true);
+}
+
+/** A syscall whose answer goes where {@link give_sized} puts it */
+function named<K extends keyof Syscalls>(name: K, ptr: number, length: number, ...args: Parameters<Syscalls[K]>): bigint {
+	const value = syscall_raw(name, ...args);
+	if (value < 0) return BigInt(value);
+	give_sized(ptr, length, returned);
+	return 0n;
+}
+
+function accept(fd: number, address: number, length: number, flags: number): bigint {
+	const accepted = syscall_raw('accept', fd, flags);
+	if (accepted >= 0 && address) give_sized(address, length, returned);
+	return BigInt(accepted);
+}
+
+/** Everything an array of `struct iovec` points at */
+function gather(iov: number, count: number): Uint8Array {
+	const parts = iovecs(iov, count);
+	const data = new Uint8Array(parts.reduce((sum, { length }) => sum + length, 0));
+
+	let offset = 0;
+	for (const { base, length } of parts) {
+		data.set(read_at(base, length), offset);
+		offset += length;
+	}
+
+	return data;
 }
 
 /** The `struct iovec` array at a pointer. Its members are pointers, so it is 8 bytes, not 16. */

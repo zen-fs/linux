@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import * as abi from '@zenfs/linux/uapi/socket';
+import type { Exception } from 'kerium';
+import { withErrno } from 'kerium';
+import type { Process } from '../../process.js';
+import type { WaitQueue } from '../../wait.js';
+import { wait_event_any } from '../../wait.js';
+import type { Socket } from '../socket.js';
+
+/** Which ways a socket has been shut down, i.e. `RCV_SHUTDOWN` and `SEND_SHUTDOWN` */
+export const RCV_SHUTDOWN = 1,
+	SEND_SHUTDOWN = 2,
+	SHUTDOWN_MASK = 3;
+
+/** The default and the most that can be asked for, i.e. `sysctl_rmem_max` and `sysctl_wmem_max` */
+const bufferMax = 212992;
+
+/** `SOCK_MIN_SNDBUF` and `SOCK_MIN_RCVBUF` */
+const minSendBuffer = 4608,
+	minReceiveBuffer = 2304;
+
+/** The part of a socket that doesn't depend on its protocol, i.e. `struct sock` */
+export abstract class Sock {
+	public readonly type: number;
+
+	public readonly wait: WaitQueue;
+
+	/** Packets that have arrived */
+	public readonly receive_queue: Uint8Array[] = [];
+
+	/** How many bytes have been sent but not dealt with, i.e. `sk_wmem_alloc` */
+	public wmem: number = 0;
+
+	/** Reported once, by whatever is called next */
+	public error?: Exception;
+
+	/** `RCV_SHUTDOWN` and `SEND_SHUTDOWN` */
+	public shutdown: number = 0;
+
+	public reuse: boolean = false;
+
+	public sndbuf: number = bufferMax;
+	public rcvbuf: number = bufferMax;
+
+	/** How long to wait in milliseconds, or -1 to wait forever */
+	public sndtimeo: number = -1;
+	public rcvtimeo: number = -1;
+
+	public constructor(
+		socket: Socket,
+		public readonly family: number,
+		public readonly protocol: number
+	) {
+		this.type = socket.type;
+		this.wait = socket.wait;
+	}
+
+	/** Whether there is anyone to receive from */
+	public abstract get connected(): boolean;
+
+	/** How many bytes are waiting to be received, i.e. `sk_rmem_alloc` */
+	public get rmem(): number {
+		return this.receive_queue.reduce((total, packet) => total + packet.byteLength, 0);
+	}
+
+	/** Throw the error the socket has, if it has one, i.e. `sock_error` */
+	public throw_error(): void {
+		const { error } = this;
+		if (!error) return;
+		this.error = undefined;
+		throw error;
+	}
+
+	/**
+	 * Take in a packet, i.e. `sock_queue_rcv_skb`.
+	 * @returns whether there was room for it
+	 */
+	public queue_receive(packet: Uint8Array): boolean {
+		if (this.rmem >= this.rcvbuf) return false;
+		this.receive_queue.push(packet);
+		this.wait.wake_up();
+		return true;
+	}
+}
+
+/** Whether a socket has enough room for something to be sent, i.e. `sock_writeable` */
+export function sock_writeable(sk: Sock): boolean {
+	return sk.wmem < sk.sndbuf >> 1;
+}
+
+/**
+ * Wait for a packet, i.e. `skb_recv_datagram`.
+ * @returns nothing when receiving was shut down
+ */
+export async function skb_recv_datagram(sk: Sock, flags: number, proc?: Process): Promise<Uint8Array | undefined> {
+	let packet: Uint8Array | undefined;
+
+	const arrived = (): boolean => {
+		sk.throw_error();
+		packet = flags & abi.MSG_PEEK ? sk.receive_queue[0] : sk.receive_queue.shift();
+		if (packet || sk.shutdown & RCV_SHUTDOWN) return true;
+		if (!sk.connected) throw withErrno('ENOTCONN');
+		return false;
+	};
+
+	if (await wait_event_any([sk.wait], arrived, proc, flags & abi.MSG_DONTWAIT ? 0 : sk.rcvtimeo)) return packet;
+	throw withErrno('EAGAIN');
+}
+
+function int_bytes(value: number): Uint8Array {
+	return new Uint8Array(new Int32Array([value]).buffer);
+}
+
+/** @param timeout in milliseconds */
+function timeout_bytes(timeout: number): Uint8Array {
+	const time = new abi.Timeval(new ArrayBuffer(abi.Timeval.size));
+	if (timeout > 0) Object.assign(time, { sec: Math.floor(timeout / 1000), usec: Math.floor((timeout % 1000) * 1000) });
+	return new Uint8Array(time.buffer);
+}
+
+function read_timeout(value: Uint8Array): number {
+	if (value.byteLength < abi.Timeval.size) throw withErrno('EINVAL');
+	const { sec, usec } = new abi.Timeval(value.slice().buffer);
+	if (usec < 0 || usec >= 1e6) throw withErrno('EDOM');
+	if (sec < 0) return 0;
+	return sec || usec ? sec * 1000 + Math.ceil(usec / 1000) : -1;
+}
+
+/** Get an option at the `SOL_SOCKET` level */
+export function sk_getsockopt(sk: Sock, option: number): Uint8Array {
+	switch (option) {
+		case abi.SO_REUSEADDR:
+			return int_bytes(Number(sk.reuse));
+		case abi.SO_TYPE:
+			return int_bytes(sk.type);
+		case abi.SO_PROTOCOL:
+			return int_bytes(sk.protocol);
+		case abi.SO_DOMAIN:
+			return int_bytes(sk.family);
+		case abi.SO_ERROR: {
+			const errno = sk.error?.errno ?? 0;
+			sk.error = undefined;
+			return int_bytes(errno);
+		}
+		case abi.SO_SNDBUF:
+			return int_bytes(sk.sndbuf);
+		case abi.SO_RCVBUF:
+			return int_bytes(sk.rcvbuf);
+		case abi.SO_SNDTIMEO_OLD:
+		case abi.SO_SNDTIMEO_NEW:
+			return timeout_bytes(sk.sndtimeo);
+		case abi.SO_RCVTIMEO_OLD:
+		case abi.SO_RCVTIMEO_NEW:
+			return timeout_bytes(sk.rcvtimeo);
+		default:
+			throw withErrno('ENOPROTOOPT');
+	}
+}
+
+/** Set an option at the `SOL_SOCKET` level */
+export function sk_setsockopt(sk: Sock, option: number, value: Uint8Array): void {
+	if (value.byteLength < 4) throw withErrno('EINVAL');
+	const [int] = new Int32Array(value.slice(0, 4).buffer);
+
+	switch (option) {
+		case abi.SO_REUSEADDR:
+			sk.reuse = !!int;
+			break;
+		// The size counts twice to make up for overhead, and one that is negative is as big as it can be
+		case abi.SO_SNDBUF:
+			sk.sndbuf = Math.max(Math.min(int >>> 0, bufferMax) * 2, minSendBuffer);
+			sk.wait.wake_up();
+			break;
+		case abi.SO_RCVBUF:
+			sk.rcvbuf = Math.max(Math.min(int >>> 0, bufferMax) * 2, minReceiveBuffer);
+			break;
+		case abi.SO_SNDTIMEO_OLD:
+		case abi.SO_SNDTIMEO_NEW:
+			sk.sndtimeo = read_timeout(value);
+			break;
+		case abi.SO_RCVTIMEO_OLD:
+		case abi.SO_RCVTIMEO_NEW:
+			sk.rcvtimeo = read_timeout(value);
+			break;
+		default:
+			throw withErrno('ENOPROTOOPT');
+	}
+}

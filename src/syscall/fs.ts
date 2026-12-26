@@ -23,6 +23,7 @@ import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
 import { close_file, open_file } from '../fs/open.js';
 import { create_pipe } from '../fs/pipe.js';
+import { sock_from_file, sock_read, sock_write } from '../net/socket.js';
 import type { Process } from '../process.js';
 import { processes } from '../process.js';
 import { interruptible, wait_event, wait_event_any, watch_interrupts } from '../wait.js';
@@ -162,6 +163,13 @@ define_syscall('read', async (proc, fd, count, position) => {
 	handle.assert_readable();
 	const interrupted = watch_interrupts(proc);
 
+	const socket = sock_from_file(handle);
+	if (socket) {
+		const data = await sock_read(socket, length, proc);
+		if (interrupted()) throw withErrno('EINTR');
+		return thread_of(proc).put(data);
+	}
+
 	// The region is shared memory, which most web APIs refuse to fill
 	const buffer = new Uint8Array(length);
 	const got = await read_device(proc, handle, interrupted, buffer, start);
@@ -176,6 +184,10 @@ define_syscall('write', async (proc, fd, data, position) => {
 
 	if (handle instanceof DeviceHandle) {
 		handle.assert_writable();
+
+		const socket = sock_from_file(handle);
+		if (socket) return await sock_write(socket, data, proc);
+
 		await handle.file.opening;
 		if (!handle.file.ops.write) throw withErrno('EINVAL');
 		const interrupted = watch_interrupts(proc);
