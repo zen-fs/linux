@@ -18,7 +18,7 @@ export interface ConfigAttribute {
 	/** @default 0o644 */
 	mode: number;
 	show?(): string;
-	store?(value: string): void;
+	store?(value: string, nowait: boolean): void | Promise<void>;
 }
 
 /** Anything that can show up in a configfs directory */
@@ -102,7 +102,7 @@ export class ConfigItem {
 	public create_attribute(
 		name: string,
 		show?: ((item: this) => string) | null,
-		store?: ((item: this, value: string) => void) | null,
+		store?: ((item: this, value: string, nowait: boolean) => void | Promise<void>) | null,
 		mode: number = store ? (show ? 0o644 : 0o200) : 0o444
 	): ConfigAttribute {
 		if (this.lookup(name)) throw withErrno('EEXIST');
@@ -111,7 +111,7 @@ export class ConfigItem {
 			name,
 			mode,
 			show: show ? () => show(this) : undefined,
-			store: store ? (value: string) => store(this, value) : undefined,
+			store: store ? (value: string, nowait: boolean) => store(this, value, nowait) : undefined,
 		};
 
 		this.attributes.set(name, attr);
@@ -269,11 +269,8 @@ export class ConfigFS extends KernelFS<ConfigItem, ConfigAttribute, ConfigLink> 
 		return entry instanceof ConfigLink && entry.target !== undefined;
 	}
 
-	protected override store(entry: ConfigEntry, value: string): void {
-		if (!(entry instanceof ConfigLink)) {
-			super.store(entry, value);
-			return;
-		}
+	protected override store(entry: ConfigEntry, value: string, nowait: boolean): void | Promise<void> {
+		if (!(entry instanceof ConfigLink)) return super.store(entry, value, nowait);
 
 		if (entry.target) throw withErrno('EPERM');
 

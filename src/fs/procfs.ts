@@ -17,7 +17,7 @@ export interface ProcFile {
 	/** @default 0o444 */
 	mode: number;
 	show(): string;
-	store?(value: string): void;
+	store?(value: string, nowait: boolean): void | Promise<void>;
 }
 
 /**

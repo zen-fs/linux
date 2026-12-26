@@ -122,7 +122,7 @@ export class DebugLink extends DebugEntry {
 export class DebugFile extends DebugEntry {
 	/** These come straight from the operations the file was made with */
 	public show?: () => string | Uint8Array;
-	public store?: (value: string) => void;
+	public store?: (value: string, nowait: boolean) => void | Promise<void>;
 
 	public constructor(
 		name: string,

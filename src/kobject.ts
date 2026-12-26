@@ -52,7 +52,7 @@ export class KObject {
 
 		const bound: Attribute = { ...attr, name };
 		if (this.show) bound.show = () => this.show!(attr);
-		if (this.store) bound.store = value => this.store!(attr, value);
+		if (this.store) bound.store = (value, nowait) => this.store!(attr, value, nowait);
 		return bound;
 	}
 
@@ -76,7 +76,7 @@ export class KObject {
 	}
 
 	show?(attr: Attribute): string;
-	store?(attr: Attribute, value: string): void;
+	store?(attr: Attribute, value: string, nowait: boolean): void | Promise<void>;
 
 	/**
 	 * Notify listeners that something happened to `kobj`.
@@ -134,7 +134,7 @@ export class KObject {
 	create_attribute(
 		name: string,
 		show?: ((kobj: KObject) => string) | null,
-		store?: ((kobj: KObject, value: string) => void) | null,
+		store?: ((kobj: KObject, value: string, nowait: boolean) => void | Promise<void>) | null,
 		mode: number = store ? (show ? 0o644 : 0o200) : 0o444
 	): Attribute {
 		if (this.lookup(name)) throw withErrno('EEXIST');
@@ -143,7 +143,7 @@ export class KObject {
 			name,
 			mode,
 			show: show ? () => show(this) : undefined,
-			store: store ? (value: string) => store(this, value) : undefined,
+			store: store ? (value: string, nowait: boolean) => store(this, value, nowait) : undefined,
 		};
 
 		this.children.set(name, attr);
@@ -166,7 +166,8 @@ export interface Attribute {
 	/** @default 0o444 */
 	mode: number;
 	show?(): string;
-	store?(value: string): void;
+	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
+	store?(value: string, nowait: boolean): void | Promise<void>;
 }
 
 export interface KObjectAttribute extends Attribute {}

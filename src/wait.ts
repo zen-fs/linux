@@ -82,3 +82,13 @@ export async function wait_event_any(queues: readonly WaitQueue[], condition: ()
 
 	return true;
 }
+
+/**
+ * Take the result of an operation for a caller that can't wait, i.e. one made with `IOCB_NOWAIT`.
+ * @throws ENOTSUP when the operation isn't done yet. Whatever becomes of it is ignored.
+ */
+export function finish_nowait<T>(result: T | Promise<T>): T {
+	if (!(result instanceof Promise)) return result;
+	result.catch(() => {});
+	throw withErrno('ENOTSUP', 'The operation has to wait, which a synchronous call can not do');
+}

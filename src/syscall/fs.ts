@@ -16,6 +16,7 @@ import { Cap, require_capable } from '../capability.js';
 import type { WinSize } from '../drivers/tty/index.js';
 import type { DeviceFileWithOps } from '../fs/devtmpfs.js';
 import { DevTmpFS, EPOLLIN, EPOLLOUT } from '../fs/devtmpfs.js';
+import { KernelFS } from '../fs/kernfs.js';
 import { create_pipe, PipeFS } from '../fs/pipe.js';
 import type { Process } from '../process.js';
 import { processes } from '../process.js';
@@ -95,6 +96,9 @@ define_syscall('write', async (proc, fd, data, position) => {
 		if (handle.flag & O_NONBLOCK) throw withErrno('EAGAIN');
 		await wait_event(queue, () => !!(poll(device) & EPOLLOUT), proc);
 	}
+
+	// Storing to an attribute can take as long as it wants
+	if (handle.fs instanceof KernelFS) return await handle.write(data, 0, data.byteLength, position < 0 ? undefined : position);
 
 	return handle.writeSync(data, 0, data.byteLength, position < 0 ? undefined : position);
 });

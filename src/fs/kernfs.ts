@@ -4,6 +4,7 @@ import { FileSystem, Inode, InodeFlags, Sync } from '@zenfs/core';
 import { S_IFDIR, S_IFLNK, S_IFREG } from '@zenfs/core/constants';
 import { withErrno } from 'kerium';
 import { _throw, decodeUTF8, encodeUTF8 } from 'utilium';
+import { finish_nowait } from '../wait.js';
 
 /** A directory, e.g. a `KObject` in sysfs */
 export interface KFSDir<File extends KFSFile = KFSFile, Link extends KFSLink = KFSLink> {
@@ -16,7 +17,8 @@ export interface KFSDir<File extends KFSFile = KFSFile, Link extends KFSLink = K
 export interface KFSFile {
 	readonly mode: number;
 	show?(): string | Uint8Array;
-	store?(value: string): void;
+	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
+	store?(value: string, nowait: boolean): void | Promise<void>;
 }
 
 export interface KFSLink {
@@ -68,12 +70,12 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 	 * Take what was written to a node.
 	 * @throws EIO when there is nothing behind the file to take it
 	 */
-	protected store(node: Dir | File | Link, value: string): void {
+	protected store(node: Dir | File | Link, value: string, nowait: boolean): void | Promise<void> {
 		if (this.is_link(node)) throw withErrno('EPERM');
 
 		const file = node as File;
 		if (!file.store) throw withErrno('EIO');
-		file.store(value);
+		return file.store(value, nowait);
 	}
 
 	/**
@@ -137,14 +139,23 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 		return encoded.byteLength;
 	}
 
-	public writeSync(path: string, buffer: Uint8Array, offset: number): number {
+	protected start_store(path: string, buffer: Uint8Array, offset: number, nowait: boolean): void | Promise<void> {
 		const node = this._lookup(path);
 		if (this.is_dir(node)) throw withErrno('EISDIR');
 		if (offset) throw withErrno('EINVAL');
 
-		this.store(node, decodeUTF8(buffer));
+		return this.store(node, decodeUTF8(buffer), nowait);
+	}
+
+	public writeSync(path: string, buffer: Uint8Array, offset: number): number {
+		finish_nowait(this.start_store(path, buffer, offset, true));
 		return buffer.byteLength;
 	}
+
+	public override write = async (path: string, buffer: Uint8Array, offset: number): Promise<number> => {
+		await this.start_store(path, buffer, offset, false);
+		return buffer.byteLength;
+	};
 
 	public syncSync(): void {
 		return;
