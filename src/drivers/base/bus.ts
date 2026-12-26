@@ -66,7 +66,7 @@ export class BusType<TDevice extends Device = Device, TDriver extends DeviceDriv
 	 */
 	match?(device: TDevice, driver: Readonly<TDriver>): boolean;
 
-	remove?(device: TDevice): void;
+	remove?(device: TDevice): void | Promise<void>;
 
 	shutdown?(device: TDevice): void;
 

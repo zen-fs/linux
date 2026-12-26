@@ -20,6 +20,7 @@ export * from './drivers/base/base.js';
 export * from './drivers/base/bus.js';
 export * from './drivers/base/class.js';
 export * from './drivers/base/cpu.js';
+export { wait_for_device_probe } from './drivers/base/dd.js';
 export * from './drivers/base/driver.js';
 export * from './drivers/base/init.js';
 export * from './drivers/base/memory.js';

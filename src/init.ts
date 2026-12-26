@@ -3,6 +3,7 @@ import { withErrno } from 'kerium';
 import type { Level as LogLevel } from 'kerium/log';
 import { emerg, err, fancy, info, Level, warn } from 'kerium/log';
 import { encodeUTF8, type WithRequired } from 'utilium';
+import { wait_for_device_probe } from './drivers/base/dd.js';
 import { driver_init } from './drivers/base/init.js';
 import { char_dev_init } from './drivers/char/mem.js';
 import { of_platform_populate } from './drivers/of/device_tree.js';
@@ -236,6 +237,9 @@ export async function init(options: InitOptions = {}): Promise<Process> {
 	await tty.init();
 	flush_kernel_log();
 	await web_storage.init();
+
+	await wait_for_device_probe();
+	flush_kernel_log();
 
 	const proc = new Process({ context: defaultContext, argv: initConfig.argv, env: { ...initConfig.env } });
 

@@ -31,9 +31,9 @@ export interface DeviceDriverInit<TDevice extends Device = Device> {
 	attrs?: Record<string, DriverAttribute>;
 	dev_attrs?: Record<string, DeviceAttribute>;
 
-	probe?: (device: TDevice) => boolean;
+	probe?: (device: TDevice) => boolean | Promise<boolean>;
 
-	remove?: (device: TDevice) => void;
+	remove?: (device: TDevice) => void | Promise<void>;
 	shutdown?: (device: TDevice) => void;
 
 	suspend?: (device: TDevice) => void;
@@ -79,9 +79,18 @@ export class DeviceDriver<TDevice extends Device = Device> {
 		if (init.resume) this.resume = init.resume;
 	}
 
-	probe?(device: TDevice): boolean;
+	/**
+	 * Start driving a device.
+	 * One that returns a promise carries on in the background, and nothing else gets the device until it is done.
+	 * @returns whether the driver took the device
+	 */
+	probe?(device: TDevice): boolean | Promise<boolean>;
 
-	remove?(device: TDevice): void;
+	/**
+	 * Stop driving a device. This can come after the device is unregistered,
+	 * if that happened while an asynchronous `probe` was running.
+	 */
+	remove?(device: TDevice): void | Promise<void>;
 	shutdown?(device: TDevice): void;
 
 	suspend?(device: TDevice): void;
@@ -143,7 +152,10 @@ export class DeviceDriver<TDevice extends Device = Device> {
 		this.attach();
 	}
 
-	/** Undo `register`, unbinding every device the driver is bound to */
+	/**
+	 * Undo `register`, unbinding every device the driver is bound to.
+	 * A probe that is still running is undone once it is done.
+	 */
 	unregister(): void {
 		if (!this.kobject) return;
 
@@ -166,6 +178,10 @@ export class DeviceDriver<TDevice extends Device = Device> {
 	 */
 	attach(): void {
 		for (const device of this.bus.devices) {
+			if (device._pending) {
+				device._pending.waiting.add(this);
+				continue;
+			}
 			if (device.driver || !this.matches(device)) continue;
 			device.try_bind(this);
 		}
@@ -179,7 +195,7 @@ export class DeviceDriver<TDevice extends Device = Device> {
 	bind(name: string): void {
 		const device = this.bus.find_device(name.trim());
 		if (!device) throw withErrno('ENODEV');
-		if (device.driver) throw withErrno('EBUSY');
+		if (device.driver || device._pending) throw withErrno('EBUSY');
 		if (!this.matches(device)) throw withErrno('ENODEV');
 		device.try_bind(this);
 	}

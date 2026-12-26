@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { withErrno } from 'kerium';
+import { err } from 'kerium/log';
 import { _throw, pick } from 'utilium';
 import type { BusType } from './drivers/base/bus.js';
 import type { Class } from './drivers/base/class.js';
+import type { PendingBind } from './drivers/base/dd.js';
+import { track_bind } from './drivers/base/dd.js';
 import type { DeviceDriver } from './drivers/base/driver.js';
 import type { DeviceTreeNode } from './drivers/of/device_tree.js';
 import type { Attribute, UEventEnv } from './kobject.js';
@@ -152,6 +155,12 @@ export class Device<TData = unknown> {
 
 	public power: Partial<DevicePowerInfo> = {};
 
+	/**
+	 * Set while a driver's asynchronous `probe` or `remove` is running
+	 * @internal
+	 */
+	public _pending?: PendingBind;
+
 	public removable?: 'unknown' | 'removable' | 'fixed';
 
 	constructor(init: DeviceInit) {
@@ -207,20 +216,38 @@ export class Device<TData = unknown> {
 
 	/**
 	 * Look for a driver on the device's bus that can handle it.
-	 * @returns whether the device ended up bound
+	 * @returns whether the device ended up bound, which isn't known yet when a driver probes asynchronously
 	 */
 	attach(): boolean {
 		// Already bound, so just link it up
-		if (this.driver) {
+		if (this.driver && !this._pending) {
 			this.link_driver();
 			return true;
 		}
 
-		if (!this.bus) return false;
+		return !!this.bus && this.offer(this.bus.drivers);
+	}
 
-		for (const drv of this.bus.drivers) {
-			if (!drv.matches(this)) continue;
-			if (this.try_bind(drv)) return true;
+	/**
+	 * Offer the device to each driver until one takes it.
+	 * While one is still probing, the rest wait to see whether it does.
+	 * @param failed what to do about a probe that fails, which otherwise stops the search
+	 */
+	protected offer(drivers: Iterable<DeviceDriver>, failed?: (drv: DeviceDriver, error: unknown) => void): boolean {
+		for (const drv of drivers) {
+			if (this._pending) {
+				this._pending.waiting.add(drv);
+				continue;
+			}
+
+			if (!this.bus?.drivers.has(drv) || !drv.matches(this)) continue;
+
+			try {
+				if (this.try_bind(drv)) return true;
+			} catch (e) {
+				if (!failed) throw e;
+				failed(drv, e);
+			}
 		}
 
 		return false;
@@ -229,23 +256,67 @@ export class Device<TData = unknown> {
 	/**
 	 * Offer the device to a driver, binding the two if the driver's `probe` accepts it.
 	 * A driver without a `probe` takes every device the bus matched for it.
-	 * @returns whether the device was bound
+	 * @returns whether the device was bound, which isn't known yet when the driver probes asynchronously
 	 */
 	try_bind(drv: DeviceDriver): boolean {
 		this.driver = drv;
 
+		let accepted: boolean | Promise<boolean>;
+
 		try {
-			if (drv.probe && !drv.probe(this)) {
-				delete this.driver;
-				return false;
-			}
+			accepted = drv.probe ? drv.probe(this) : true;
 		} catch (e) {
 			delete this.driver;
 			throw e;
 		}
 
+		if (accepted instanceof Promise) {
+			this._pending = { cancelled: false, waiting: new Set() };
+			track_bind(this.finish_probe(drv, accepted, this._pending));
+			return false;
+		}
+
+		if (!accepted) {
+			delete this.driver;
+			return false;
+		}
+
 		this.link_driver();
 		return true;
+	}
+
+	/** The rest of `try_bind` for a driver that probes asynchronously */
+	protected async finish_probe(drv: DeviceDriver, probe: Promise<boolean>, pending: PendingBind): Promise<void> {
+		try {
+			const accepted = await probe;
+
+			if (accepted && !pending.cancelled) {
+				delete this._pending;
+				this.link_driver();
+				return;
+			}
+
+			if (accepted) await this.call_remove();
+		} catch (e) {
+			this.probe_failed(drv, e);
+		}
+
+		delete this.driver;
+		this.finish_pending(pending);
+	}
+
+	/** Let go of the device, and offer it to whichever drivers came along in the meantime */
+	protected finish_pending(pending: PendingBind): void {
+		delete this._pending;
+		if (this.kobject) this.offer(pending.waiting, (drv, error) => this.probe_failed(drv, error));
+	}
+
+	protected probe_failed(drv: DeviceDriver, error: unknown): void {
+		err(`${this.bus?.name} ${this.name}: probe with driver ${drv.name} failed: ${String(error)}`);
+	}
+
+	protected call_remove(): void | Promise<void> {
+		return this.driver?.remove ? this.driver.remove(this) : this.bus?.remove?.(this);
 	}
 
 	/**
@@ -253,7 +324,7 @@ export class Device<TData = unknown> {
 	 * @throws EBUSY if the device is already bound
 	 */
 	bind_driver(drv: DeviceDriver): void {
-		if (this.driver) throw withErrno('EBUSY');
+		if (this.driver || this._pending) throw withErrno('EBUSY');
 
 		this.driver = drv;
 		this.link_driver();
@@ -261,8 +332,14 @@ export class Device<TData = unknown> {
 
 	/**
 	 * Unbind a device from its driver. Does nothing if it isn't bound.
+	 * When the driver is still probing, this undoes that once it is done.
 	 */
 	release_driver(): void {
+		if (this._pending) {
+			this._pending.cancelled = true;
+			return;
+		}
+
 		if (!this.driver) return;
 
 		if (this.kobject) {
@@ -270,10 +347,20 @@ export class Device<TData = unknown> {
 			if (this.driver.kobject) sysfs_remove_link(this.driver.kobject, this.name);
 		}
 
-		if (this.driver.remove) this.driver.remove(this);
-		else this.bus?.remove?.(this);
-
+		const removing = this.call_remove();
+		const { name } = this.driver;
 		delete this.driver;
+
+		if (removing instanceof Promise) {
+			const pending: PendingBind = { cancelled: false, waiting: new Set() };
+			this._pending = pending;
+			track_bind(
+				removing
+					.catch(e => err(`${this.name}: driver ${name} failed to let go of the device: ${String(e)}`))
+					.then(() => this.finish_pending(pending))
+			);
+		}
+
 		this.kobject?.notify_uevent('unbind');
 	}
 
@@ -328,6 +415,7 @@ export class Device<TData = unknown> {
 		if (!this.kobject) return;
 
 		this.release_driver();
+		this._pending?.waiting.clear();
 
 		this.kobject.notify_uevent('remove');
 

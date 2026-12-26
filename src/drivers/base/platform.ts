@@ -67,9 +67,8 @@ function platform_match(dev: PlatformDevice, drv: PlatformDriver): boolean {
 	return dev.name == drv.name;
 }
 
-function platform_remove(dev: PlatformDevice): void {
-	const drv = dev.driver;
-	if (drv.remove) drv.remove(dev);
+function platform_remove(dev: PlatformDevice): void | Promise<void> {
+	return dev.driver.remove?.(dev);
 }
 
 function platform_shutdown(dev: PlatformDevice): void {
