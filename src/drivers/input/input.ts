@@ -7,36 +7,20 @@ import type { InputAbsinfoFields, InputIdFields } from '@zenfs/linux/uapi/input'
 import { FF_MAX } from '@zenfs/linux/uapi/input';
 import {
 	ABS_MAX,
-	ABS_MT_SLOT,
-	ABS_MT_TOOL_Y,
-	ABS_MT_TOUCH_MAJOR,
-	EV_ABS,
-	EV_FF,
-	EV_KEY,
-	EV_LED,
+	AbsoluteAxis,
 	EV_MAX,
-	EV_MSC,
-	EV_PWR,
-	EV_REL,
-	EV_REP,
-	EV_SND,
-	EV_SW,
-	EV_SYN,
+	EventType,
 	INPUT_PROP_MAX,
+	Key,
 	KEY_MAX,
-	KEY_MIN_INTERESTING,
-	KEY_RESERVED,
 	LED_MAX,
 	MSC_MAX,
 	REL_MAX,
-	REP_DELAY,
 	REP_MAX,
-	REP_PERIOD,
+	RepeatSetting,
 	SND_MAX,
 	SW_MAX,
-	SYN_CONFIG,
-	SYN_MT_REPORT,
-	SYN_REPORT,
+	SynchronizationEvent,
 } from '@zenfs/linux/uapi/input-event-codes';
 import { withErrno } from 'kerium';
 import { err, info } from 'kerium/log';
@@ -62,31 +46,31 @@ export const input_class = new Class('input', { dev_node: device => ({ name: 'in
 
 /** `struct input_value` */
 export interface InputValue {
-	type: number;
+	type: EventType;
 	code: number;
 	value: number;
 }
 
 /** The bitmap holding the codes a device has of each type, and what sysfs calls it */
 const code_bits = {
-	[EV_KEY]: ['keybit', 'key'],
-	[EV_REL]: ['relbit', 'rel'],
-	[EV_ABS]: ['absbit', 'abs'],
-	[EV_MSC]: ['mscbit', 'msc'],
-	[EV_LED]: ['ledbit', 'led'],
-	[EV_SND]: ['sndbit', 'snd'],
-	[EV_FF]: ['ffbit', 'ff'],
-	[EV_SW]: ['swbit', 'sw'],
+	[EventType.KEY]: ['keybit', 'key'],
+	[EventType.REL]: ['relbit', 'rel'],
+	[EventType.ABS]: ['absbit', 'abs'],
+	[EventType.MSC]: ['mscbit', 'msc'],
+	[EventType.LED]: ['ledbit', 'led'],
+	[EventType.SND]: ['sndbit', 'snd'],
+	[EventType.FF]: ['ffbit', 'ff'],
+	[EventType.SW]: ['swbit', 'sw'],
 } as const;
 
-const code_types = [EV_KEY, EV_REL, EV_ABS, EV_MSC, EV_LED, EV_SND, EV_FF, EV_SW] as const;
+const code_types = [EventType.KEY, EventType.REL, EventType.ABS, EventType.MSC, EventType.LED, EventType.SND, EventType.FF, EventType.SW] as const;
 
 /**
  * The codes a device has of a type of events.
  * For `EV_SYN` this is the types themselves, like `EVIOCGBIT` does it.
  */
-export function input_bits(dev: InputDev, type: number): Bitmap | undefined {
-	if (type == EV_SYN) return dev.evbit;
+export function input_bits(dev: InputDev, type: EventType): Bitmap | undefined {
+	if (type == EventType.SYN) return dev.evbit;
 	return Object.hasOwn(code_bits, type) ? dev[code_bits[type as keyof typeof code_bits][0]] : undefined;
 }
 
@@ -215,7 +199,7 @@ export class InputDev {
 		const { bustype, vendor, product, version } = this.id;
 		return (
 			`input:b${id(bustype)}v${id(vendor)}p${id(product)}e${id(version)}-e${bits(this.evbit)}` +
-			`k${bits(this.keybit, KEY_MIN_INTERESTING)}r${bits(this.relbit)}a${bits(this.absbit)}m${bits(this.mscbit)}` +
+			`k${bits(this.keybit, Key.MIN_INTERESTING)}r${bits(this.relbit)}a${bits(this.absbit)}m${bits(this.mscbit)}` +
 			`l${bits(this.ledbit)}s${bits(this.sndbit)}f${bits(this.ffbit)}w${bits(this.swbit)}`
 		);
 	}
@@ -284,11 +268,11 @@ const input_devices = new Set<InputDev>();
 const input_handlers = new Set<InputHandler>();
 
 /** Mark a device as capable of an event */
-export function input_set_capability(dev: InputDev, type: number, code: number): void {
-	if (type != EV_PWR) {
-		const bits = type == EV_SYN ? undefined : input_bits(dev, type);
+export function input_set_capability(dev: InputDev, type: EventType, code: number): void {
+	if (type != EventType.PWR) {
+		const bits = type == EventType.SYN ? undefined : input_bits(dev, type);
 		if (!bits || code >= bits.count) throw withErrno('EINVAL', `Invalid input event ${code} of type ${type}`);
-		if (type == EV_ABS) input_alloc_absinfo(dev);
+		if (type == EventType.ABS) input_alloc_absinfo(dev);
 		bits.set(code);
 	}
 
@@ -306,7 +290,7 @@ function input_alloc_absinfo(dev: InputDev): InputAbsinfoFields[] {
  * @param flat how far from the center still counts as the center
  */
 export function input_set_abs_params(dev: InputDev, axis: number, minimum: number, maximum: number, fuzz: number = 0, flat: number = 0): void {
-	input_set_capability(dev, EV_ABS, axis);
+	input_set_capability(dev, EventType.ABS, axis);
 	Object.assign(input_alloc_absinfo(dev)[axis], { minimum, maximum, fuzz, flat });
 }
 
@@ -326,13 +310,13 @@ export function input_get_timestamp(dev: InputDev): number {
 function pass_values(dev: InputDev, values: readonly InputValue[]): void {
 	for (const handle of dev.grab ? [dev.grab] : dev.handles) if (handle.open) handle.handler.events(handle, values);
 
-	if (!dev.evbit.test(EV_REP) || !dev.evbit.test(EV_KEY)) return;
+	if (!dev.evbit.test(EventType.REP) || !dev.evbit.test(EventType.KEY)) return;
 
 	for (const { type, code, value } of values) {
-		if (type != EV_KEY || value == 2) continue;
+		if (type != EventType.KEY || value == 2) continue;
 		clearTimeout(dev.repeat_timer);
-		if (value && dev.softrepeat && dev.rep[REP_PERIOD] && dev.rep[REP_DELAY]) {
-			dev.repeat_timer = setTimeout(repeat_key, dev.rep[REP_DELAY], dev, code);
+		if (value && dev.softrepeat && dev.rep[RepeatSetting.PERIOD] && dev.rep[RepeatSetting.DELAY]) {
+			dev.repeat_timer = setTimeout(repeat_key, dev.rep[RepeatSetting.DELAY], dev, code);
 		}
 	}
 }
@@ -341,10 +325,10 @@ function repeat_key(dev: InputDev, code: number): void {
 	if (!dev.key.test(code) || !dev.keybit.test(code)) return;
 
 	input_set_timestamp(dev, performance.now());
-	handle_event(dev, EV_KEY, code, 2);
-	handle_event(dev, EV_SYN, SYN_REPORT, 1);
+	handle_event(dev, EventType.KEY, code, 2);
+	handle_event(dev, EventType.SYN, SynchronizationEvent.REPORT, 1);
 
-	if (dev.rep[REP_PERIOD]) dev.repeat_timer = setTimeout(repeat_key, dev.rep[REP_PERIOD], dev, code);
+	if (dev.rep[RepeatSetting.PERIOD]) dev.repeat_timer = setTimeout(repeat_key, dev.rep[RepeatSetting.PERIOD], dev, code);
 }
 
 function defuzz_abs_event(value: number, previous: number, fuzz: number): number {
@@ -365,24 +349,30 @@ interface Disposition {
 }
 
 /** Work out where an event goes, and update the state of the device with it */
-function get_disposition(dev: InputDev, type: number, code: number, value: number): Disposition {
+function get_disposition(dev: InputDev, type: EventType, code: number, value: number): Disposition {
 	switch (type) {
-		case EV_SYN:
-			return { handlers: code == SYN_CONFIG || code == SYN_REPORT || code == SYN_MT_REPORT, device: code == SYN_CONFIG };
-		case EV_KEY:
+		case EventType.SYN: {
+			const sync: SynchronizationEvent = code;
+			return {
+				handlers: sync == SynchronizationEvent.CONFIG || sync == SynchronizationEvent.REPORT || sync == SynchronizationEvent.MT_REPORT,
+				device: sync == SynchronizationEvent.CONFIG,
+			};
+		}
+		case EventType.KEY:
 			if (!dev.keybit.test(code)) return {};
 			if (value == 2) return { handlers: true };
 			if (dev.key.test(code) == !!value) return {};
 			dev.key.assign(code, !!value);
 			return { handlers: true };
-		case EV_SW:
+		case EventType.SW:
 			if (!dev.swbit.test(code) || dev.sw.test(code) == !!value) return {};
 			dev.sw.assign(code, !!value);
 			return { handlers: true };
-		case EV_ABS: {
-			if (!dev.absbit.test(code) || code == ABS_MT_SLOT) return {};
+		case EventType.ABS: {
+			const axis: AbsoluteAxis = code;
+			if (!dev.absbit.test(code) || axis == AbsoluteAxis.MT_SLOT) return {};
 			// Without slots, each contact reports all of its axes
-			if (code >= ABS_MT_TOUCH_MAJOR && code <= ABS_MT_TOOL_Y) return { handlers: true };
+			if (axis >= AbsoluteAxis.MT_TOUCH_MAJOR && axis <= AbsoluteAxis.MT_TOOL_Y) return { handlers: true };
 
 			const absinfo = dev.absinfo![code];
 			value = defuzz_abs_event(value, absinfo.value, absinfo.fuzz);
@@ -390,32 +380,32 @@ function get_disposition(dev: InputDev, type: number, code: number, value: numbe
 			absinfo.value = value;
 			return { handlers: true, value };
 		}
-		case EV_REL:
+		case EventType.REL:
 			return { handlers: dev.relbit.test(code) && !!value };
-		case EV_MSC:
+		case EventType.MSC:
 			return dev.mscbit.test(code) ? { handlers: true, device: true } : {};
-		case EV_LED:
+		case EventType.LED:
 			if (!dev.ledbit.test(code) || dev.led.test(code) == !!value) return {};
 			dev.led.assign(code, !!value);
 			return { handlers: true, device: true };
-		case EV_SND:
+		case EventType.SND:
 			if (!dev.sndbit.test(code)) return {};
 			dev.snd.assign(code, !!value);
 			return { handlers: true, device: true };
-		case EV_REP:
+		case EventType.REP:
 			if (code > REP_MAX || value < 0 || dev.rep[code] == value) return {};
 			dev.rep[code] = value;
 			return { handlers: true, device: true };
-		case EV_FF:
+		case EventType.FF:
 			return value >= 0 ? { handlers: true, device: true } : {};
-		case EV_PWR:
+		case EventType.PWR:
 			return { handlers: true, device: true };
 		default:
 			return {};
 	}
 }
 
-function handle_event(dev: InputDev, type: number, code: number, value: number): void {
+function handle_event(dev: InputDev, type: EventType, code: SynchronizationEvent, value: number): void {
 	const disposition = get_disposition(dev, type, code, value);
 
 	if (disposition.device && dev.ready) dev.event?.(type, code, value);
@@ -423,9 +413,9 @@ function handle_event(dev: InputDev, type: number, code: number, value: number):
 
 	dev.values.push({ type, code, value: disposition.value ?? value });
 
-	const flush = type == EV_SYN && code == SYN_REPORT;
+	const flush = type == EventType.SYN && code == SynchronizationEvent.REPORT;
 	if (!flush && dev.values.length < dev.hint_events_per_packet) return;
-	if (!flush) dev.values.push({ type: EV_SYN, code: SYN_REPORT, value: 1 });
+	if (!flush) dev.values.push({ type: EventType.SYN, code: SynchronizationEvent.REPORT, value: 1 });
 
 	const { values } = dev;
 	dev.values = [];
@@ -438,29 +428,29 @@ function handle_event(dev: InputDev, type: number, code: number, value: number):
  * Report that something happened to a device.
  * Handlers get it with everything else that did once `input_sync` is called.
  */
-export function input_event(dev: InputDev, type: number, code: number, value: number): void {
-	if (!dev.going_away && (type == EV_SYN || dev.evbit.test(type))) handle_event(dev, type, code, value);
+export function input_event(dev: InputDev, type: EventType, code: number, value: number): void {
+	if (!dev.going_away && (type == EventType.SYN || dev.evbit.test(type))) handle_event(dev, type, code, value);
 }
 
 export function input_report_key(dev: InputDev, code: number, pressed: boolean): void {
-	input_event(dev, EV_KEY, code, Number(pressed));
+	input_event(dev, EventType.KEY, code, Number(pressed));
 }
 
 export function input_report_rel(dev: InputDev, axis: number, value: number): void {
-	input_event(dev, EV_REL, axis, value);
+	input_event(dev, EventType.REL, axis, value);
 }
 
 export function input_report_abs(dev: InputDev, axis: number, value: number): void {
-	input_event(dev, EV_ABS, axis, value);
+	input_event(dev, EventType.ABS, axis, value);
 }
 
 export function input_report_switch(dev: InputDev, code: number, on: boolean): void {
-	input_event(dev, EV_SW, code, Number(on));
+	input_event(dev, EventType.SW, code, Number(on));
 }
 
 /** End a packet of events */
 export function input_sync(dev: InputDev): void {
-	input_event(dev, EV_SYN, SYN_REPORT, 0);
+	input_event(dev, EventType.SYN, SynchronizationEvent.REPORT, 0);
 }
 
 /** Send an event from a handler, which does nothing while another one has the device grabbed */
@@ -486,16 +476,16 @@ function toggle_device(dev: InputDev, activate: boolean): void {
 	if (!dev.event || !dev.ready) return;
 
 	for (const [type, active] of [
-		[EV_LED, dev.led],
-		[EV_SND, dev.snd],
+		[EventType.LED, dev.led],
+		[EventType.SND, dev.snd],
 	] as const) {
 		if (!dev.evbit.test(type)) continue;
 		for (const code of input_bits(dev, type)!) if (active.test(code) || activate) dev.event(type, code, Number(activate && active.test(code)));
 	}
 
-	if (!activate || !dev.evbit.test(EV_REP)) return;
-	dev.event(EV_REP, REP_PERIOD, dev.rep[REP_PERIOD]);
-	dev.event(EV_REP, REP_DELAY, dev.rep[REP_DELAY]);
+	if (!activate || !dev.evbit.test(EventType.REP)) return;
+	dev.event(EventType.REP, RepeatSetting.PERIOD, dev.rep[RepeatSetting.PERIOD]);
+	dev.event(EventType.REP, RepeatSetting.DELAY, dev.rep[RepeatSetting.DELAY]);
 }
 
 function device_opened(dev: InputDev): void {
@@ -604,16 +594,16 @@ function estimate_events_per_packet(dev: InputDev): number {
 
 /** Add a device and attach every handler that wants it */
 export function input_register_device(dev: InputDev): void {
-	dev.evbit.set(EV_SYN);
-	dev.keybit.assign(KEY_RESERVED, false);
+	dev.evbit.set(EventType.SYN);
+	dev.keybit.assign(Key.RESERVED, false);
 	for (const type of code_types) if (!dev.evbit.test(type)) input_bits(dev, type)!.clear();
 
 	dev.hint_events_per_packet = Math.max(dev.hint_events_per_packet, estimate_events_per_packet(dev));
 
-	if (!dev.rep[REP_DELAY] && !dev.rep[REP_PERIOD]) {
+	if (!dev.rep[RepeatSetting.DELAY] && !dev.rep[RepeatSetting.PERIOD]) {
 		dev.softrepeat = true;
-		dev.rep[REP_DELAY] = 250;
-		dev.rep[REP_PERIOD] = 33;
+		dev.rep[RepeatSetting.DELAY] = 250;
+		dev.rep[RepeatSetting.PERIOD] = 33;
 	}
 
 	dev.device.register();
@@ -629,7 +619,7 @@ export function input_unregister_device(dev: InputDev): void {
 
 	// Nothing should be left thinking a key is still down
 	for (const code of dev.key) input_report_key(dev, code, false);
-	input_event(dev, EV_SYN, SYN_REPORT, 1);
+	input_event(dev, EventType.SYN, SynchronizationEvent.REPORT, 1);
 
 	dev.going_away = true;
 	for (const handle of [...dev.handles]) handle.handler.disconnect(handle);

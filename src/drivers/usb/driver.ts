@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { USB_CLASS_HUB, USB_CLASS_VENDOR_SPEC } from '@zenfs/linux/uapi/usb';
+import { UsbClass } from '@zenfs/linux/uapi/usb';
 import { withErrno } from 'kerium';
 import { pick } from 'utilium';
 import type { Device } from '../../device.js';
@@ -70,7 +70,7 @@ export function usb_match_one_id({ usb_device, cur_altsetting }: UsbInterface, i
 
 	// What the interfaces of a vendor specific device say means nothing without knowing the vendor
 	const checks_interface = interface_id_fields.some(field => id[field] !== undefined);
-	if (descriptor.bDeviceClass == USB_CLASS_VENDOR_SPEC && id.idVendor === undefined && checks_interface) return false;
+	if (descriptor.bDeviceClass == UsbClass.VendorSpecific && id.idVendor === undefined && checks_interface) return false;
 
 	return interface_id_fields.every(field => id[field] === undefined || id[field] == cur_altsetting[field]);
 }
@@ -248,7 +248,7 @@ export function usb_driver_init(): void {
 	hub_driver = new UsbDriver({
 		name: 'hub',
 		mod_name: 'usbcore',
-		id_table: [{ bDeviceClass: USB_CLASS_HUB }],
+		id_table: [{ bDeviceClass: UsbClass.Hub }],
 		probe: ({ usb_device }) => !usb_device.portnum,
 	});
 	hub_driver.register();

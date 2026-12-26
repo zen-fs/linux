@@ -12,11 +12,11 @@ import {
 	hid,
 	hid_generic,
 	hid_generic_driver,
-	hid_parse,
 	hid_hw_start,
-	HID_CONNECT_HIDRAW,
-	HID_GROUP_MULTITOUCH,
+	hid_parse,
+	HidConnect,
 	HidDriver,
+	HidGroup,
 	parse_report_descriptor,
 	request_hid,
 	wait_for_device_probe,
@@ -103,7 +103,7 @@ suite('Report descriptors', () => {
 		const { collections, report_enum } = parse_report_descriptor(numbered);
 		assert.deepEqual(collections, [{ type: 1, usage: 0x10005, level: 0, parent: -1 }]);
 
-		const input = report_enum[hidraw.HID_INPUT_REPORT];
+		const input = report_enum[hidraw.HidReportType.Input];
 		assert.equal(input.numbered, true);
 		const { size, application, fields } = input.reports.get(1)!;
 		assert.equal(size, 24);
@@ -117,11 +117,11 @@ suite('Report descriptors', () => {
 			fields[1].usage.map(usage => usage.hid),
 			[0x10030, 0x10031]
 		);
-		assert.equal(report_enum[hidraw.HID_FEATURE_REPORT].reports.get(3)!.fields[0].usage.length, 0x2f);
+		assert.equal(report_enum[hidraw.HidReportType.Feature].reports.get(3)!.fields[0].usage.length, 0x2f);
 
 		const unsigned = parse_report_descriptor(descriptors['unsigned maximums that browsers sign extend']);
 		assert.deepEqual(
-			unsigned.report_enum[hidraw.HID_INPUT_REPORT].reports.get(0)!.fields.map(field => field.logical_maximum),
+			unsigned.report_enum[hidraw.HidReportType.Input].reports.get(0)!.fields.map(field => field.logical_maximum),
 			[0xff, 0xffff, 0x7fffffff]
 		);
 	});
@@ -150,9 +150,9 @@ suite('ABI', () => {
 	test('matches Linux', () => {
 		assert.deepEqual(
 			[
-				hidraw.HIDIOCGRDESCSIZE,
-				hidraw.HIDIOCGRDESC,
-				hidraw.HIDIOCGRAWINFO,
+				hidraw.HidrawIoctl.GetReportDescriptorSize,
+				hidraw.HidrawIoctl.GetReportDescriptor,
+				hidraw.HidrawIoctl.GetInfo,
 				hidraw.HIDIOCGRAWNAME(256),
 				hidraw.HIDIOCGRAWPHYS(256),
 				hidraw.HIDIOCSFEATURE(9),
@@ -162,7 +162,7 @@ suite('ABI', () => {
 				hidraw.HIDIOCGINPUT(9),
 				hidraw.HIDIOCSOUTPUT(9),
 				hidraw.HIDIOCGOUTPUT(9),
-				hidraw.HIDIOCREVOKE,
+				hidraw.HidrawIoctl.Revoke,
 			],
 			[
 				0x80044801, 0x90044802, 0x80084803, 0x81004804, 0x81004805, 0xc0094806, 0xc0094807, 0x80404808, 0xc0094809, 0xc009480a, 0xc009480b,
@@ -172,26 +172,26 @@ suite('ABI', () => {
 		assert.equal(hidraw.HidrawReportDescriptor.size, 4100);
 
 		const info = new Uint8Array(8);
-		ioctl_layout(hidraw.HIDIOCGRAWINFO)!.answer!.encode({ bustype: 3, vendor: 0x46d, product: 0xc52b }, info);
+		ioctl_layout(hidraw.HidrawIoctl.GetInfo)!.answer!.encode({ bustype: 3, vendor: 0x46d, product: 0xc52b }, info);
 		assert.deepEqual(info, bytes('03 00 00 00 6d 04 2b c5'));
 	});
 
 	test('pointers', () => {
 		const memory = make_memory(8192);
 		memory.write(16, bytes('02 00 00 00'));
-		const argument = gather_ioctl(hidraw.HIDIOCGRDESC, 16, memory) as Uint8Array;
+		const argument = gather_ioctl(hidraw.HidrawIoctl.GetReportDescriptor, 16, memory) as Uint8Array;
 		assert.equal(argument.byteLength, 4100);
 
-		const layout = ioctl_layout(hidraw.HIDIOCGRDESC)!;
+		const layout = ioctl_layout(hidraw.HidrawIoctl.GetReportDescriptor)!;
 		assert.equal((layout.argument as { decode(data: Uint8Array): HidrawDescriptorFields }).decode(argument).size, 2);
 
 		memory.bytes.fill(0xff, 20, 30);
 		const answer = new Uint8Array(4100);
 		const length = layout.answer!.encode({ size: 2, value: bytes('05 01') }, answer);
-		scatter_ioctl(hidraw.HIDIOCGRDESC, 16, answer.subarray(0, length), memory);
+		scatter_ioctl(hidraw.HidrawIoctl.GetReportDescriptor, 16, answer.subarray(0, length), memory);
 		assert.deepEqual(memory.read(16, 8), bytes('02 00 00 00 05 01 ff ff'));
 
-		assert.equal(gather_ioctl(hidraw.HIDIOCREVOKE, 0, memory), 0);
+		assert.equal(gather_ioctl(hidraw.HidrawIoctl.Revoke, 0, memory), 0);
 		assert.equal((gather_ioctl(hidraw.HIDIOCGFEATURE(5), 16, memory) as Uint8Array).byteLength, 5);
 	});
 });
@@ -400,17 +400,17 @@ suite('hidraw', () => {
 		const fd = await syscall(proc, 'open', path, O_RDWR, 0);
 		const descriptor = new Uint8Array(fs.readFileSync(device_of(path) + '/report_descriptor'));
 
-		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HIDIOCGRDESCSIZE, undefined), 0);
+		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HidrawIoctl.GetReportDescriptorSize, undefined), 0);
 		assert.equal(new Int32Array(region_of(proc).buffer)[0], descriptor.byteLength);
 
-		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HIDIOCGRDESC, bytes('04 00 00 00')), 0);
+		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HidrawIoctl.GetReportDescriptor, bytes('04 00 00 00')), 0);
 		assert.deepEqual(region_of(proc), new Uint8Array([4, 0, 0, 0, ...descriptor.subarray(0, 4)]));
-		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HIDIOCGRDESC, { size: 4095 }), 0);
+		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HidrawIoctl.GetReportDescriptor, { size: 4095 }), 0);
 		assert.deepEqual(region_of(proc).subarray(4), descriptor);
-		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HIDIOCGRDESC, { size: 4096 }), -Errno.EINVAL);
-		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HIDIOCGRDESC, undefined), -Errno.EFAULT);
+		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HidrawIoctl.GetReportDescriptor, { size: 4096 }), -Errno.EINVAL);
+		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HidrawIoctl.GetReportDescriptor, undefined), -Errno.EFAULT);
 
-		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HIDIOCGRAWINFO, undefined), 0);
+		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HidrawIoctl.GetInfo, undefined), 0);
 		assert.deepEqual(region_of(proc), bytes('03 00 00 00 34 12 cd ab'));
 
 		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HIDIOCGRAWNAME(256), undefined), 9);
@@ -487,11 +487,11 @@ suite('hidraw', () => {
 		const proc = make_process();
 		const [revoked, other] = [await syscall(proc, 'open', path, O_RDWR, 0), await syscall(proc, 'open', path, O_RDWR, 0)];
 
-		assert.equal(await syscall(proc, 'ioctl', revoked, hidraw.HIDIOCREVOKE, 1), -Errno.EINVAL);
-		assert.equal(await syscall(proc, 'ioctl', revoked, hidraw.HIDIOCREVOKE, 0), 0);
+		assert.equal(await syscall(proc, 'ioctl', revoked, hidraw.HidrawIoctl.Revoke, 1), -Errno.EINVAL);
+		assert.equal(await syscall(proc, 'ioctl', revoked, hidraw.HidrawIoctl.Revoke, 0), 0);
 		assert.equal(await syscall(proc, 'read', revoked, 4, -1), -Errno.ENODEV);
 		assert.equal(await syscall(proc, 'write', revoked, bytes('02 01'), -1), -Errno.ENODEV);
-		assert.equal(await syscall(proc, 'ioctl', revoked, hidraw.HIDIOCGRAWINFO, undefined), -Errno.ENODEV);
+		assert.equal(await syscall(proc, 'ioctl', revoked, hidraw.HidrawIoctl.GetInfo, undefined), -Errno.ENODEV);
 		await syscall(proc, 'poll', [{ fd: revoked, events: EPOLLOUT }], 0);
 		assert.equal(region_of(proc)[0], EPOLLOUT | EPOLLERR | EPOLLHUP);
 
@@ -537,7 +537,7 @@ suite('Hot plug', () => {
 		assert.equal(fs.existsSync(directory), false);
 		assert.equal(device.listeners, 0);
 		assert.equal(await syscall(proc, 'write', fd, bytes('02 01'), -1), -Errno.ENODEV);
-		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HIDIOCGRAWINFO, undefined), -Errno.ENODEV);
+		assert.equal(await syscall(proc, 'ioctl', fd, hidraw.HidrawIoctl.GetInfo, undefined), -Errno.ENODEV);
 		await syscall(proc, 'poll', [{ fd, events: EPOLLIN }], 0);
 		assert.equal(region_of(proc)[0], EPOLLERR | EPOLLHUP);
 
@@ -633,7 +633,7 @@ suite('Drivers', () => {
 			async probe(device, id) {
 				seen.push(id.driver_data!);
 				hid_parse(device);
-				await hid_hw_start(device, HID_CONNECT_HIDRAW);
+				await hid_hw_start(device, HidConnect.Hidraw);
 			},
 			report_fixup: (device, descriptor) => (descriptor[3] == 5 && (descriptor[3] = 4), descriptor),
 			raw_event: (device, report, data) => (seen.push(report.id, data.byteLength), data[1] != 0),
@@ -673,7 +673,7 @@ suite('Drivers', () => {
 	test('multitouch devices have their own group', async () => {
 		const device = new FakeHIDDevice(bytes('05 0d 09 04 a1 01 09 22 a1 02 09 51 15 00 25 0f 75 08 95 01 81 02 c0 c0'));
 		const path = await plug(device);
-		assert.match(fs.readFileSync(device_of(path) + '/modalias', 'utf8'), new RegExp(`g${HID_GROUP_MULTITOUCH.toString().padStart(4, '0')}v`));
+		assert.match(fs.readFileSync(device_of(path) + '/modalias', 'utf8'), new RegExp(`g${HidGroup.Multitouch.toString().padStart(4, '0')}v`));
 		navigator_hid.unplug(device);
 	});
 });

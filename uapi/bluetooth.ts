@@ -4,40 +4,58 @@
  * @see `<linux>/include/net/bluetooth/bluetooth.h`, `l2cap.h` and `hci_sock.h` next to it
  */
 import { struct, types as t } from 'memium';
-import { AF_BLUETOOTH } from './socket.js';
+import { AddressFamily } from './socket.js';
 
-export const BTPROTO_L2CAP = 0,
-	BTPROTO_HCI = 1,
-	BTPROTO_SCO = 2,
-	BTPROTO_RFCOMM = 3,
-	BTPROTO_BNEP = 4,
-	BTPROTO_CMTP = 5,
-	BTPROTO_HIDP = 6,
-	BTPROTO_AVDTP = 7,
-	BTPROTO_ISO = 8;
+/** Protocols of Bluetooth sockets */
+export enum BluetoothProtocol {
+	L2cap = 0,
+	Hci = 1,
+	Sco = 2,
+	Rfcomm = 3,
+	Bnep = 4,
+	Cmtp = 5,
+	Hidp = 6,
+	Avdtp = 7,
+	Iso = 8,
+}
 
-export const BT_MAX_PROTO = BTPROTO_ISO + 1;
+export const BT_MAX_PROTO = BluetoothProtocol.Iso + 1;
 
-export const SOL_HCI = 0,
-	SOL_L2CAP = 6,
-	SOL_BLUETOOTH = 274;
+/** Levels of socket options */
+export enum BluetoothLevel {
+	Hci = 0,
+	L2cap = 6,
+	Bluetooth = 274,
+}
 
-export const BT_SECURITY = 4,
-	BT_SNDMTU = 12,
-	BT_RCVMTU = 13;
+/** Options at `BluetoothLevel.Bluetooth` */
+export enum BluetoothOption {
+	Security = 4,
+	SendMtu = 12,
+	ReceiveMtu = 13,
+}
 
-export const BT_SECURITY_SDP = 0,
-	BT_SECURITY_LOW = 1,
-	BT_SECURITY_MEDIUM = 2,
-	BT_SECURITY_HIGH = 3,
-	BT_SECURITY_FIPS = 4;
+/** Security levels */
+export enum BluetoothSecurity {
+	Sdp = 0,
+	Low = 1,
+	Medium = 2,
+	High = 3,
+	Fips = 4,
+}
 
-export const BDADDR_BREDR = 0,
-	BDADDR_LE_PUBLIC = 1,
-	BDADDR_LE_RANDOM = 2;
+/** Address types */
+export enum BluetoothAddressType {
+	BrEdr = 0,
+	LePublic = 1,
+	LeRandom = 2,
+}
 
-export const L2CAP_OPTIONS = 1,
-	L2CAP_CONNINFO = 2;
+/** Options at `BluetoothLevel.L2cap` */
+export enum L2capOption {
+	Options = 1,
+	ConnectionInfo = 2,
+}
 
 export const L2CAP_CID_ATT = 4;
 
@@ -45,11 +63,14 @@ export const L2CAP_DEFAULT_MTU = 672;
 
 export const HCI_DEV_NONE = 0xffff;
 
-export const HCI_CHANNEL_RAW = 0,
-	HCI_CHANNEL_USER = 1,
-	HCI_CHANNEL_MONITOR = 2,
-	HCI_CHANNEL_CONTROL = 3,
-	HCI_CHANNEL_LOGGING = 4;
+/** Channels of HCI sockets */
+export enum HciChannel {
+	Raw = 0,
+	User = 1,
+	Monitor = 2,
+	Control = 3,
+	Logging = 4,
+}
 
 /** `BLUETOOTH_VER_4_0`, the first version with LE */
 export const BLUETOOTH_VER_4_0 = 6;
@@ -112,9 +133,8 @@ export function struct_bytes<T extends object>(
 	return bytes;
 }
 
-/** @param channel an `HCI_CHANNEL_*` */
-export function sockaddr_hci(channel: number, dev: number = HCI_DEV_NONE): Uint8Array {
-	return struct_bytes(SockaddrHci, { hci_family: AF_BLUETOOTH, hci_dev: dev, hci_channel: channel });
+export function sockaddr_hci(channel: HciChannel, dev: number = HCI_DEV_NONE): Uint8Array {
+	return struct_bytes(SockaddrHci, { hci_family: AddressFamily.Bluetooth, hci_dev: dev, hci_channel: channel });
 }
 
 export interface L2capAddress {
@@ -122,13 +142,12 @@ export interface L2capAddress {
 	/** As `ba2str` writes it */
 	address: string;
 	cid: number;
-	/** A `BDADDR_*` */
-	type: number;
+	type: BluetoothAddressType;
 }
 
 /** The bytes of a `struct sockaddr_l2`. Anything left out is 0. */
-export function sockaddr_l2({ psm = 0, address = BDADDR_ANY, cid = 0, type = BDADDR_BREDR }: Partial<L2capAddress>): Uint8Array {
-	return struct_bytes(SockaddrL2, { family: AF_BLUETOOTH, psm, bdaddr: str2ba(address), cid, bdaddr_type: type });
+export function sockaddr_l2({ psm = 0, address = BDADDR_ANY, cid = 0, type = BluetoothAddressType.BrEdr }: Partial<L2capAddress>): Uint8Array {
+	return struct_bytes(SockaddrL2, { family: AddressFamily.Bluetooth, psm, bdaddr: str2ba(address), cid, bdaddr_type: type });
 }
 
 /** @param bytes the bytes of a `struct sockaddr_l2`, where anything missing from the end is 0 */

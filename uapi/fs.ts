@@ -6,7 +6,7 @@
  * turns these into `node:fs` lives above them.
  */
 import { decodeUTF8 } from 'utilium';
-import type { DirentFields, Termios, Whence } from './abi.js';
+import type { DirentFields, FcntlCommand, Termios, Whence } from './abi.js';
 import { Ioctl, read_dirents, Stat, StatFs, TermiosAbi, Winsize } from './abi.js';
 import { copyOut, returned, syscall, syscall_64 } from './base.js';
 import { ioctl_layout } from './ioctl.js';
@@ -64,8 +64,7 @@ export function dup2(oldfd: number, newfd: number): number {
 	return syscall('dup2', oldfd, newfd);
 }
 
-/** @param command an `F_*` */
-export function fcntl(fd: number, command: number, arg: number = 0): number {
+export function fcntl(fd: number, command: FcntlCommand, arg: number = 0): number {
 	return syscall('fcntl', fd, command, arg);
 }
 

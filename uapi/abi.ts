@@ -401,17 +401,28 @@ export const enum Ioctl {
 	TCSETS = 0x5402,
 	TCSETSW = 0x5403,
 	TCSETSF = 0x5404,
+	TCSBRK = 0x5409,
 	TCFLSH = 0x540b,
 	TIOCGPGRP = 0x540f,
 	TIOCSPGRP = 0x5410,
 	TIOCOUTQ = 0x5411,
 	TIOCGWINSZ = 0x5413,
 	TIOCSWINSZ = 0x5414,
+	TIOCMGET = 0x5415,
+	TIOCMBIS = 0x5416,
+	TIOCMBIC = 0x5417,
+	TIOCMSET = 0x5418,
 	FIONREAD = 0x541b,
+	TIOCGSERIAL = 0x541e,
+	TCSBRKP = 0x5425,
+	TIOCSBRK = 0x5427,
+	TIOCCBRK = 0x5428,
 	TCGETS2 = 0x802c542a,
 	TCSETS2 = 0x402c542b,
 	TCSETSW2 = 0x402c542c,
 	TCSETSF2 = 0x402c542d,
+	TIOCMIWAIT = 0x545c,
+	TIOCGICOUNT = 0x545d,
 	FSGETXATTR = 0x801c581f,
 	FSSETXATTR = 0x401c5820,
 	GETFSSYSFSPATH = 0x80811501,
@@ -637,16 +648,18 @@ export const enum Whence {
 
 export const O_CLOEXEC = 0o2000000;
 
-/** What `fcntl` can do, from `<asm-generic/fcntl.h>` and `<linux/fcntl.h>` */
-export const F_DUPFD = 0,
-	F_GETFD = 1,
-	F_SETFD = 2,
-	F_GETFL = 3,
-	F_SETFL = 4,
-	F_GETLK = 5,
-	F_SETLK = 6,
-	F_SETLKW = 7,
-	F_DUPFD_CLOEXEC = 1030;
+/** Commands of `fcntl` */
+export enum FcntlCommand {
+	Duplicate = 0,
+	GetDescriptorFlags = 1,
+	SetDescriptorFlags = 2,
+	GetStatusFlags = 3,
+	SetStatusFlags = 4,
+	GetLock = 5,
+	SetLock = 6,
+	SetLockWait = 7,
+	DuplicateCloseOnExec = 1030,
+}
 
 /** The one descriptor flag there is */
 export const FD_CLOEXEC = 1;
@@ -671,8 +684,7 @@ export interface Syscalls {
 	fdatasync(fd: number): number;
 	dup(fd: number): number;
 	dup2(oldfd: number, newfd: number): number;
-	/** @param command an `F_*` */
-	fcntl(fd: number, command: number, arg: number): number;
+	fcntl(fd: number, command: FcntlCommand, arg: number): number;
 	/** Leaves the answer in the region, for a command that has one. See `./ioctl.js` for what each takes and gives. */
 	ioctl(fd: number, request: number, arg: unknown): number;
 

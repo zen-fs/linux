@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { IIO_BUFFER_GET_FD_IOCTL, IIO_GET_EVENT_FD_IOCTL } from '@zenfs/linux/uapi/iio';
+import { IioIoctl } from '@zenfs/linux/uapi/iio';
 import { withErrno } from 'kerium';
 import type { DeviceAttribute, DeviceType, DevT } from '../../device.js';
 import { Device } from '../../device.js';
@@ -164,7 +164,7 @@ export class IIODevice extends Device {
 			read_ready: (file, count) => buffer.read_ready(count, file.flags),
 			poll: () => (this.gone ? EPOLLERR | EPOLLHUP : buffer.ready() ? EPOLLIN : 0),
 			poll_wait: () => buffer.queue,
-			ioctl: { [IIO_BUFFER_GET_FD_IOCTL]: unsupported, [IIO_GET_EVENT_FD_IOCTL]: unsupported },
+			ioctl: { [IioIoctl.GetBufferDescriptor]: unsupported, [IioIoctl.GetEventDescriptor]: unsupported },
 		};
 	}
 

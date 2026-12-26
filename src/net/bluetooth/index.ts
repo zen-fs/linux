@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { BTPROTO_HCI, BTPROTO_L2CAP } from '@zenfs/linux/uapi/bluetooth';
-import { AF_BLUETOOTH } from '@zenfs/linux/uapi/socket';
+import { BluetoothProtocol } from '@zenfs/linux/uapi/bluetooth';
+import { AddressFamily } from '@zenfs/linux/uapi/socket';
 import { Module } from '../../module.js';
 import type { ProtoOps } from '../socket.js';
 import { sock_register, sock_unregister } from '../socket.js';
@@ -22,17 +22,23 @@ export const bluetooth: Module = new Module({
 		const ops: ProtoOps = { ...l2cap_sock_ops, owner: this };
 		const hci_ops: ProtoOps = { ...hci_sock_ops, owner: this };
 
-		sock_register({ family: AF_BLUETOOTH, create: bt_sock_create });
-		bt_sock_register(BTPROTO_L2CAP, { family: AF_BLUETOOTH, create: (socket, protocol) => l2cap_sock_create(ops, socket, protocol) });
-		bt_sock_register(BTPROTO_HCI, { family: AF_BLUETOOTH, create: (socket, protocol) => hci_sock_create(hci_ops, socket, protocol) });
+		sock_register({ family: AddressFamily.Bluetooth, create: bt_sock_create });
+		bt_sock_register(BluetoothProtocol.L2cap, {
+			family: AddressFamily.Bluetooth,
+			create: (socket, protocol) => l2cap_sock_create(ops, socket, protocol),
+		});
+		bt_sock_register(BluetoothProtocol.Hci, {
+			family: AddressFamily.Bluetooth,
+			create: (socket, protocol) => hci_sock_create(hci_ops, socket, protocol),
+		});
 		hci_mgmt_chan_register(mgmt_channel);
 		bt_sysfs_init();
 	},
 	exit() {
 		hci_mgmt_chan_unregister(mgmt_channel);
-		bt_sock_unregister(BTPROTO_HCI);
-		bt_sock_unregister(BTPROTO_L2CAP);
-		sock_unregister(AF_BLUETOOTH);
+		bt_sock_unregister(BluetoothProtocol.Hci);
+		bt_sock_unregister(BluetoothProtocol.L2cap);
+		sock_unregister(AddressFamily.Bluetooth);
 		bt_sysfs_cleanup();
 	},
 });

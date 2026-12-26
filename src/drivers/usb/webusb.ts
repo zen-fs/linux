@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /// <reference types="w3c-web-usb" preserve="true" />
-import {
-	USB_DIR_IN,
-	USB_RECIP_MASK,
-	USB_TYPE_CLASS,
-	USB_TYPE_MASK,
-	USB_TYPE_STANDARD,
-	USB_TYPE_VENDOR,
-	UsbTransferType,
-} from '@zenfs/linux/uapi/usb';
+import { USB_DIR_IN, USB_RECIP_MASK, USB_TYPE_MASK, UsbRequestType, UsbTransferType } from '@zenfs/linux/uapi/usb';
 import { Errno, withErrno } from 'kerium';
 import { err, warn } from 'kerium/log';
 import { Device } from '../../device.js';
@@ -185,9 +177,9 @@ function packet_results<Packet extends { readonly status: USBTransferStatus }>(
 }
 
 const request_types: Record<number, USBRequestType> = {
-	[USB_TYPE_STANDARD]: 'standard',
-	[USB_TYPE_CLASS]: 'class',
-	[USB_TYPE_VENDOR]: 'vendor',
+	[UsbRequestType.Standard]: 'standard',
+	[UsbRequestType.Class]: 'class',
+	[UsbRequestType.Vendor]: 'vendor',
 };
 
 const recipients: USBRecipient[] = ['device', 'interface', 'endpoint', 'other'];

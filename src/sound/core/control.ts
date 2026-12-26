@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { SndCtlCardInfo, SndCtlElemList } from '@zenfs/linux/uapi/asound';
-import {
-	SNDRV_CTL_IOCTL_CARD_INFO,
-	SNDRV_CTL_IOCTL_ELEM_LIST,
-	SNDRV_CTL_IOCTL_PVERSION,
-	SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS,
-	SNDRV_CTL_VERSION,
-	sndCtlEventSize,
-} from '@zenfs/linux/uapi/asound';
+import { SndControlIoctl, sndCtlEventSize, SNDRV_CTL_VERSION } from '@zenfs/linux/uapi/asound';
 import { withErrno } from 'kerium';
 import { Device } from '../../device.js';
 import type { DeviceIoctl, FileOperations } from '../../fs/devtmpfs.js';
@@ -50,8 +43,8 @@ export function snd_ctl_get_preferred_subdevice(card: SoundCard, type: Subdevice
 }
 
 snd_ctl_register_ioctl({
-	[SNDRV_CTL_IOCTL_PVERSION]: () => SNDRV_CTL_VERSION,
-	[SNDRV_CTL_IOCTL_CARD_INFO]: ({ card }): Partial<Omit<SndCtlCardInfo, 'constructor'>> => ({
+	[SndControlIoctl.ProtocolVersion]: () => SNDRV_CTL_VERSION,
+	[SndControlIoctl.CardInfo]: ({ card }): Partial<Omit<SndCtlCardInfo, 'constructor'>> => ({
 		card: card.number,
 		id: card.id,
 		driver: card.driver,
@@ -60,14 +53,14 @@ snd_ctl_register_ioctl({
 		mixername: card.mixername,
 		components: card.components,
 	}),
-	[SNDRV_CTL_IOCTL_ELEM_LIST]: ($, { offset, space, pids }: SndCtlElemList): Partial<Omit<SndCtlElemList, 'constructor'>> => ({
+	[SndControlIoctl.ElementList]: ($, { offset, space, pids }: SndCtlElemList): Partial<Omit<SndCtlElemList, 'constructor'>> => ({
 		offset,
 		space,
 		pids,
 		used: 0,
 		count: 0,
 	}),
-	[SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS](control, subscribe: number) {
+	[SndControlIoctl.SubscribeEvents](control, subscribe: number) {
 		if (subscribe < 0) return +control.subscribed;
 		control.subscribed = !!subscribe;
 		return subscribe;

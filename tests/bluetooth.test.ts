@@ -16,17 +16,7 @@ import {
 	web_bluetooth,
 } from '@zenfs/linux';
 import * as abi from '@zenfs/linux/uapi/bluetooth';
-import {
-	AF_BLUETOOTH,
-	SHUT_RDWR,
-	SO_ERROR,
-	SO_RCVBUF,
-	SO_SNDTIMEO_OLD,
-	SOCK_NONBLOCK,
-	SOCK_SEQPACKET,
-	SOCK_STREAM,
-	SOL_SOCKET,
-} from '@zenfs/linux/uapi/socket';
+import { AddressFamily, ShutdownMode, SocketFlag, SocketOption, SocketType, SOL_SOCKET } from '@zenfs/linux/uapi/socket';
 import { Errno } from 'kerium';
 import assert from 'node:assert/strict';
 import { after, afterEach, before, beforeEach, suite, test } from 'node:test';
@@ -80,9 +70,11 @@ beforeEach(() => {
 	long.value = Array.from({ length: 100 }, (_, i) => i);
 });
 
-const l2cap = (proc: Process, flags: number = 0): Promise<number> => syscall(proc, 'socket', AF_BLUETOOTH, SOCK_SEQPACKET | flags, abi.BTPROTO_L2CAP);
+const l2cap = (proc: Process, flags: number = 0): Promise<number> =>
+	syscall(proc, 'socket', AddressFamily.Bluetooth, SocketType.SequentialPacket | flags, abi.BluetoothProtocol.L2cap);
 
-const att = (to: string = address, type: number = abi.BDADDR_LE_RANDOM): Uint8Array => abi.sockaddr_l2({ address: to, type, cid: abi.L2CAP_CID_ATT });
+const att = (to: string = address, type: number = abi.BluetoothAddressType.LeRandom): Uint8Array =>
+	abi.sockaddr_l2({ address: to, type, cid: abi.L2CAP_CID_ATT });
 
 async function bound(proc: Process, flags: number = 0): Promise<number> {
 	const fd = await l2cap(proc, flags);
@@ -113,7 +105,7 @@ const uuid_bytes = [...custom.replaceAll('-', '').match(/../g)!].map(byte => par
 const error = (request: number, handle: number, code: number): number[] => [1, request, ...u16(handle), code];
 
 async function socket_error(proc: Process, fd: number): Promise<number> {
-	assert.equal(await syscall(proc, 'getsockopt', fd, SOL_SOCKET, SO_ERROR, 4), 0);
+	assert.equal(await syscall(proc, 'getsockopt', fd, SOL_SOCKET, SocketOption.Error, 4), 0);
 	return new Int32Array(region_of(proc).buffer)[0];
 }
 
@@ -140,7 +132,7 @@ suite('sysfs', () => {
 		const fd = await connected(proc);
 		assert.equal(fs.existsSync(hci0 + '/hci0:1'), true);
 		assert.equal(fs.readlinkSync(hci0 + '/hci0:1/device'), '..');
-		assert.equal(await syscall(proc, 'getsockopt', fd, abi.SOL_L2CAP, abi.L2CAP_CONNINFO, 6), 0);
+		assert.equal(await syscall(proc, 'getsockopt', fd, abi.BluetoothLevel.L2cap, abi.L2capOption.ConnectionInfo, 6), 0);
 		assert.equal(region_of(proc)[0], 1);
 		await syscall(proc, 'close', fd);
 		assert.equal(fs.existsSync(hci0 + '/hci0:1'), false);
@@ -183,9 +175,12 @@ suite('Requesting a device', () => {
 suite('L2CAP sockets', () => {
 	test('what is not supported', async () => {
 		const proc = make_process();
-		assert.equal(await syscall(proc, 'socket', AF_BLUETOOTH, SOCK_STREAM, abi.BTPROTO_L2CAP), -Errno.ESOCKTNOSUPPORT);
-		assert.equal(await syscall(proc, 'socket', AF_BLUETOOTH, SOCK_SEQPACKET, abi.BTPROTO_RFCOMM), -Errno.EPROTONOSUPPORT);
-		assert.equal(await syscall(proc, 'socket', AF_BLUETOOTH, SOCK_SEQPACKET, 9), -Errno.EINVAL);
+		assert.equal(await syscall(proc, 'socket', AddressFamily.Bluetooth, SocketType.Stream, abi.BluetoothProtocol.L2cap), -Errno.ESOCKTNOSUPPORT);
+		assert.equal(
+			await syscall(proc, 'socket', AddressFamily.Bluetooth, SocketType.SequentialPacket, abi.BluetoothProtocol.Rfcomm),
+			-Errno.EPROTONOSUPPORT
+		);
+		assert.equal(await syscall(proc, 'socket', AddressFamily.Bluetooth, SocketType.SequentialPacket, 9), -Errno.EINVAL);
 	});
 
 	test('bind', async () => {
@@ -196,7 +191,7 @@ suite('L2CAP sockets', () => {
 		assert.equal(await syscall(proc, 'bind', fd, new Uint8Array(14)), -Errno.EINVAL);
 		assert.equal(await bind({ cid: 4, psm: 0x80 }), -Errno.EINVAL);
 		assert.equal(await bind({ cid: 5, type: 2 }), -Errno.EINVAL);
-		assert.equal(await bind({ cid: 4, type: 3 }), -Errno.EINVAL);
+		assert.equal(await bind({ cid: 4, type: 3 as number }), -Errno.EINVAL);
 		assert.equal(await bind({ psm: 0x100, type: 2 }), -Errno.EINVAL);
 		proc.caps.effective = 0n;
 		assert.equal(await bind({ psm: 0x25, type: 2 }), -Errno.EACCES);
@@ -214,7 +209,7 @@ suite('L2CAP sockets', () => {
 
 		assert.equal(await syscall(proc, 'connect', await bound(proc), att(abi.BDADDR_ANY)), -Errno.EHOSTUNREACH);
 		assert.equal(await syscall(proc, 'connect', await bound(proc), att('c0:00:00:00:00:01')), -Errno.EHOSTDOWN);
-		assert.equal(await syscall(proc, 'connect', await bound(proc), att(address, abi.BDADDR_LE_PUBLIC)), -Errno.EHOSTDOWN);
+		assert.equal(await syscall(proc, 'connect', await bound(proc), att(address, abi.BluetoothAddressType.LePublic)), -Errno.EHOSTDOWN);
 
 		const elsewhere = await l2cap(proc);
 		await syscall(proc, 'bind', elsewhere, att('00:00:00:00:00:01'));
@@ -253,7 +248,7 @@ suite('L2CAP sockets', () => {
 
 	test('nonblocking', async () => {
 		const proc = make_process();
-		const fd = await bound(proc, SOCK_NONBLOCK);
+		const fd = await bound(proc, SocketFlag.NonBlocking);
 		assert.equal(await syscall(proc, 'connect', fd, att()), -Errno.EINPROGRESS);
 		assert.equal(await syscall(proc, 'write', fd, new Uint8Array(1), -1), -Errno.ENOTCONN);
 		assert.equal(await syscall(proc, 'poll', [{ fd, events: EPOLLOUT }], 0), 0);
@@ -263,7 +258,7 @@ suite('L2CAP sockets', () => {
 		await syscall(proc, 'close', fd);
 
 		monitor.in_range = false;
-		const failing = await bound(proc, SOCK_NONBLOCK);
+		const failing = await bound(proc, SocketFlag.NonBlocking);
 		await syscall(proc, 'connect', failing, att());
 		assert.equal(await syscall(proc, 'poll', [{ fd: failing, events: EPOLLOUT }], -1), 1);
 		assert.equal(region_of(proc)[0] & (EPOLLERR | EPOLLHUP), EPOLLERR | EPOLLHUP);
@@ -277,7 +272,7 @@ suite('L2CAP sockets', () => {
 
 		const proc = make_process();
 		const slow = await bound(proc);
-		await syscall(proc, 'setsockopt', slow, SOL_SOCKET, SO_SNDTIMEO_OLD, new Uint8Array(new BigInt64Array([0n, 20_000n]).buffer));
+		await syscall(proc, 'setsockopt', slow, SOL_SOCKET, SocketOption.SendTimeoutOld, new Uint8Array(new BigInt64Array([0n, 20_000n]).buffer));
 		assert.equal(await syscall(proc, 'connect', slow, att()), -Errno.ECONNREFUSED);
 
 		proc.catch_signal(Signal.USR1);
@@ -304,36 +299,37 @@ suite('L2CAP sockets', () => {
 		assert.equal(await syscall(proc, 'listen', fd, 1), 0);
 		const accepting = syscall(proc, 'accept', fd, 0);
 		await setImmediate();
-		await syscall(proc, 'shutdown', fd, SHUT_RDWR);
+		await syscall(proc, 'shutdown', fd, ShutdownMode.ReadWrite);
 		assert.equal(await accepting, -Errno.EBADFD);
 	});
 
 	test('options', async () => {
 		const proc = make_process();
 		const fd = await bound(proc);
-		const set = (option: number, ...value: number[]) => syscall(proc, 'setsockopt', fd, abi.SOL_BLUETOOTH, option, Uint8Array.from(value));
-		const get = async (option: number, level: number = abi.SOL_BLUETOOTH) => {
+		const set = (option: number, ...value: number[]) =>
+			syscall(proc, 'setsockopt', fd, abi.BluetoothLevel.Bluetooth, option, Uint8Array.from(value));
+		const get = async (option: number, level: number = abi.BluetoothLevel.Bluetooth) => {
 			const result = await syscall(proc, 'getsockopt', fd, level, option, 100);
 			return result < 0 ? result : [...region_of(proc)];
 		};
 
-		assert.deepEqual(await get(abi.BT_SECURITY), [abi.BT_SECURITY_LOW, 0, 0]);
-		assert.equal(await set(abi.BT_SECURITY, abi.BT_SECURITY_LOW, 0), 0);
-		assert.equal(await set(abi.BT_SECURITY, abi.BT_SECURITY_LOW, 0, 0), 0);
-		assert.equal(await set(abi.BT_SECURITY, abi.BT_SECURITY_LOW, 0, 3), -Errno.EINVAL);
-		assert.equal(await set(abi.BT_SECURITY, abi.BT_SECURITY_LOW, 0, 0, 1), -Errno.E2BIG);
-		assert.equal(await set(abi.BT_SECURITY, abi.BT_SECURITY_LOW), -Errno.EINVAL);
-		assert.equal(await set(abi.BT_SECURITY, abi.BT_SECURITY_MEDIUM, 0), -Errno.EINVAL);
+		assert.deepEqual(await get(abi.BluetoothOption.Security), [abi.BluetoothSecurity.Low, 0, 0]);
+		assert.equal(await set(abi.BluetoothOption.Security, abi.BluetoothSecurity.Low, 0), 0);
+		assert.equal(await set(abi.BluetoothOption.Security, abi.BluetoothSecurity.Low, 0, 0), 0);
+		assert.equal(await set(abi.BluetoothOption.Security, abi.BluetoothSecurity.Low, 0, 3), -Errno.EINVAL);
+		assert.equal(await set(abi.BluetoothOption.Security, abi.BluetoothSecurity.Low, 0, 0, 1), -Errno.E2BIG);
+		assert.equal(await set(abi.BluetoothOption.Security, abi.BluetoothSecurity.Low), -Errno.EINVAL);
+		assert.equal(await set(abi.BluetoothOption.Security, abi.BluetoothSecurity.Medium, 0), -Errno.EINVAL);
 
-		assert.equal(await get(abi.BT_SNDMTU), -Errno.ENOTCONN);
-		assert.deepEqual(await get(abi.BT_RCVMTU), u16(672));
-		assert.equal(await set(abi.BT_RCVMTU, ...u16(517)), 0);
-		assert.equal(await set(abi.BT_SNDMTU, 5, 0), 0);
+		assert.equal(await get(abi.BluetoothOption.SendMtu), -Errno.ENOTCONN);
+		assert.deepEqual(await get(abi.BluetoothOption.ReceiveMtu), u16(672));
+		assert.equal(await set(abi.BluetoothOption.ReceiveMtu, ...u16(517)), 0);
+		assert.equal(await set(abi.BluetoothOption.SendMtu, 5, 0), 0);
 		assert.equal(await syscall(proc, 'connect', fd, att()), 0);
-		assert.deepEqual(await get(abi.BT_SNDMTU), [5, 0]);
-		assert.equal(await set(abi.BT_SNDMTU, 9, 0), -Errno.EISCONN);
+		assert.deepEqual(await get(abi.BluetoothOption.SendMtu), [5, 0]);
+		assert.equal(await set(abi.BluetoothOption.SendMtu, 9, 0), -Errno.EISCONN);
 		assert.equal(await syscall(proc, 'write', fd, new Uint8Array(6), -1), -Errno.EMSGSIZE);
-		assert.deepEqual(await get(abi.L2CAP_OPTIONS, abi.SOL_L2CAP), [5, 0, ...u16(517), 0xff, 0xff, 0, 1, 3, 0, 63, 0]);
+		assert.deepEqual(await get(abi.L2capOption.Options, abi.BluetoothLevel.L2cap), [5, 0, ...u16(517), 0xff, 0xff, 0, 1, 3, 0, 63, 0]);
 		assert.equal(await get(99), -Errno.ENOPROTOOPT);
 		assert.equal(await set(99, 0), -Errno.ENOPROTOOPT);
 		proc.exit();
@@ -540,7 +536,7 @@ suite('Notifications and indications', () => {
 
 	test('a full queue drops what arrives', async () => {
 		await ask(proc, fd, 0x12, 5, 0, 1, 0);
-		await syscall(proc, 'setsockopt', fd, SOL_SOCKET, SO_RCVBUF, new Uint8Array(4));
+		await syscall(proc, 'setsockopt', fd, SOL_SOCKET, SocketOption.ReceiveBuffer, new Uint8Array(4));
 		for (let i = 0; i < 200; i++) monitor.notify(measurement, Array(20).fill(i));
 		for (let i = 0; i < 101; i++) assert.equal((await receive(proc, fd))[3], i);
 		assert.equal(await syscall(proc, 'poll', [{ fd, events: EPOLLIN }], 0), 0);

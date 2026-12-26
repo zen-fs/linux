@@ -8,8 +8,8 @@ import {
 	EPOLLOUT,
 	execve,
 	Process,
-	RCV_SHUTDOWN,
 	set_thread_factory,
+	ShutdownFlag,
 	Signal,
 	skb_recv_datagram,
 	Sock,
@@ -17,7 +17,7 @@ import {
 	sock_unregister,
 	wait_event,
 } from '@zenfs/linux';
-import { F_GETFD, F_GETFL, F_SETFL, FD_CLOEXEC } from '@zenfs/linux/uapi/abi';
+import { FcntlCommand, FD_CLOEXEC } from '@zenfs/linux/uapi/abi';
 import * as abi from '@zenfs/linux/uapi/socket';
 import { Errno, withErrno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
@@ -96,7 +96,7 @@ const loop_ops: ProtoOps = {
 		return (sk.receive_queue.length || sk.pending.length ? EPOLLIN : 0) | (sk.connected ? EPOLLOUT : 0) | (sk.peer?.closed ? EPOLLHUP : 0);
 	},
 	shutdown(socket, how) {
-		if (how != abi.SHUT_WR) sk_of(socket).shutdown |= RCV_SHUTDOWN;
+		if (how != abi.ShutdownMode.Write) sk_of(socket).shutdown |= ShutdownFlag.Receive;
 		socket.wait.wake_up();
 	},
 	sendmsg(socket, { data, control }) {
@@ -111,8 +111,8 @@ const loop_ops: ProtoOps = {
 		const packet = (await skb_recv_datagram(sk, flags, proc)) ?? new Uint8Array();
 		return {
 			data: packet.slice(0, length),
-			length: flags & abi.MSG_TRUNC ? packet.byteLength : undefined,
-			flags: packet.byteLength > length ? abi.MSG_TRUNC : 0,
+			length: flags & abi.MessageFlag.Truncated ? packet.byteLength : undefined,
+			flags: packet.byteLength > length ? abi.MessageFlag.Truncated : 0,
 			name: sk.peer && loop_address(sk.peer.name),
 			control: Uint8Array.of(7, 8),
 		};
@@ -134,7 +134,8 @@ before(async () => {
 });
 after(() => sock_unregister(AF_LOOP));
 
-const make_socket = (proc: Process, flags: number = 0): Promise<number> => syscall(proc, 'socket', AF_LOOP, abi.SOCK_SEQPACKET | flags, 0);
+const make_socket = (proc: Process, flags: number = 0): Promise<number> =>
+	syscall(proc, 'socket', AF_LOOP, abi.SocketType.SequentialPacket | flags, 0);
 
 async function make_listener(proc: Process, name: number, flags: number = 0): Promise<number> {
 	const fd = await make_socket(proc, flags);
@@ -158,17 +159,17 @@ function received(proc: Process) {
 suite('Making sockets', () => {
 	test('what is not supported', async () => {
 		const proc = make_process();
-		assert.equal(await syscall(proc, 'socket', abi.AF_INET, abi.SOCK_STREAM, 0), -Errno.EAFNOSUPPORT);
-		assert.equal(await syscall(proc, 'socket', -1, abi.SOCK_STREAM, 0), -Errno.EAFNOSUPPORT);
+		assert.equal(await syscall(proc, 'socket', abi.AddressFamily.Inet, abi.SocketType.Stream, 0), -Errno.EAFNOSUPPORT);
+		assert.equal(await syscall(proc, 'socket', -1, abi.SocketType.Stream, 0), -Errno.EAFNOSUPPORT);
 		assert.equal(await syscall(proc, 'socket', AF_LOOP, 12, 0), -Errno.EINVAL);
-		assert.equal(await syscall(proc, 'socket', AF_LOOP, abi.SOCK_STREAM | 0x100, 0), -Errno.EINVAL);
-		assert.equal(await syscall(proc, 'socket', AF_LOOP, abi.SOCK_STREAM, 9), -Errno.EPROTONOSUPPORT);
+		assert.equal(await syscall(proc, 'socket', AF_LOOP, abi.SocketType.Stream | 0x100, 0), -Errno.EINVAL);
+		assert.equal(await syscall(proc, 'socket', AF_LOOP, abi.SocketType.Stream, 9), -Errno.EPROTONOSUPPORT);
 		assert.throws(() => sock_register(loop_family), { code: 'EEXIST' });
 	});
 
 	test('a descriptor like any other', async () => {
 		const proc = make_process();
-		const fd = await make_socket(proc, abi.SOCK_CLOEXEC);
+		const fd = await make_socket(proc, abi.SocketFlag.CloseOnExec);
 		assert.equal(await syscall(proc, 'fstat', fd), 144);
 		assert.equal(new DataView(region_of(proc).buffer).getUint32(24, true) & 0o170000, 0o140000);
 
@@ -190,7 +191,7 @@ suite('Making sockets', () => {
 
 	test('operations a protocol does not have, and files that are not sockets', async () => {
 		const proc = make_process();
-		const fd = await syscall(proc, 'socket', AF_LOOP, abi.SOCK_STREAM, 1);
+		const fd = await syscall(proc, 'socket', AF_LOOP, abi.SocketType.Stream, 1);
 		assert.equal(await syscall(proc, 'listen', fd, 1), -Errno.ENOTSUP);
 		assert.equal(await syscall(proc, 'write', fd, new Uint8Array(1), -1), -Errno.ENOTSUP);
 		assert.equal(await syscall(proc, 'getsockopt', fd, 6, 1, 4), -Errno.ENOTSUP);
@@ -226,18 +227,18 @@ suite('Connections', () => {
 		const [client, server] = await make_pair(proc, 11);
 		await syscall(proc, 'write', client, Uint8Array.of(1, 2, 3, 4), -1);
 
-		assert.equal(await syscall(proc, 'recvmsg', server, 2, 1, abi.MSG_PEEK | abi.MSG_TRUNC), 4);
+		assert.equal(await syscall(proc, 'recvmsg', server, 2, 1, abi.MessageFlag.Peek | abi.MessageFlag.Truncated), 4);
 		assert.deepEqual(received(proc), {
 			data: Uint8Array.of(1, 2),
 			name: loop_address(0),
 			control: Uint8Array.of(7),
-			flags: abi.MSG_TRUNC | abi.MSG_CTRUNC,
+			flags: abi.MessageFlag.Truncated | abi.MessageFlag.ControlTruncated,
 		});
 
 		assert.equal(await syscall(proc, 'recvmsg', server, 10, 2, 0), 4);
 		assert.deepEqual(received(proc).data, Uint8Array.of(1, 2, 3, 4));
 		assert.equal(received(proc).flags, 0);
-		assert.equal(await syscall(proc, 'recvmsg', server, 10, 0, abi.MSG_DONTWAIT), -Errno.EAGAIN);
+		assert.equal(await syscall(proc, 'recvmsg', server, 10, 0, abi.MessageFlag.DontWait), -Errno.EAGAIN);
 	});
 
 	test('two blocked readers get a packet each', async () => {
@@ -254,34 +255,40 @@ suite('Connections', () => {
 
 	test('nonblocking, poll and timeouts', async () => {
 		const proc = make_process();
-		const listener = await make_listener(proc, 13, abi.SOCK_NONBLOCK);
+		const listener = await make_listener(proc, 13, abi.SocketFlag.NonBlocking);
 		assert.equal(await syscall(proc, 'accept', listener, 0), -Errno.EAGAIN);
 
-		const client = await make_socket(proc, abi.SOCK_NONBLOCK);
+		const client = await make_socket(proc, abi.SocketFlag.NonBlocking);
 		const polling = syscall(proc, 'poll', [{ fd: listener, events: EPOLLIN }], -1);
 		assert.equal(await syscall(proc, 'connect', client, loop_address(13)), -Errno.EINPROGRESS);
 		assert.equal(await polling, 1);
 
 		assert.equal(await syscall(proc, 'accept', listener, 0x4), -Errno.EINVAL);
-		const server = await syscall(proc, 'accept', listener, abi.SOCK_NONBLOCK);
+		const server = await syscall(proc, 'accept', listener, abi.SocketFlag.NonBlocking);
 		assert.equal(await syscall(proc, 'read', server, 1, -1), -Errno.EAGAIN);
 
 		const blocking = await make_pair(proc, 14);
 		const timeout = new abi.Timeval(new ArrayBuffer(16));
 		timeout.usec = 20_000;
-		assert.equal(await syscall(proc, 'setsockopt', blocking[0], abi.SOL_SOCKET, abi.SO_RCVTIMEO_OLD, new Uint8Array(timeout.buffer)), 0);
+		assert.equal(
+			await syscall(proc, 'setsockopt', blocking[0], abi.SOL_SOCKET, abi.SocketOption.ReceiveTimeoutOld, new Uint8Array(timeout.buffer)),
+			0
+		);
 		assert.equal(await syscall(proc, 'read', blocking[0], 1, -1), -Errno.EAGAIN);
-		await syscall(proc, 'getsockopt', blocking[0], abi.SOL_SOCKET, abi.SO_RCVTIMEO_OLD, 16);
+		await syscall(proc, 'getsockopt', blocking[0], abi.SOL_SOCKET, abi.SocketOption.ReceiveTimeoutOld, 16);
 		assert.deepEqual([...new BigInt64Array(region_of(proc).buffer)], [0n, 20_000n]);
 	});
 
 	test('fcntl changes whether a socket is nonblocking', async () => {
 		const proc = make_process();
 		const fd = await make_listener(proc, 18);
-		assert.equal(await syscall(proc, 'fcntl', fd, F_GETFL, 0), O_RDWR);
-		assert.equal(await syscall(proc, 'fcntl', fd, F_SETFL, O_NONBLOCK), 0);
+		assert.equal(await syscall(proc, 'fcntl', fd, FcntlCommand.GetStatusFlags, 0), O_RDWR);
+		assert.equal(await syscall(proc, 'fcntl', fd, FcntlCommand.SetStatusFlags, O_NONBLOCK), 0);
 		assert.equal(await syscall(proc, 'accept', fd, 0), -Errno.EAGAIN);
-		assert.equal(await syscall(proc, 'fcntl', await make_socket(proc, abi.SOCK_CLOEXEC), F_GETFD, 0), FD_CLOEXEC);
+		assert.equal(
+			await syscall(proc, 'fcntl', await make_socket(proc, abi.SocketFlag.CloseOnExec), FcntlCommand.GetDescriptorFlags, 0),
+			FD_CLOEXEC
+		);
 	});
 
 	test('signals and shutting down end a wait', async () => {
@@ -296,7 +303,7 @@ suite('Connections', () => {
 		const [client, server] = await make_pair(proc, 16);
 		const reading = syscall(proc, 'read', client, 1, -1);
 		assert.equal(await syscall(proc, 'shutdown', client, 5), -Errno.EINVAL);
-		assert.equal(await syscall(proc, 'shutdown', client, abi.SHUT_RD), 0);
+		assert.equal(await syscall(proc, 'shutdown', client, abi.ShutdownMode.Read), 0);
 		assert.equal(await reading, 0);
 
 		const unconnected = syscall(proc, 'read', server, 1, -1);
@@ -321,17 +328,17 @@ test('SOL_SOCKET options', async () => {
 	const set = (option: number, value: number) =>
 		syscall(proc, 'setsockopt', fd, abi.SOL_SOCKET, option, new Uint8Array(new Int32Array([value]).buffer));
 
-	assert.equal(await get(abi.SO_TYPE), abi.SOCK_SEQPACKET);
-	assert.equal(await get(abi.SO_DOMAIN), AF_LOOP);
-	assert.equal(await get(abi.SO_ERROR), 0);
-	await set(abi.SO_RCVBUF, 1);
-	assert.equal(await get(abi.SO_RCVBUF), 2304);
-	await set(abi.SO_SNDBUF, 5000);
-	assert.equal(await get(abi.SO_SNDBUF), 10000);
-	assert.equal(await set(abi.SO_TYPE, 1), -Errno.ENOPROTOOPT);
-	assert.equal(await syscall(proc, 'setsockopt', fd, abi.SOL_SOCKET, abi.SO_REUSEADDR, new Uint8Array(3)), -Errno.EINVAL);
-	assert.equal(await syscall(proc, 'getsockopt', fd, abi.SOL_SOCKET, abi.SO_TYPE, -1), -Errno.EINVAL);
-	assert.equal(await syscall(proc, 'getsockopt', fd, abi.SOL_SOCKET, abi.SO_TYPE, 1), 0);
+	assert.equal(await get(abi.SocketOption.Type), abi.SocketType.SequentialPacket);
+	assert.equal(await get(abi.SocketOption.Domain), AF_LOOP);
+	assert.equal(await get(abi.SocketOption.Error), 0);
+	await set(abi.SocketOption.ReceiveBuffer, 1);
+	assert.equal(await get(abi.SocketOption.ReceiveBuffer), 2304);
+	await set(abi.SocketOption.SendBuffer, 5000);
+	assert.equal(await get(abi.SocketOption.SendBuffer), 10000);
+	assert.equal(await set(abi.SocketOption.Type, 1), -Errno.ENOPROTOOPT);
+	assert.equal(await syscall(proc, 'setsockopt', fd, abi.SOL_SOCKET, abi.SocketOption.ReuseAddress, new Uint8Array(3)), -Errno.EINVAL);
+	assert.equal(await syscall(proc, 'getsockopt', fd, abi.SOL_SOCKET, abi.SocketOption.Type, -1), -Errno.EINVAL);
+	assert.equal(await syscall(proc, 'getsockopt', fd, abi.SOL_SOCKET, abi.SocketOption.Type, 1), 0);
 	assert.equal(region_of(proc).byteLength, 1);
 });
 
@@ -375,8 +382,8 @@ suite('Programs', () => {
 		assert.deepEqual(JSON.parse(decodeUTF8(await run_guest(20, { address: loop_address(20) }))), {
 			first: [2, AF_LOOP, 0, 20],
 			buffer: [4, 5, 0, 0],
-			second: [2, abi.MSG_TRUNC, 6, 7],
-			type: [abi.SOCK_SEQPACKET, 0, 0, 0],
+			second: [2, abi.MessageFlag.Truncated, 6, 7],
+			type: [abi.SocketType.SequentialPacket, 0, 0, 0],
 			peer: [AF_LOOP, 0, 20],
 		});
 	});
@@ -397,16 +404,16 @@ suite('Programs', () => {
 
 		const wasm = assemble(
 			[
-				{ name: 'SYS_socket', args: [AF_LOOP, abi.SOCK_SEQPACKET, 0] },
+				{ name: 'SYS_socket', args: [AF_LOOP, abi.SocketType.SequentialPacket, 0] },
 				{ name: 'SYS_connect', args: [3, 128, 3] },
 				{ name: 'SYS_sendmsg', args: [3, 152, 0] },
 				{ name: 'SYS_recvfrom', args: [3, 320, 8, 0, 328, 144] },
 				{ name: 'SYS_recvmsg', args: [3, 208, 0] },
-				{ name: 'SYS_getsockopt', args: [3, abi.SOL_SOCKET, abi.SO_TYPE, 336, 148] },
-				{ name: 'SYS_setsockopt', args: [3, abi.SOL_SOCKET, abi.SO_REUSEADDR, 336, 4] },
+				{ name: 'SYS_getsockopt', args: [3, abi.SOL_SOCKET, abi.SocketOption.Type, 336, 148] },
+				{ name: 'SYS_setsockopt', args: [3, abi.SOL_SOCKET, abi.SocketOption.ReuseAddress, 336, 4] },
 				{ name: 'SYS_accept4', args: [3, 0, 0, 1] },
-				{ name: 'SYS_fcntl', args: [3, F_SETFL, O_NONBLOCK] },
-				{ name: 'SYS_fcntl', args: [3, F_GETFL, 0] },
+				{ name: 'SYS_fcntl', args: [3, FcntlCommand.SetStatusFlags, O_NONBLOCK] },
+				{ name: 'SYS_fcntl', args: [3, FcntlCommand.GetStatusFlags, 0] },
 				{ name: 'SYS_recvfrom', args: [3, 320, 8, 0, 0, 0] },
 			],
 			data,
@@ -424,9 +431,9 @@ suite('Programs', () => {
 		assert.equal(after[144 / 4], 3);
 		assert.deepEqual([memory[300], memory[304]], [6, 7]);
 		assert.deepEqual([...memory.subarray(260, 263)], [...loop_address(21)]);
-		assert.deepEqual([...after.subarray(208 / 4, 244 / 4)], [260, 3, 244, 2, 0, 288, 2, 0, abi.MSG_TRUNC]);
+		assert.deepEqual([...after.subarray(208 / 4, 244 / 4)], [260, 3, 244, 2, 0, 288, 2, 0, abi.MessageFlag.Truncated]);
 		assert.deepEqual([...memory.subarray(288, 290)], [7, 8]);
-		assert.equal(after[336 / 4], abi.SOCK_SEQPACKET);
+		assert.equal(after[336 / 4], abi.SocketType.SequentialPacket);
 		assert.equal(after[148 / 4], 4);
 	});
 });

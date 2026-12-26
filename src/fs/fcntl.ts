@@ -49,23 +49,22 @@ function set_flags(proc: Process, handle: Handle, wanted: number): void {
 	handle.file.flags = changed;
 }
 
-/** @param command an `F_*` */
-export function fcntl(proc: Process, fd: number, command: number, arg: number): number {
+export function fcntl(proc: Process, fd: number, command: abi.FcntlCommand, arg: number): number {
 	const handle = fromFD(proc.context, fd);
 
 	switch (command) {
-		case abi.F_DUPFD:
+		case abi.FcntlCommand.Duplicate:
 			return dup_fd(proc, handle, arg, false);
-		case abi.F_DUPFD_CLOEXEC:
+		case abi.FcntlCommand.DuplicateCloseOnExec:
 			return dup_fd(proc, handle, arg, true);
-		case abi.F_GETFD:
+		case abi.FcntlCommand.GetDescriptorFlags:
 			return proc.close_on_exec.has(fd) ? abi.FD_CLOEXEC : 0;
-		case abi.F_SETFD:
+		case abi.FcntlCommand.SetDescriptorFlags:
 			proc.set_close_on_exec(fd, !!(arg & abi.FD_CLOEXEC));
 			return 0;
-		case abi.F_GETFL:
+		case abi.FcntlCommand.GetStatusFlags:
 			return flags_of(handle);
-		case abi.F_SETFL:
+		case abi.FcntlCommand.SetStatusFlags:
 			set_flags(proc, handle, arg);
 			return 0;
 		default:

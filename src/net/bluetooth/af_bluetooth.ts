@@ -2,13 +2,13 @@
 import { Ioctl } from '@zenfs/linux/uapi/abi';
 import { BT_MAX_PROTO } from '@zenfs/linux/uapi/bluetooth';
 import type { ReceivedMessage } from '@zenfs/linux/uapi/socket';
-import { AF_BLUETOOTH, MSG_OOB, MSG_TRUNC } from '@zenfs/linux/uapi/socket';
+import { AddressFamily, MessageFlag } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
 import type { DeviceIoctl } from '../../fs/devtmpfs.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../../fs/devtmpfs.js';
 import type { Process } from '../../process.js';
 import { wait_event_any } from '../../wait.js';
-import { RCV_SHUTDOWN, SHUTDOWN_MASK, skb_recv_datagram, Sock, sock_writeable } from '../core/sock.js';
+import { SHUTDOWN_MASK, ShutdownFlag, skb_recv_datagram, Sock, sock_writeable } from '../core/sock.js';
 import type { NetProtoFamily, Socket } from '../socket.js';
 
 /** `enum bt_sock_state` */
@@ -29,7 +29,7 @@ export class BtSock extends Sock {
 	public state: BtState = BtState.OPEN;
 
 	public constructor(socket: Socket, protocol: number) {
-		super(socket, AF_BLUETOOTH, protocol);
+		super(socket, AddressFamily.Bluetooth, protocol);
 	}
 
 	public get connected(): boolean {
@@ -39,7 +39,7 @@ export class BtSock extends Sock {
 
 const bt_proto = new Map<number, NetProtoFamily>();
 
-/** Add a Bluetooth protocol, by its `BTPROTO_*` */
+/** Add a Bluetooth protocol */
 export function bt_sock_register(protocol: number, family: NetProtoFamily): void {
 	if (protocol < 0 || protocol >= BT_MAX_PROTO) throw withErrno('EINVAL');
 	if (bt_proto.has(protocol)) throw withErrno('EEXIST');
@@ -65,7 +65,7 @@ export function bt_sock_poll({ sk }: Socket): number {
 
 	let mask = 0;
 	if (error) mask |= EPOLLERR;
-	if (shutdown & RCV_SHUTDOWN || receive_queue.length) mask |= EPOLLIN;
+	if (shutdown & ShutdownFlag.Receive || receive_queue.length) mask |= EPOLLIN;
 	if (shutdown == SHUTDOWN_MASK || state == BtState.CLOSED) mask |= EPOLLHUP;
 
 	const connecting = state == BtState.CONNECT || state == BtState.CONNECT2 || state == BtState.CONFIG;
@@ -75,15 +75,15 @@ export function bt_sock_poll({ sk }: Socket): number {
 }
 
 export async function bt_sock_recvmsg({ sk }: Socket, length: number, flags: number, proc?: Process): Promise<ReceivedMessage> {
-	if (flags & MSG_OOB) throw withErrno('ENOTSUP');
+	if (flags & MessageFlag.OutOfBand) throw withErrno('ENOTSUP');
 
 	const packet = (await skb_recv_datagram(sk, flags, proc)) ?? new Uint8Array();
 	const data = packet.subarray(0, length);
 
 	return {
 		data,
-		flags: data.byteLength < packet.byteLength ? MSG_TRUNC : 0,
-		length: flags & MSG_TRUNC ? packet.byteLength : data.byteLength,
+		flags: data.byteLength < packet.byteLength ? MessageFlag.Truncated : 0,
+		length: flags & MessageFlag.Truncated ? packet.byteLength : data.byteLength,
 	};
 }
 

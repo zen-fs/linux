@@ -1,37 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /// <reference types="w3c-web-hid" preserve="true" />
-import {
-	HID_GLOBAL_ITEM_TAG_LOGICAL_MAXIMUM,
-	HID_GLOBAL_ITEM_TAG_LOGICAL_MINIMUM,
-	HID_GLOBAL_ITEM_TAG_PHYSICAL_MAXIMUM,
-	HID_GLOBAL_ITEM_TAG_PHYSICAL_MINIMUM,
-	HID_GLOBAL_ITEM_TAG_REPORT_COUNT,
-	HID_GLOBAL_ITEM_TAG_REPORT_ID,
-	HID_GLOBAL_ITEM_TAG_REPORT_SIZE,
-	HID_GLOBAL_ITEM_TAG_UNIT,
-	HID_GLOBAL_ITEM_TAG_UNIT_EXPONENT,
-	HID_GLOBAL_ITEM_TAG_USAGE_PAGE,
-	HID_ITEM_TYPE_GLOBAL,
-	HID_ITEM_TYPE_LOCAL,
-	HID_ITEM_TYPE_MAIN,
-	HID_LOCAL_ITEM_TAG_USAGE,
-	HID_LOCAL_ITEM_TAG_USAGE_MAXIMUM,
-	HID_LOCAL_ITEM_TAG_USAGE_MINIMUM,
-	HID_MAIN_ITEM_BUFFERED_BYTE,
-	HID_MAIN_ITEM_CONSTANT,
-	HID_MAIN_ITEM_NO_PREFERRED,
-	HID_MAIN_ITEM_NONLINEAR,
-	HID_MAIN_ITEM_NULL_STATE,
-	HID_MAIN_ITEM_RELATIVE,
-	HID_MAIN_ITEM_TAG_BEGIN_COLLECTION,
-	HID_MAIN_ITEM_TAG_END_COLLECTION,
-	HID_MAIN_ITEM_TAG_FEATURE,
-	HID_MAIN_ITEM_TAG_INPUT,
-	HID_MAIN_ITEM_TAG_OUTPUT,
-	HID_MAIN_ITEM_VARIABLE,
-	HID_MAIN_ITEM_VOLATILE,
-	HID_MAIN_ITEM_WRAP,
-} from './parser.js';
+import { HidGlobalTag, HidItemType, HidLocalTag, HidMainFlag, HidMainTag } from './parser.js';
 
 const unit_systems = {
 	none: 0,
@@ -44,9 +13,9 @@ const unit_systems = {
 } satisfies Record<HIDUnitSystem, number>;
 
 const report_kinds = [
-	['inputReports', HID_MAIN_ITEM_TAG_INPUT],
-	['outputReports', HID_MAIN_ITEM_TAG_OUTPUT],
-	['featureReports', HID_MAIN_ITEM_TAG_FEATURE],
+	['inputReports', HidMainTag.Input],
+	['outputReports', HidMainTag.Output],
+	['featureReports', HidMainTag.Feature],
 ] as const;
 
 function unit_of(item: HIDReportItem): number {
@@ -65,15 +34,15 @@ function unit_of(item: HIDReportItem): number {
 
 function flags_of(item: HIDReportItem): number {
 	return (
-		(item.isConstant ? HID_MAIN_ITEM_CONSTANT : 0) |
-		(item.isArray ? 0 : HID_MAIN_ITEM_VARIABLE) |
-		((item.isAbsolute ?? true) ? 0 : HID_MAIN_ITEM_RELATIVE) |
-		(item.wrap ? HID_MAIN_ITEM_WRAP : 0) |
-		((item.isLinear ?? true) ? 0 : HID_MAIN_ITEM_NONLINEAR) |
-		((item.hasPreferredState ?? true) ? 0 : HID_MAIN_ITEM_NO_PREFERRED) |
-		(item.hasNull ? HID_MAIN_ITEM_NULL_STATE : 0) |
-		(item.isVolatile ? HID_MAIN_ITEM_VOLATILE : 0) |
-		(item.isBufferedBytes ? HID_MAIN_ITEM_BUFFERED_BYTE : 0)
+		(item.isConstant ? HidMainFlag.Constant : 0) |
+		(item.isArray ? 0 : HidMainFlag.Variable) |
+		((item.isAbsolute ?? true) ? 0 : HidMainFlag.Relative) |
+		(item.wrap ? HidMainFlag.Wrap : 0) |
+		((item.isLinear ?? true) ? 0 : HidMainFlag.NonLinear) |
+		((item.hasPreferredState ?? true) ? 0 : HidMainFlag.NoPreferred) |
+		(item.hasNull ? HidMainFlag.NullState : 0) |
+		(item.isVolatile ? HidMainFlag.Volatile : 0) |
+		(item.isBufferedBytes ? HidMainFlag.BufferedByte : 0)
 	);
 }
 
@@ -117,7 +86,7 @@ class DescriptorBuilder {
 		const key = `${value} ${size}`;
 		if (this.globals.get(tag) == key) return;
 		this.globals.set(tag, key);
-		this.item(HID_ITEM_TYPE_GLOBAL, tag, value, size);
+		this.item(HidItemType.Global, tag, value, size);
 	}
 
 	protected usages(usages: readonly [tag: number, usage: number][]): void {
@@ -125,36 +94,36 @@ class DescriptorBuilder {
 
 		const page = usages[0][1] >>> 16;
 		const extended = usages.some(([, usage]) => usage >>> 16 != page);
-		if (!extended) this.global(HID_GLOBAL_ITEM_TAG_USAGE_PAGE, page, unsigned_size(page));
+		if (!extended) this.global(HidGlobalTag.UsagePage, page, unsigned_size(page));
 
 		for (const [tag, usage] of usages) {
 			const value = extended ? usage : usage & 0xffff;
-			this.item(HID_ITEM_TYPE_LOCAL, tag, value, extended ? 4 : unsigned_size(value));
+			this.item(HidItemType.Local, tag, value, extended ? 4 : unsigned_size(value));
 		}
 	}
 
 	protected field(tag: number, report_id: number, item: HIDReportItem): void {
 		const { logicalMinimum = 0, logicalMaximum = 0, physicalMinimum = 0, physicalMaximum = 0, reportSize = 0, reportCount = 0 } = item;
 
-		if (report_id) this.global(HID_GLOBAL_ITEM_TAG_REPORT_ID, report_id, 1);
-		this.global(HID_GLOBAL_ITEM_TAG_LOGICAL_MINIMUM, logicalMinimum, signed_size(logicalMinimum));
-		this.global(HID_GLOBAL_ITEM_TAG_LOGICAL_MAXIMUM, logicalMaximum, maximum_size(logicalMinimum, logicalMaximum, reportSize));
-		this.global(HID_GLOBAL_ITEM_TAG_PHYSICAL_MINIMUM, physicalMinimum, signed_size(physicalMinimum));
-		this.global(HID_GLOBAL_ITEM_TAG_PHYSICAL_MAXIMUM, physicalMaximum, maximum_size(physicalMinimum, physicalMaximum, reportSize));
-		this.global(HID_GLOBAL_ITEM_TAG_UNIT_EXPONENT, (item.unitExponent ?? 0) & 0xf, 1);
+		if (report_id) this.global(HidGlobalTag.ReportId, report_id, 1);
+		this.global(HidGlobalTag.LogicalMinimum, logicalMinimum, signed_size(logicalMinimum));
+		this.global(HidGlobalTag.LogicalMaximum, logicalMaximum, maximum_size(logicalMinimum, logicalMaximum, reportSize));
+		this.global(HidGlobalTag.PhysicalMinimum, physicalMinimum, signed_size(physicalMinimum));
+		this.global(HidGlobalTag.PhysicalMaximum, physicalMaximum, maximum_size(physicalMinimum, physicalMaximum, reportSize));
+		this.global(HidGlobalTag.UnitExponent, (item.unitExponent ?? 0) & 0xf, 1);
 		const unit = unit_of(item);
-		this.global(HID_GLOBAL_ITEM_TAG_UNIT, unit, unsigned_size(unit));
-		this.global(HID_GLOBAL_ITEM_TAG_REPORT_SIZE, reportSize, unsigned_size(reportSize));
-		this.global(HID_GLOBAL_ITEM_TAG_REPORT_COUNT, reportCount, unsigned_size(reportCount));
+		this.global(HidGlobalTag.Unit, unit, unsigned_size(unit));
+		this.global(HidGlobalTag.ReportSize, reportSize, unsigned_size(reportSize));
+		this.global(HidGlobalTag.ReportCount, reportCount, unsigned_size(reportCount));
 
-		const usages = (item.usages ?? []).map((usage): [number, number] => [HID_LOCAL_ITEM_TAG_USAGE, usage]);
+		const usages = (item.usages ?? []).map((usage): [number, number] => [HidLocalTag.Usage, usage]);
 		if (item.isRange) {
-			usages.push([HID_LOCAL_ITEM_TAG_USAGE_MINIMUM, item.usageMinimum ?? 0], [HID_LOCAL_ITEM_TAG_USAGE_MAXIMUM, item.usageMaximum ?? 0]);
+			usages.push([HidLocalTag.UsageMinimum, item.usageMinimum ?? 0], [HidLocalTag.UsageMaximum, item.usageMaximum ?? 0]);
 		}
 		this.usages(usages);
 
 		const flags = flags_of(item);
-		this.item(HID_ITEM_TYPE_MAIN, tag, flags, unsigned_size(flags));
+		this.item(HidItemType.Main, tag, flags, unsigned_size(flags));
 	}
 
 	/**
@@ -164,8 +133,8 @@ class DescriptorBuilder {
 	public collection(collection: HIDCollectionInfo): void {
 		const { usagePage = 0, usage = 0, type = 0, children = [] } = collection;
 
-		this.usages([[HID_LOCAL_ITEM_TAG_USAGE, ((usagePage << 16) | usage) >>> 0]]);
-		this.item(HID_ITEM_TYPE_MAIN, HID_MAIN_ITEM_TAG_BEGIN_COLLECTION, type, 1);
+		this.usages([[HidLocalTag.Usage, ((usagePage << 16) | usage) >>> 0]]);
+		this.item(HidItemType.Main, HidMainTag.BeginCollection, type, 1);
 
 		const reports = report_kinds.flatMap(([kind, tag]) =>
 			(collection[kind] ?? []).map(({ reportId = 0, items = [] }) => ({
@@ -197,7 +166,7 @@ class DescriptorBuilder {
 
 		for (const report of reports) report.add_until(report.keys.length, this);
 
-		this.item(HID_ITEM_TYPE_MAIN, HID_MAIN_ITEM_TAG_END_COLLECTION);
+		this.item(HidItemType.Main, HidMainTag.EndCollection);
 	}
 }
 

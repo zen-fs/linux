@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /// <reference types="w3c-web-hid" preserve="true" />
-import type { HidClassRequest, HidReportType } from '@zenfs/linux/uapi/hidraw';
-import {
-	BUS_USB,
-	HID_FEATURE_REPORT,
-	HID_MAX_DESCRIPTOR_SIZE,
-	HID_OUTPUT_REPORT,
-	HID_REQ_GET_REPORT,
-	HID_REQ_SET_REPORT,
-} from '@zenfs/linux/uapi/hidraw';
+import { HID_MAX_DESCRIPTOR_SIZE, HidClassRequest, HidReportType } from '@zenfs/linux/uapi/hidraw';
+import { InputBus } from '@zenfs/linux/uapi/input';
 import type { Exception } from 'kerium';
 import { withErrno } from 'kerium';
 import { err, warn } from 'kerium/log';
@@ -102,11 +95,12 @@ class WebHIDTransport implements HidLowLevelDriver {
 		type: HidReportType,
 		request: HidClassRequest
 	): Promise<number> {
-		if (type == HID_OUTPUT_REPORT && request == HID_REQ_SET_REPORT) return await this.output_report(hid_device, data);
-		if (type != HID_FEATURE_REPORT) throw withErrno('EINVAL');
+		if (type == HidReportType.Output && request == HidClassRequest.SetReport) return await this.output_report(hid_device, data);
+		if (type != HidReportType.Feature) throw withErrno('EINVAL');
 
 		try {
-			if (request == HID_REQ_GET_REPORT) return this.fill_report(report_number, data, await this.device.receiveFeatureReport(report_number));
+			if (request == HidClassRequest.GetReport)
+				return this.fill_report(report_number, data, await this.device.receiveFeatureReport(report_number));
 			await this.device.sendFeatureReport(report_number, data.slice(1));
 			return data.byteLength;
 		} catch (error) {
@@ -153,7 +147,7 @@ function add_device(device: HIDDevice): HidDevice {
 	const hid_device = new HidDevice({
 		ll_driver: new WebHIDTransport(device),
 		parent: webhid_device,
-		bustype: BUS_USB,
+		bustype: InputBus.Usb,
 		vendor: vendorId,
 		product: productId,
 		hid_name: productName || `HID ${[vendorId, productId].map(part => part.toString(16).padStart(4, '0')).join(':')}`,

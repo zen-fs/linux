@@ -181,16 +181,16 @@ async function read_js(proc: Process, fd: number, count: number = 64): Promise<E
 	});
 }
 
-const sync: Event3 = [codes.EV_SYN, codes.SYN_REPORT, 0];
+const { EventType, Button, AbsoluteAxis } = codes;
 
-const { EV_KEY, EV_ABS, EV_REL, EV_FF, EV_LED, BTN_SOUTH, ABS_X } = codes;
+const sync: Event3 = [EventType.SYN, codes.SynchronizationEvent.REPORT, 0];
 
 /** A device with a few keys and an axis @returns it, and the path of its node */
 function make_input(setup: (dev: InputDev) => void = () => {}): { dev: InputDev; path: string } {
 	const dev = new InputDev();
 	dev.name = 'Test device';
-	for (const key of [codes.KEY_A, codes.KEY_B]) input_set_capability(dev, EV_KEY, key);
-	input_set_abs_params(dev, codes.ABS_MISC, 0, 1000, 10);
+	for (const key of [codes.Key.A, codes.Key.B]) input_set_capability(dev, EventType.KEY, key);
+	input_set_abs_params(dev, AbsoluteAxis.MISC, 0, 1000, 10);
 	setup(dev);
 	input_register_device(dev);
 	const node = fs.readdirSync(`/sys/class/input/${dev.device.name}`).find(name => name.startsWith('event'))!;
@@ -207,10 +207,10 @@ function node_of(index: number, kind: string): string {
 suite('The ABI', () => {
 	// What a C program including the headers prints on x86-64
 	test('ioctl numbers', () => {
-		assert.equal(input.EVIOCGVERSION, 0x80044501);
-		assert.equal(input.EVIOCGID, 0x80084502);
-		assert.equal(input.EVIOCGREP, 0x80084503);
-		assert.equal(input.EVIOCSREP, 0x40084503);
+		assert.equal(input.EvdevIoctl.GetVersion, 0x80044501);
+		assert.equal(input.EvdevIoctl.GetId, 0x80084502);
+		assert.equal(input.EvdevIoctl.GetRepeat, 0x80084503);
+		assert.equal(input.EvdevIoctl.SetRepeat, 0x40084503);
 		assert.equal(input.EVIOCGNAME(256), 0x81004506);
 		assert.equal(input.EVIOCGPHYS(1), 0x80014507);
 		assert.equal(input.EVIOCGUNIQ(1), 0x80014508);
@@ -219,22 +219,22 @@ suite('The ABI', () => {
 		assert.equal(input.EVIOCGLED(8), 0x80084519);
 		assert.equal(input.EVIOCGSND(8), 0x8008451a);
 		assert.equal(input.EVIOCGSW(8), 0x8008451b);
-		assert.equal(input.EVIOCGBIT(EV_KEY, 96), 0x80604521);
-		assert.equal(input.EVIOCGABS(codes.ABS_RZ), 0x80184545);
+		assert.equal(input.EVIOCGBIT(EventType.KEY, 96), 0x80604521);
+		assert.equal(input.EVIOCGABS(AbsoluteAxis.RZ), 0x80184545);
 		assert.equal(input.EVIOCSABS(codes.ABS_MAX), 0x401845ff);
 		assert.equal(input.EVIOCSFF(48), 0x40304580);
-		assert.equal(input.EVIOCRMFF, 0x40044581);
-		assert.equal(input.EVIOCGEFFECTS, 0x80044584);
-		assert.equal(input.EVIOCGRAB, 0x40044590);
-		assert.equal(input.EVIOCREVOKE, 0x40044591);
-		assert.equal(input.EVIOCSCLOCKID, 0x400445a0);
+		assert.equal(input.EvdevIoctl.RemoveEffect, 0x40044581);
+		assert.equal(input.EvdevIoctl.GetEffectCount, 0x80044584);
+		assert.equal(input.EvdevIoctl.Grab, 0x40044590);
+		assert.equal(input.EvdevIoctl.Revoke, 0x40044591);
+		assert.equal(input.EvdevIoctl.SetClock, 0x400445a0);
 
-		assert.equal(js.JSIOCGVERSION, 0x80046a01);
-		assert.equal(js.JSIOCGAXES, 0x80016a11);
-		assert.equal(js.JSIOCGBUTTONS, 0x80016a12);
+		assert.equal(js.JoystickIoctl.GetVersion, 0x80046a01);
+		assert.equal(js.JoystickIoctl.GetAxisCount, 0x80016a11);
+		assert.equal(js.JoystickIoctl.GetButtonCount, 0x80016a12);
 		assert.equal(js.JSIOCGNAME(128), 0x80806a13);
-		assert.equal(js.JSIOCSCORR, 0x40246a21);
-		assert.equal(js.JSIOCGCORR, 0x80246a22);
+		assert.equal(js.JoystickIoctl.SetCorrection, 0x40246a21);
+		assert.equal(js.JoystickIoctl.GetCorrection, 0x80246a22);
 		assert.equal(js.JSIOCSAXMAP(), 0x40406a31);
 		assert.equal(js.JSIOCGAXMAP(), 0x80406a32);
 		assert.equal(js.JSIOCSBTNMAP(), 0x44006a33);
@@ -259,27 +259,27 @@ suite('The ABI', () => {
 
 suite('The input core', () => {
 	test('drops what changes nothing and frames the rest', async () => {
-		const { dev, path } = make_input(dev => input_set_capability(dev, EV_REL, codes.REL_X));
+		const { dev, path } = make_input(dev => input_set_capability(dev, EventType.REL, codes.RelativeAxis.X));
 		const proc = make_process();
 		const fd = await syscall(proc, 'open', path, O_RDONLY | O_NONBLOCK, 0);
 
-		input_report_key(dev, codes.KEY_A, false);
-		input_report_key(dev, codes.KEY_C, true);
-		input_event(dev, EV_REL, codes.REL_X, 0);
-		input_report_abs(dev, codes.ABS_MISC, 3);
+		input_report_key(dev, codes.Key.A, false);
+		input_report_key(dev, codes.Key.C, true);
+		input_event(dev, EventType.REL, codes.RelativeAxis.X, 0);
+		input_report_abs(dev, AbsoluteAxis.MISC, 3);
 		input_sync(dev);
 		assert.equal(await syscall(proc, 'read', fd, 24, -1), -Errno.EAGAIN);
 
-		input_report_key(dev, codes.KEY_A, true);
-		input_report_abs(dev, codes.ABS_MISC, 500);
+		input_report_key(dev, codes.Key.A, true);
+		input_report_abs(dev, AbsoluteAxis.MISC, 500);
 		assert.equal(await syscall(proc, 'read', fd, 24, -1), -Errno.EAGAIN);
 		input_sync(dev);
-		assert.deepEqual(await read_events(proc, fd), [[EV_KEY, codes.KEY_A, 1], [EV_ABS, codes.ABS_MISC, 500], sync]);
+		assert.deepEqual(await read_events(proc, fd), [[EventType.KEY, codes.Key.A, 1], [EventType.ABS, AbsoluteAxis.MISC, 500], sync]);
 
 		// Within twice the fuzz it is averaged
-		input_report_abs(dev, codes.ABS_MISC, 516);
+		input_report_abs(dev, AbsoluteAxis.MISC, 516);
 		input_sync(dev);
-		assert.deepEqual(await read_events(proc, fd), [[EV_ABS, codes.ABS_MISC, 508], sync]);
+		assert.deepEqual(await read_events(proc, fd), [[EventType.ABS, AbsoluteAxis.MISC, 508], sync]);
 		input_unregister_device(dev);
 	});
 
@@ -294,8 +294,8 @@ suite('The input core', () => {
 		const { dev } = make_input(dev => {
 			Object.assign(dev.id, { bustype: 3, vendor: 0x45e, product: 0x28e, version: 0x110 });
 			dev.phys = 'somewhere';
-			input_set_capability(dev, EV_KEY, BTN_SOUTH);
-			dev.propbit.set(codes.INPUT_PROP_DIRECT);
+			input_set_capability(dev, EventType.KEY, Button.SOUTH);
+			dev.propbit.set(codes.InputProperty.DIRECT);
 			// Bits of a type the device doesn't have are cleared
 			dev.ledbit.set(1);
 		});
@@ -331,21 +331,21 @@ suite('The input core', () => {
 	});
 
 	test('autorepeat', async () => {
-		const { dev, path } = make_input(dev => dev.evbit.set(codes.EV_REP));
+		const { dev, path } = make_input(dev => dev.evbit.set(EventType.REP));
 		const proc = make_process();
 		const fd = await syscall(proc, 'open', path, O_RDWR, 0);
-		await syscall(proc, 'ioctl', fd, input.EVIOCGREP, undefined);
+		await syscall(proc, 'ioctl', fd, input.EvdevIoctl.GetRepeat, undefined);
 		assert.deepEqual([...new Uint32Array(region_of(proc).buffer)], [250, 33]);
-		assert.equal(await syscall(proc, 'ioctl', fd, input.EVIOCSREP, new Uint8Array(new Uint32Array([10, 5]).buffer)), 0);
+		assert.equal(await syscall(proc, 'ioctl', fd, input.EvdevIoctl.SetRepeat, new Uint8Array(new Uint32Array([10, 5]).buffer)), 0);
 
-		input_report_key(dev, codes.KEY_A, true);
+		input_report_key(dev, codes.Key.A, true);
 		input_sync(dev);
 		await read_events(proc, fd);
-		assert.deepEqual((await read_events(proc, fd))[0], [EV_KEY, codes.KEY_A, 2]);
-		input_report_key(dev, codes.KEY_A, false);
+		assert.deepEqual((await read_events(proc, fd))[0], [EventType.KEY, codes.Key.A, 2]);
+		input_report_key(dev, codes.Key.A, false);
 		input_sync(dev);
 		await setTimeout(10);
-		assert.deepEqual((await read_events(proc, fd)).at(-2), [EV_KEY, codes.KEY_A, 0]);
+		assert.deepEqual((await read_events(proc, fd)).at(-2), [EventType.KEY, codes.Key.A, 0]);
 		await setTimeout(20);
 		assert.equal(await syscall(proc, 'poll', [{ fd, events: EPOLLIN }], 0), 0);
 		input_unregister_device(dev);
@@ -354,7 +354,7 @@ suite('The input core', () => {
 	test('drivers that open and close slowly', async () => {
 		const log: string[] = [];
 		const { dev, path } = make_input(dev => {
-			input_set_capability(dev, EV_LED, codes.LED_CAPSL);
+			input_set_capability(dev, EventType.LED, codes.Led.CAPSL);
 			dev.open = () => setImmediate().then(() => void log.push('open'));
 			dev.close = () => setImmediate().then(() => void log.push('close'));
 			dev.event = (type, code, value) => void log.push(`led ${value}`);
@@ -363,7 +363,7 @@ suite('The input core', () => {
 
 		const [first, second] = await Promise.all([1, 2].map(() => syscall(proc, 'open', path, O_RDWR, 0)));
 		assert.deepEqual(log.splice(0), ['open', 'led 0']);
-		await syscall(proc, 'write', first, new Uint8Array(event_bytes(EV_LED, codes.LED_CAPSL, 1)), -1);
+		await syscall(proc, 'write', first, new Uint8Array(event_bytes(EventType.LED, codes.Led.CAPSL, 1)), -1);
 		await syscall(proc, 'close', first);
 		await syscall(proc, 'close', second);
 		await syscall(proc, 'close', await syscall(proc, 'open', path, O_RDWR, 0));
@@ -408,10 +408,10 @@ suite('evdev', () => {
 		const fd = await syscall(proc, 'open', path, O_RDONLY, 0);
 		const reads = [0, 1].map(() => syscall(proc, 'read', fd, 240, -1));
 		await setImmediate();
-		input_report_key(dev, codes.KEY_A, true);
+		input_report_key(dev, codes.Key.A, true);
 		input_sync(dev);
 		assert.equal(await Promise.race(reads), 48);
-		input_report_key(dev, codes.KEY_A, false);
+		input_report_key(dev, codes.Key.A, false);
 		input_sync(dev);
 		assert.deepEqual(await Promise.all(reads), [48, 48]);
 		input_unregister_device(dev);
@@ -422,8 +422,8 @@ suite('evdev', () => {
 		const proc = make_process();
 		const fd = await syscall(proc, 'open', path, O_RDONLY, 0);
 		input_set_timestamp(dev, 1234.5678);
-		input_report_key(dev, codes.KEY_A, true);
-		input_report_key(dev, codes.KEY_B, true);
+		input_report_key(dev, codes.Key.A, true);
+		input_report_key(dev, codes.Key.B, true);
 		input_sync(dev);
 
 		assert.equal(await syscall(proc, 'read', fd, 23, -1), -Errno.EINVAL);
@@ -439,13 +439,13 @@ suite('evdev', () => {
 		const proc = make_process();
 		const slow = await syscall(proc, 'open', path, O_RDONLY, 0);
 		for (let i = 0; i < 70; i++) {
-			input_report_key(dev, codes.KEY_A, i % 2 == 0);
+			input_report_key(dev, codes.Key.A, i % 2 == 0);
 			input_sync(dev);
 		}
 		const events = await read_events(proc, slow, 128);
-		assert.deepEqual(events[0], [codes.EV_SYN, codes.SYN_DROPPED, 0]);
+		assert.deepEqual(events[0], [EventType.SYN, codes.SynchronizationEvent.DROPPED, 0]);
 		assert.ok(events.length < 128);
-		assert.deepEqual(events.slice(-2), [[EV_KEY, codes.KEY_A, 0], sync]);
+		assert.deepEqual(events.slice(-2), [[EventType.KEY, codes.Key.A, 0], sync]);
 		input_unregister_device(dev);
 	});
 
@@ -460,8 +460,8 @@ suite('evdev', () => {
 			return [result, region_of(proc)];
 		};
 
-		assert.deepEqual(new Int32Array((await ioctl(input.EVIOCGVERSION))[1].buffer)[0], 0x010001);
-		assert.deepEqual([...new Uint16Array((await ioctl(input.EVIOCGID))[1].buffer)], [5, 1, 2, 3]);
+		assert.deepEqual(new Int32Array((await ioctl(input.EvdevIoctl.GetVersion))[1].buffer)[0], 0x010001);
+		assert.deepEqual([...new Uint16Array((await ioctl(input.EvdevIoctl.GetId))[1].buffer)], [5, 1, 2, 3]);
 
 		const [length, name] = await ioctl(input.EVIOCGNAME(256));
 		assert.equal(length, 12);
@@ -471,34 +471,34 @@ suite('evdev', () => {
 
 		assert.equal((await ioctl(input.EVIOCGBIT(0, 4)))[0], 4);
 		assert.deepEqual([...(await ioctl(input.EVIOCGBIT(0, 32)))[1]], [0b1011, 0, 0, 0, 0, 0, 0, 0]);
-		const [key_length, keys] = await ioctl(input.EVIOCGBIT(EV_KEY, 512));
+		const [key_length, keys] = await ioctl(input.EVIOCGBIT(EventType.KEY, 512));
 		assert.equal(key_length, 96);
-		assert.equal(keys[codes.KEY_A >> 3], 1 << (codes.KEY_A & 7));
-		assert.equal((await ioctl(input.EVIOCGBIT(codes.EV_REP, 8)))[0], -Errno.EINVAL);
+		assert.equal(keys[codes.Key.A >> 3], 1 << (codes.Key.A & 7));
+		assert.equal((await ioctl(input.EVIOCGBIT(EventType.REP, 8)))[0], -Errno.EINVAL);
 
 		const absinfo = async (axis: number) => [...new Int32Array((await ioctl(input.EVIOCGABS(axis)))[1].buffer)];
-		assert.deepEqual(await absinfo(codes.ABS_MISC), [0, 0, 1000, 10, 0, 0]);
-		assert.deepEqual(await absinfo(ABS_X), [0, 0, 0, 0, 0, 0]);
+		assert.deepEqual(await absinfo(AbsoluteAxis.MISC), [0, 0, 1000, 10, 0, 0]);
+		assert.deepEqual(await absinfo(AbsoluteAxis.X), [0, 0, 0, 0, 0, 0]);
 		const changed = new Uint8Array(new Int32Array([5, 1, 2, 3, 4, 9]).buffer);
-		assert.equal((await ioctl(input.EVIOCSABS(codes.ABS_MISC), changed))[0], 0);
-		assert.deepEqual(await absinfo(codes.ABS_MISC), [5, 1, 2, 3, 4, 9]);
-		assert.equal((await ioctl(input.EVIOCSABS(codes.ABS_MISC, 20), changed.subarray(0, 20)))[0], 0);
-		assert.deepEqual(await absinfo(codes.ABS_MISC), [5, 1, 2, 3, 4, 0]);
-		assert.equal((await ioctl(input.EVIOCGABS(codes.ABS_MISC, 20)))[1].byteLength, 20);
+		assert.equal((await ioctl(input.EVIOCSABS(AbsoluteAxis.MISC), changed))[0], 0);
+		assert.deepEqual(await absinfo(AbsoluteAxis.MISC), [5, 1, 2, 3, 4, 9]);
+		assert.equal((await ioctl(input.EVIOCSABS(AbsoluteAxis.MISC, 20), changed.subarray(0, 20)))[0], 0);
+		assert.deepEqual(await absinfo(AbsoluteAxis.MISC), [5, 1, 2, 3, 4, 0]);
+		assert.equal((await ioctl(input.EVIOCGABS(AbsoluteAxis.MISC, 20)))[1].byteLength, 20);
 
-		assert.equal((await ioctl(input.EVIOCGREP))[0], -Errno.ENOSYS);
-		assert.deepEqual([...(await ioctl(input.EVIOCGEFFECTS))[1]], [0, 0, 0, 0]);
-		assert.equal((await ioctl(input.EVIOCSFF(), { type: input.FF_RUMBLE, id: -1 }))[0], -Errno.ENOSYS);
-		assert.equal((await ioctl(input.EVIOCSCLOCKID, 9))[0], -Errno.EINVAL);
+		assert.equal((await ioctl(input.EvdevIoctl.GetRepeat))[0], -Errno.ENOSYS);
+		assert.deepEqual([...(await ioctl(input.EvdevIoctl.GetEffectCount))[1]], [0, 0, 0, 0]);
+		assert.equal((await ioctl(input.EVIOCSFF(), { type: input.ForceFeedback.Rumble, id: -1 }))[0], -Errno.ENOSYS);
+		assert.equal((await ioctl(input.EvdevIoctl.SetClock, 9))[0], -Errno.EINVAL);
 
-		input_report_key(dev, codes.KEY_A, true);
-		input_report_abs(dev, codes.ABS_MISC, 700);
+		input_report_key(dev, codes.Key.A, true);
+		input_report_abs(dev, AbsoluteAxis.MISC, 700);
 		input_sync(dev);
 		// Getting the state leaves only the events that aren't part of it
-		assert.equal((await ioctl(input.EVIOCGKEY(96)))[1][codes.KEY_A >> 3], 1 << (codes.KEY_A & 7));
-		assert.deepEqual(await read_events(proc, fd), [[EV_ABS, codes.ABS_MISC, 700], sync]);
+		assert.equal((await ioctl(input.EVIOCGKEY(96)))[1][codes.Key.A >> 3], 1 << (codes.Key.A & 7));
+		assert.deepEqual(await read_events(proc, fd), [[EventType.ABS, AbsoluteAxis.MISC, 700], sync]);
 
-		assert.equal(fs.ioctlSync<number, Record<number, () => number>>(path, input.EVIOCGVERSION), 0x010001);
+		assert.equal(fs.ioctlSync<number, Record<number, () => number>>(path, input.EvdevIoctl.GetVersion), 0x010001);
 		input_unregister_device(dev);
 	});
 
@@ -506,16 +506,16 @@ suite('evdev', () => {
 		const { dev, path } = make_input();
 		const proc = make_process();
 		const fd = await syscall(proc, 'open', path, O_RDONLY, 0);
-		input_report_key(dev, codes.KEY_A, true);
+		input_report_key(dev, codes.Key.A, true);
 		input_sync(dev);
-		await syscall(proc, 'ioctl', fd, input.EVIOCSCLOCKID, input.CLOCK_MONOTONIC);
+		await syscall(proc, 'ioctl', fd, input.EvdevIoctl.SetClock, input.ClockId.Monotonic);
 		input_set_timestamp(dev, 2500);
-		input_report_key(dev, codes.KEY_A, false);
+		input_report_key(dev, codes.Key.A, false);
 		input_sync(dev);
 		await syscall(proc, 'read', fd, 240, -1);
 		const [dropped, event] = events_of(region_of(proc));
-		assert.equal(dropped.code, codes.SYN_DROPPED);
-		assert.deepEqual([event.sec, event.usec, event.code], [2, 500000, codes.KEY_A]);
+		assert.equal(dropped.code, codes.SynchronizationEvent.DROPPED);
+		assert.deepEqual([event.sec, event.usec, event.code], [2, 500000, codes.Key.A]);
 		input_unregister_device(dev);
 	});
 
@@ -524,24 +524,24 @@ suite('evdev', () => {
 		const proc = make_process();
 		const [first, second] = [await syscall(proc, 'open', path, O_RDWR | O_NONBLOCK, 0), await syscall(proc, 'open', path, O_RDWR, 0)];
 
-		assert.equal(await syscall(proc, 'ioctl', first, input.EVIOCGRAB, 0), -Errno.EINVAL);
-		assert.equal(await syscall(proc, 'ioctl', first, input.EVIOCGRAB, 1), 0);
-		assert.equal(await syscall(proc, 'ioctl', second, input.EVIOCGRAB, 1), -Errno.EBUSY);
-		input_report_key(dev, codes.KEY_A, true);
+		assert.equal(await syscall(proc, 'ioctl', first, input.EvdevIoctl.Grab, 0), -Errno.EINVAL);
+		assert.equal(await syscall(proc, 'ioctl', first, input.EvdevIoctl.Grab, 1), 0);
+		assert.equal(await syscall(proc, 'ioctl', second, input.EvdevIoctl.Grab, 1), -Errno.EBUSY);
+		input_report_key(dev, codes.Key.A, true);
 		input_sync(dev);
 		assert.equal((await read_events(proc, first)).length, 2);
 
 		const reading = syscall(proc, 'read', second, 240, -1);
 		await setImmediate();
-		assert.equal(await syscall(proc, 'ioctl', first, input.EVIOCREVOKE, 0), 0);
+		assert.equal(await syscall(proc, 'ioctl', first, input.EvdevIoctl.Revoke, 0), 0);
 		assert.equal(await syscall(proc, 'read', first, 240, -1), -Errno.ENODEV);
-		assert.equal(await syscall(proc, 'ioctl', first, input.EVIOCGVERSION, undefined), -Errno.ENODEV);
+		assert.equal(await syscall(proc, 'ioctl', first, input.EvdevIoctl.GetVersion, undefined), -Errno.ENODEV);
 
 		// Closing a client leaves what others have alone
-		assert.equal(await syscall(proc, 'ioctl', second, input.EVIOCGRAB, 1), 0);
+		assert.equal(await syscall(proc, 'ioctl', second, input.EvdevIoctl.Grab, 1), 0);
 		await syscall(proc, 'close', first);
-		assert.equal(await syscall(proc, 'ioctl', second, input.EVIOCGRAB, 0), 0);
-		input_report_key(dev, codes.KEY_A, false);
+		assert.equal(await syscall(proc, 'ioctl', second, input.EvdevIoctl.Grab, 0), 0);
+		input_report_key(dev, codes.Key.A, false);
 		input_sync(dev);
 		assert.equal(await reading, 48);
 		input_unregister_device(dev);
@@ -597,7 +597,12 @@ suite('Gamepads', () => {
 		pad.axes[0] = -1;
 		pad.axes[3] = 1;
 		page.frame();
-		assert.deepEqual(await reading, [[EV_ABS, ABS_X, -32768], [EV_ABS, codes.ABS_RY, 32767], [EV_KEY, BTN_SOUTH, 1], sync]);
+		assert.deepEqual(await reading, [
+			[EventType.ABS, AbsoluteAxis.X, -32768],
+			[EventType.ABS, AbsoluteAxis.RY, 32767],
+			[EventType.KEY, Button.SOUTH, 1],
+			sync,
+		]);
 
 		// Without a new timestamp there is nothing to look at
 		pad.axes[0] = 0;
@@ -611,23 +616,23 @@ suite('Gamepads', () => {
 
 	test('report the standard mapping like Linux', async () => {
 		const expected: [index: number, type: number, code: number, value: number][] = [
-			[0, EV_KEY, codes.BTN_SOUTH, 1],
-			[1, EV_KEY, codes.BTN_EAST, 1],
-			[2, EV_KEY, codes.BTN_WEST, 1],
-			[3, EV_KEY, codes.BTN_NORTH, 1],
-			[4, EV_KEY, codes.BTN_TL, 1],
-			[5, EV_KEY, codes.BTN_TR, 1],
-			[6, EV_ABS, codes.ABS_Z, 1023],
-			[7, EV_ABS, codes.ABS_RZ, 1023],
-			[8, EV_KEY, codes.BTN_SELECT, 1],
-			[9, EV_KEY, codes.BTN_START, 1],
-			[10, EV_KEY, codes.BTN_THUMBL, 1],
-			[11, EV_KEY, codes.BTN_THUMBR, 1],
-			[12, EV_ABS, codes.ABS_HAT0Y, -1],
-			[13, EV_ABS, codes.ABS_HAT0Y, 1],
-			[14, EV_ABS, codes.ABS_HAT0X, -1],
-			[15, EV_ABS, codes.ABS_HAT0X, 1],
-			[16, EV_KEY, codes.BTN_MODE, 1],
+			[0, EventType.KEY, Button.SOUTH, 1],
+			[1, EventType.KEY, Button.EAST, 1],
+			[2, EventType.KEY, Button.WEST, 1],
+			[3, EventType.KEY, Button.NORTH, 1],
+			[4, EventType.KEY, Button.TL, 1],
+			[5, EventType.KEY, Button.TR, 1],
+			[6, EventType.ABS, AbsoluteAxis.Z, 1023],
+			[7, EventType.ABS, AbsoluteAxis.RZ, 1023],
+			[8, EventType.KEY, Button.SELECT, 1],
+			[9, EventType.KEY, Button.START, 1],
+			[10, EventType.KEY, Button.THUMBL, 1],
+			[11, EventType.KEY, Button.THUMBR, 1],
+			[12, EventType.ABS, AbsoluteAxis.HAT0Y, -1],
+			[13, EventType.ABS, AbsoluteAxis.HAT0Y, 1],
+			[14, EventType.ABS, AbsoluteAxis.HAT0X, -1],
+			[15, EventType.ABS, AbsoluteAxis.HAT0X, 1],
+			[16, EventType.KEY, Button.MODE, 1],
 		];
 		const pad = page.connect(0);
 		const proc = make_process();
@@ -646,7 +651,7 @@ suite('Gamepads', () => {
 		const xbox_fd = await syscall(proc, 'open', node_of(0, 'event'), O_RDONLY, 0);
 		press(xbox, 2);
 		page.frame();
-		assert.deepEqual(await read_events(proc, xbox_fd), [[EV_KEY, codes.BTN_X, 1], sync]);
+		assert.deepEqual(await read_events(proc, xbox_fd), [[EventType.KEY, Button.X, 1], sync]);
 		page.disconnect(0);
 	});
 
@@ -665,13 +670,13 @@ suite('Gamepads', () => {
 		pad.axes[11] = 1;
 		page.frame();
 		assert.deepEqual(await read_events(proc, fd), [
-			[EV_ABS, codes.ABS_Z, 32767],
-			[EV_ABS, codes.ABS_HAT0X, 32767],
-			[EV_KEY, codes.BTN_THUMB, 1],
-			[EV_KEY, codes.BTN_TRIGGER_HAPPY, 1],
+			[EventType.ABS, AbsoluteAxis.Z, 32767],
+			[EventType.ABS, AbsoluteAxis.HAT0X, 32767],
+			[EventType.KEY, Button.THUMB, 1],
+			[EventType.KEY, Button.TRIGGER_HAPPY, 1],
 			sync,
 		]);
-		await syscall(proc, 'ioctl', fd, input.EVIOCGEFFECTS, undefined);
+		await syscall(proc, 'ioctl', fd, input.EvdevIoctl.GetEffectCount, undefined);
 		assert.equal(region_of(proc)[0], 0);
 		page.disconnect(1);
 	});
@@ -740,10 +745,10 @@ suite('joydev', () => {
 		const initial = [...(await read_js(proc, fd, 5)), ...(await read_js(proc, fd))];
 		// 11 buttons, then both sticks, the triggers and the d-pad
 		assert.equal(initial.length, 11 + 8);
-		assert.deepEqual(initial[1], [js.JS_EVENT_BUTTON | js.JS_EVENT_INIT, 1, 1]);
-		assert.deepEqual(initial[11], [js.JS_EVENT_AXIS | js.JS_EVENT_INIT, 0, 32767]);
+		assert.deepEqual(initial[1], [js.JsEventType.Button | js.JsEventType.Init, 1, 1]);
+		assert.deepEqual(initial[11], [js.JsEventType.Axis | js.JsEventType.Init, 0, 32767]);
 		// A trigger that isn't pressed is all the way at one end
-		assert.deepEqual(initial[13], [js.JS_EVENT_AXIS | js.JS_EVENT_INIT, 2, -32767]);
+		assert.deepEqual(initial[13], [js.JsEventType.Axis | js.JsEventType.Init, 2, -32767]);
 		assert.equal(await syscall(proc, 'read', fd, 80, -1), -Errno.EAGAIN);
 
 		press(pad, 1, 0);
@@ -751,9 +756,9 @@ suite('joydev', () => {
 		pad.axes[0] = 0.001;
 		page.frame();
 		assert.deepEqual(await read_js(proc, fd), [
-			[js.JS_EVENT_AXIS, 0, 0],
-			[js.JS_EVENT_BUTTON, 1, 0],
-			[js.JS_EVENT_AXIS, 6, 32767],
+			[js.JsEventType.Axis, 0, 0],
+			[js.JsEventType.Button, 1, 0],
+			[js.JsEventType.Axis, 6, 32767],
 		]);
 		page.disconnect(0);
 	});
@@ -767,9 +772,9 @@ suite('joydev', () => {
 			region_of(proc),
 		];
 
-		assert.equal(new Uint32Array((await ioctl(js.JSIOCGVERSION))[1].buffer)[0], 0x020100);
-		assert.deepEqual([...(await ioctl(js.JSIOCGAXES))[1]], [8]);
-		assert.deepEqual([...(await ioctl(js.JSIOCGBUTTONS))[1]], [11]);
+		assert.equal(new Uint32Array((await ioctl(js.JoystickIoctl.GetVersion))[1].buffer)[0], 0x020100);
+		assert.deepEqual([...(await ioctl(js.JoystickIoctl.GetAxisCount))[1]], [8]);
+		assert.deepEqual([...(await ioctl(js.JoystickIoctl.GetButtonCount))[1]], [11]);
 		assert.equal(decodeUTF8((await ioctl(js.JSIOCGNAME(128)))[1]), 'Fake pad\0');
 
 		const [length, axes] = await ioctl(js.JSIOCGAXMAP());
@@ -777,7 +782,7 @@ suite('joydev', () => {
 		assert.deepEqual([...axes.subarray(0, 8)], [0, 1, 2, 3, 4, 5, 16, 17]);
 		const [button_length, buttons] = await ioctl(js.JSIOCGBTNMAP());
 		assert.equal(button_length, 1024);
-		assert.deepEqual([...new Uint16Array(buttons.buffer, 0, 3)], [codes.BTN_SOUTH, codes.BTN_EAST, codes.BTN_NORTH]);
+		assert.deepEqual([...new Uint16Array(buttons.buffer, 0, 3)], [Button.SOUTH, Button.EAST, Button.NORTH]);
 
 		axes.set([1, 0]);
 		assert.equal((await ioctl(js.JSIOCSAXMAP(), axes))[0], 0);
@@ -787,14 +792,14 @@ suite('joydev', () => {
 		assert.equal((await ioctl(js.JSIOCSBTNMAP(3), new Uint8Array(3)))[0], -Errno.EINVAL);
 
 		// There is one correction per axis, even though the number only has room for one
-		const [, corrections] = await ioctl(js.JSIOCGCORR);
+		const [, corrections] = await ioctl(js.JoystickIoctl.GetCorrection);
 		assert.equal(corrections.byteLength, 8 * 36);
 		assert.deepEqual([...new Int32Array(corrections.buffer, 0, 4)], [-128, 128, 16513, 16513]);
-		assert.equal((await ioctl(js.JSIOCSCORR, corrections))[0], 0);
+		assert.equal((await ioctl(js.JoystickIoctl.SetCorrection, corrections))[0], 0);
 
 		const memory: GuestMemory = make_memory(4096);
-		assert.equal((gather_ioctl(js.JSIOCSCORR, 0x100, memory) as Uint8Array).byteLength, 64 * 36);
-		scatter_ioctl(js.JSIOCGCORR, 0x100, corrections, memory);
+		assert.equal((gather_ioctl(js.JoystickIoctl.SetCorrection, 0x100, memory) as Uint8Array).byteLength, 64 * 36);
+		scatter_ioctl(js.JoystickIoctl.GetCorrection, 0x100, corrections, memory);
 		assert.deepEqual(memory.read(0x100, corrections.byteLength), corrections);
 		page.disconnect(0);
 	});
@@ -805,8 +810,8 @@ suite('joydev', () => {
 		input_unregister_device(dev);
 
 		const touchscreen = make_input(dev => {
-			input_set_abs_params(dev, ABS_X, 0, 100);
-			input_set_capability(dev, EV_KEY, codes.BTN_TOUCH);
+			input_set_abs_params(dev, AbsoluteAxis.X, 0, 100);
+			input_set_capability(dev, EventType.KEY, Button.TOUCH);
 		});
 		assert.ok(!fs.readdirSync(`/sys/class/input/${touchscreen.dev.device.name}`).some(name => name.startsWith('js')));
 		input_unregister_device(touchscreen.dev);
@@ -820,7 +825,7 @@ suite('Rumble', () => {
 		const proc = make_process();
 		const path = node_of(0, 'event');
 		const fd = await syscall(proc, 'open', path, O_RDWR, 0);
-		const play = (id: number, count: number) => syscall(proc, 'write', fd, new Uint8Array(event_bytes(EV_FF, id, count)), -1);
+		const play = (id: number, count: number) => syscall(proc, 'write', fd, new Uint8Array(event_bytes(EventType.FF, id, count)), -1);
 		return { actuator, proc, path, fd, play };
 	}
 
@@ -828,7 +833,7 @@ suite('Rumble', () => {
 	function rumble(size: number, strong: number, weak: number, length: number, id: number = -1): Uint8Array {
 		const bytes = new Uint8Array(size);
 		const effect = new input.FfEffectAbi(bytes.buffer);
-		Object.assign(effect, { type: input.FF_RUMBLE, id });
+		Object.assign(effect, { type: input.ForceFeedback.Rumble, id });
 		effect.replay.length = length;
 		Object.assign(effect.u.rumble, { strong_magnitude: strong, weak_magnitude: weak });
 		return bytes;
@@ -836,10 +841,10 @@ suite('Rumble', () => {
 
 	test('plays for as long as the effect is', async () => {
 		const { actuator, proc, fd, play } = await setup();
-		await syscall(proc, 'ioctl', fd, input.EVIOCGEFFECTS, undefined);
+		await syscall(proc, 'ioctl', fd, input.EvdevIoctl.GetEffectCount, undefined);
 		assert.equal(region_of(proc)[0], 16);
-		await syscall(proc, 'ioctl', fd, input.EVIOCGBIT(EV_FF, 16), undefined);
-		assert.equal(region_of(proc)[input.FF_RUMBLE >> 3] & 1, 1);
+		await syscall(proc, 'ioctl', fd, input.EVIOCGBIT(EventType.FF, 16), undefined);
+		assert.equal(region_of(proc)[input.ForceFeedback.Rumble >> 3] & 1, 1);
 
 		assert.equal(await syscall(proc, 'ioctl', fd, input.EVIOCSFF(48), rumble(48, 0xffff, 0, 200)), 0);
 		assert.equal(new Int16Array(region_of(proc).buffer)[1], 0);
@@ -869,9 +874,9 @@ suite('Rumble', () => {
 		await play(0, 1);
 
 		const other = await syscall(proc, 'open', path, O_RDWR, 0);
-		assert.equal(await syscall(proc, 'ioctl', other, input.EVIOCRMFF, 0), -Errno.EACCES);
+		assert.equal(await syscall(proc, 'ioctl', other, input.EvdevIoctl.RemoveEffect, 0), -Errno.EACCES);
 		assert.equal(await syscall(proc, 'ioctl', other, input.EVIOCSFF(44), rumble(44, 0, 0, 0, 0)), -Errno.EACCES);
-		assert.equal(await syscall(proc, 'ioctl', other, input.EVIOCRMFF, 7), -Errno.EINVAL);
+		assert.equal(await syscall(proc, 'ioctl', other, input.EvdevIoctl.RemoveEffect, 7), -Errno.EINVAL);
 		await syscall(proc, 'close', other);
 		assert.equal(actuator.resets, 0);
 		await syscall(proc, 'close', fd);
@@ -883,18 +888,18 @@ suite('Rumble', () => {
 	test('gain, repeats, waves and no more than 16 effects', async () => {
 		const { actuator, proc, fd, play } = await setup();
 		await syscall(proc, 'ioctl', fd, input.EVIOCSFF(44), rumble(44, 0xffff, 0, 10));
-		await play(input.FF_GAIN, 0x8000);
+		await play(input.ForceFeedback.Gain, 0x8000);
 		await play(0, 3);
 		await setTimeout(300);
 		assert.equal(actuator.played.length, 3);
 		assert.ok(actuator.played.every(({ strong }) => Math.abs(strong - 0.5) < 0.001));
 		assert.equal(actuator.resets, 3);
 
-		await play(input.FF_GAIN, 0xffff);
+		await play(input.ForceFeedback.Gain, 0xffff);
 		const wave = {
-			type: input.FF_PERIODIC,
+			type: input.ForceFeedback.Periodic,
 			id: -1,
-			periodic: { waveform: input.FF_SINE, period: 50, magnitude: 0x7fff, offset: 0, phase: 0 },
+			periodic: { waveform: input.ForceFeedback.Sine, period: 50, magnitude: 0x7fff, offset: 0, phase: 0 },
 		} satisfies input.FfEffect;
 		assert.equal(await syscall(proc, 'ioctl', fd, input.EVIOCSFF(), wave), 0);
 		await play(1, 1);
@@ -903,7 +908,7 @@ suite('Rumble', () => {
 
 		for (let i = 2; i < 16; i++) await syscall(proc, 'ioctl', fd, input.EVIOCSFF(), wave);
 		assert.equal(await syscall(proc, 'ioctl', fd, input.EVIOCSFF(), wave), -Errno.ENOSPC);
-		assert.equal(await syscall(proc, 'ioctl', fd, input.EVIOCSFF(), { ...wave, type: input.FF_CONSTANT }), -Errno.EINVAL);
+		assert.equal(await syscall(proc, 'ioctl', fd, input.EVIOCSFF(), { ...wave, type: input.ForceFeedback.Constant }), -Errno.EINVAL);
 		page.disconnect(0);
 	});
 

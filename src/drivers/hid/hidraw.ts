@@ -1,27 +1,21 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { HidrawDescriptorFields, HidReportType } from '@zenfs/linux/uapi/hidraw';
+import type { HidrawDescriptorFields } from '@zenfs/linux/uapi/hidraw';
 import {
-	HID_FEATURE_REPORT,
-	HID_INPUT_REPORT,
 	HID_MAX_DESCRIPTOR_SIZE,
-	HID_OUTPUT_REPORT,
-	HID_REQ_GET_REPORT,
-	HID_REQ_SET_REPORT,
+	HidClassRequest,
 	HIDIOCGFEATURE,
 	HIDIOCGINPUT,
 	HIDIOCGOUTPUT,
-	HIDIOCGRAWINFO,
 	HIDIOCGRAWNAME,
 	HIDIOCGRAWPHYS,
 	HIDIOCGRAWUNIQ,
-	HIDIOCGRDESC,
-	HIDIOCGRDESCSIZE,
-	HIDIOCREVOKE,
 	HIDIOCSFEATURE,
 	HIDIOCSINPUT,
 	HIDIOCSOUTPUT,
 	HIDRAW_BUFFER_SIZE,
 	HIDRAW_MAX_DEVICES,
+	HidrawIoctl,
+	HidReportType,
 } from '@zenfs/linux/uapi/hidraw';
 import { _IOC_SIZE } from '@zenfs/linux/uapi/ioctl';
 import { Exception, withErrno } from 'kerium';
@@ -98,7 +92,7 @@ async function hidraw_send_report(file: DeviceFile<HidrawList>, data: Uint8Array
 
 	const report = data.slice();
 
-	if (type == HID_OUTPUT_REPORT) {
+	if (type == HidReportType.Output) {
 		try {
 			return await hid_hw_output_report(hid, report);
 		} catch (error) {
@@ -106,7 +100,7 @@ async function hidraw_send_report(file: DeviceFile<HidrawList>, data: Uint8Array
 		}
 	}
 
-	return await hid_hw_raw_request(hid, report[0], report, type, HID_REQ_SET_REPORT);
+	return await hid_hw_raw_request(hid, report[0], report, type, HidClassRequest.SetReport);
 }
 
 async function hidraw_get_report(
@@ -121,7 +115,7 @@ async function hidraw_get_report(
 	if (nowait) throw withErrno('ENOTSUP');
 
 	const report = new Uint8Array(length);
-	const count = await hid_hw_raw_request(hid, report_number, report, type, HID_REQ_GET_REPORT);
+	const count = await hid_hw_raw_request(hid, report_number, report, type, HidClassRequest.GetReport);
 	return report.subarray(0, count);
 }
 
@@ -181,33 +175,33 @@ const hidraw_ops: FileOperations<HidrawList> = {
 		buffer.set(data);
 		return data.byteLength;
 	},
-	write: (file, buffer, offset, nowait) => hidraw_send_report(file, buffer, HID_OUTPUT_REPORT, nowait),
+	write: (file, buffer, offset, nowait) => hidraw_send_report(file, buffer, HidReportType.Output, nowait),
 	poll({ private_data: { hidraw, reports, revoked } }) {
 		return EPOLLOUT | (reports.length ? EPOLLIN : 0) | (!hidraw.exist || revoked ? EPOLLERR | EPOLLHUP : 0);
 	},
 	poll_wait: ({ private_data }) => private_data.hidraw.wait,
 	ioctl: {
-		[HIDIOCGRDESCSIZE]: (context, file) => device_of(file).descriptor.byteLength,
-		[HIDIOCGRDESC](context, file, argument?: HidrawDescriptorFields): HidrawDescriptorFields {
+		[HidrawIoctl.GetReportDescriptorSize]: (context, file) => device_of(file).descriptor.byteLength,
+		[HidrawIoctl.GetReportDescriptor](context, file, argument?: HidrawDescriptorFields): HidrawDescriptorFields {
 			const { descriptor } = device_of(file);
 			if (!argument) throw withErrno('EFAULT');
 			if (argument.size > HID_MAX_DESCRIPTOR_SIZE - 1) throw withErrno('EINVAL');
 			return { size: argument.size, value: descriptor.slice(0, argument.size) };
 		},
-		[HIDIOCGRAWINFO](context, file) {
+		[HidrawIoctl.GetInfo](context, file) {
 			const { bustype, vendor, product } = device_of(file);
 			return { bustype, vendor, product };
 		},
 		[HIDIOCGRAWNAME(0)]: (context, file) => device_of(file).hid_name,
 		[HIDIOCGRAWPHYS(0)]: (context, file) => device_of(file).phys,
 		[HIDIOCGRAWUNIQ(0)]: (context, file) => device_of(file).uniq,
-		[HIDIOCSFEATURE(0)]: send_report_ioctl(HID_FEATURE_REPORT),
-		[HIDIOCGFEATURE(0)]: get_report_ioctl(HID_FEATURE_REPORT),
-		[HIDIOCSINPUT(0)]: send_report_ioctl(HID_INPUT_REPORT),
-		[HIDIOCGINPUT(0)]: get_report_ioctl(HID_INPUT_REPORT),
-		[HIDIOCSOUTPUT(0)]: send_report_ioctl(HID_OUTPUT_REPORT),
-		[HIDIOCGOUTPUT(0)]: get_report_ioctl(HID_OUTPUT_REPORT),
-		[HIDIOCREVOKE](context, file, argument?: number) {
+		[HIDIOCSFEATURE(0)]: send_report_ioctl(HidReportType.Feature),
+		[HIDIOCGFEATURE(0)]: get_report_ioctl(HidReportType.Feature),
+		[HIDIOCSINPUT(0)]: send_report_ioctl(HidReportType.Input),
+		[HIDIOCGINPUT(0)]: get_report_ioctl(HidReportType.Input),
+		[HIDIOCSOUTPUT(0)]: send_report_ioctl(HidReportType.Output),
+		[HIDIOCGOUTPUT(0)]: get_report_ioctl(HidReportType.Output),
+		[HidrawIoctl.Revoke](context, file, argument?: number) {
 			device_of(file);
 			if (argument) throw withErrno('EINVAL');
 			file.private_data.revoked = true;

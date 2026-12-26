@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { HidClassRequest, HidReportType } from '@zenfs/linux/uapi/hidraw';
-import { HID_INPUT_REPORT, HID_MAX_DESCRIPTOR_SIZE } from '@zenfs/linux/uapi/hidraw';
+import type { HidClassRequest } from '@zenfs/linux/uapi/hidraw';
+import { HID_MAX_DESCRIPTOR_SIZE, HidReportType } from '@zenfs/linux/uapi/hidraw';
 import { withErrno } from 'kerium';
 import { Semaphore } from 'kerium/locks';
 import { info } from 'kerium/log';
@@ -16,40 +16,40 @@ import { hidraw_connect, hidraw_disconnect, hidraw_exit, hidraw_init, hidraw_rep
 import type { HidItem, HidParsedReports, HidReport } from './parser.js';
 import {
 	fetch_item,
-	HID_COLLECTION_APPLICATION,
-	HID_COLLECTION_PHYSICAL,
-	HID_MAIN_ITEM_CONSTANT,
-	HID_MAIN_ITEM_TAG_BEGIN_COLLECTION,
-	HID_MAIN_ITEM_TAG_FEATURE,
-	HID_MAIN_ITEM_TAG_INPUT,
 	HID_MAX_BUFFER_SIZE,
+	HidCollectionType,
+	HidMainFlag,
+	HidMainTag,
 	HidParser,
+	HidUsagePage,
 	parse_report_descriptor,
 } from './parser.js';
 
-/** What kind of device a report descriptor is for, so drivers for that kind can match it */
-export const HID_GROUP_GENERIC = 0x0001,
-	HID_GROUP_MULTITOUCH = 0x0002,
-	HID_GROUP_SENSOR_HUB = 0x0003,
-	HID_GROUP_MULTITOUCH_WIN_8 = 0x0004,
-	HID_GROUP_RMI = 0x0100,
-	HID_GROUP_WACOM = 0x0101,
-	HID_GROUP_VIVALDI = 0x0105;
+/** What kind of device it is, for matching drivers */
+export enum HidGroup {
+	Generic = 0x0001,
+	Multitouch = 0x0002,
+	SensorHub = 0x0003,
+	MultitouchWin8 = 0x0004,
+	Rmi = 0x0100,
+	Wacom = 0x0101,
+	Vivaldi = 0x0105,
+}
 
-/** What to connect a device to when it is started */
-export const HID_CONNECT_HIDRAW = 1 << 2,
-	HID_CONNECT_DRIVER = 1 << 6,
-	HID_CONNECT_DEFAULT = HID_CONNECT_HIDRAW;
+/** What to connect a device to */
+export enum HidConnect {
+	Hidraw = 1 << 2,
+	Driver = 1 << 6,
+	Default = HidConnect.Hidraw,
+}
 
 /** What a device is connected to */
-export const HID_CLAIMED_HIDRAW = 1 << 2,
-	HID_CLAIMED_DRIVER = 1 << 3;
+export enum HidClaimed {
+	Hidraw = 1 << 2,
+	Driver = 1 << 3,
+}
 
-const HID_UP_GENDESK = 0x0001,
-	HID_UP_SENSOR = 0x0020,
-	HID_UP_MSVENDOR = 0xff00,
-	HID_UP_GOOGLEVENDOR = 0xffd1,
-	HID_GD_POINTER = 0x00010001,
+const HID_GD_POINTER = 0x00010001,
 	HID_DG_CONTACTID = 0x000d0051;
 
 const USB_VENDOR_ID_MICROSOFT = 0x045e,
@@ -84,7 +84,7 @@ export interface HidLowLevelDriver {
 
 export interface HidDeviceInit extends Pick<DeviceInit, 'parent'> {
 	ll_driver: HidLowLevelDriver;
-	/** `BUS_*` */
+	/** An `InputBus` */
 	bustype: number;
 	vendor: number;
 	product: number;
@@ -127,7 +127,7 @@ export class HidDevice extends Device {
 	/** What `descriptor` describes. Only set while a driver has parsed it. */
 	public parsed?: HidParsedReports;
 
-	/** `HID_CLAIMED_*` */
+	/** Made of {@link HidClaimed}s */
 	public claimed: number = 0;
 
 	public hidraw?: Hidraw;
@@ -237,7 +237,7 @@ export class HidDriver extends DeviceDriver<HidDevice> {
 				await this._probe(device, id);
 			} else {
 				hid_parse(device);
-				await hid_hw_start(device, HID_CONNECT_DEFAULT);
+				await hid_hw_start(device, HidConnect.Default);
 			}
 		} catch (error) {
 			hid_close_report(device);
@@ -308,7 +308,7 @@ export function hid_match_device(device: HidDevice, driver: Readonly<HidDriver>)
 
 /** Looks for what kind of device a descriptor is for, without minding mistakes in it */
 class HidScanner extends HidParser {
-	protected group: number = HID_GROUP_GENERIC;
+	protected group: HidGroup = HidGroup.Generic;
 	protected windows_8: boolean = false;
 	protected pointer: boolean = false;
 	protected vendor_specific: boolean = false;
@@ -317,31 +317,32 @@ class HidScanner extends HidParser {
 		super();
 	}
 
-	protected scan_collection(type: number): void {
+	protected scan_collection(type: HidCollectionType): void {
 		const { usage_page } = this.global;
 		const { vendor, product } = this.device;
 
-		if (usage_page == HID_UP_SENSOR && (type == HID_COLLECTION_PHYSICAL || type == HID_COLLECTION_APPLICATION)) this.group = HID_GROUP_SENSOR_HUB;
+		if (usage_page == HidUsagePage.Sensor && (type == HidCollectionType.Physical || type == HidCollectionType.Application))
+			this.group = HidGroup.SensorHub;
 
-		if (vendor == USB_VENDOR_ID_MICROSOFT && product == USB_DEVICE_ID_MS_POWER_COVER && this.group == HID_GROUP_MULTITOUCH)
-			this.group = HID_GROUP_GENERIC;
+		if (vendor == USB_VENDOR_ID_MICROSOFT && product == USB_DEVICE_ID_MS_POWER_COVER && this.group == HidGroup.Multitouch)
+			this.group = HidGroup.Generic;
 
-		if (usage_page == HID_UP_GENDESK && this.usages.some(usage => usage.hid == HID_GD_POINTER)) this.pointer = true;
-		if (usage_page >= HID_UP_MSVENDOR) this.vendor_specific = true;
-		if (usage_page == HID_UP_GOOGLEVENDOR && this.usages.some(usage => usage.hid == 0xffd10001)) this.group = HID_GROUP_VIVALDI;
+		if (usage_page == HidUsagePage.GenericDesktop && this.usages.some(usage => usage.hid == HID_GD_POINTER)) this.pointer = true;
+		if (usage_page >= HidUsagePage.Microsoft) this.vendor_specific = true;
+		if (usage_page == HidUsagePage.Google && this.usages.some(usage => usage.hid == 0xffd10001)) this.group = HidGroup.Vivaldi;
 	}
 
 	protected override main_item({ tag, data }: HidItem): void {
 		const { report_count, report_size } = this.global;
 
-		switch (tag) {
-			case HID_MAIN_ITEM_TAG_BEGIN_COLLECTION:
+		switch (tag as HidMainTag) {
+			case HidMainTag.BeginCollection:
 				this.scan_collection(data & 0xff);
 				break;
-			case HID_MAIN_ITEM_TAG_INPUT:
-				if (!(data & HID_MAIN_ITEM_CONSTANT) && this.usages.some(usage => usage.hid == HID_DG_CONTACTID)) this.group = HID_GROUP_MULTITOUCH;
+			case HidMainTag.Input:
+				if (!(data & HidMainFlag.Constant) && this.usages.some(usage => usage.hid == HID_DG_CONTACTID)) this.group = HidGroup.Multitouch;
 				break;
-			case HID_MAIN_ITEM_TAG_FEATURE:
+			case HidMainTag.Feature:
 				if (report_size != 8) break;
 				if (this.usages.some(({ hid }) => (hid == 0xff0000c5 && report_count == 256) || (hid == 0xff0000c6 && report_count == 1)))
 					this.windows_8 = true;
@@ -360,9 +361,9 @@ class HidScanner extends HidParser {
 			}
 		}
 
-		if (vendor == USB_VENDOR_ID_WACOM) return HID_GROUP_WACOM;
-		if (this.windows_8 && this.group == HID_GROUP_MULTITOUCH) return HID_GROUP_MULTITOUCH_WIN_8;
-		if (vendor == USB_VENDOR_ID_SYNAPTICS && this.group == HID_GROUP_GENERIC && this.vendor_specific && this.pointer) return HID_GROUP_RMI;
+		if (vendor == USB_VENDOR_ID_WACOM) return HidGroup.Wacom;
+		if (this.windows_8 && this.group == HidGroup.Multitouch) return HidGroup.MultitouchWin8;
+		if (vendor == USB_VENDOR_ID_SYNAPTICS && this.group == HidGroup.Generic && this.vendor_specific && this.pointer) return HidGroup.Rmi;
 		return this.group;
 	}
 }
@@ -401,7 +402,7 @@ function hid_close_report(device: HidDevice): void {
 
 /**
  * Start the device, and connect it to whatever `connect_mask` says.
- * @param connect_mask `HID_CONNECT_*`
+ * @param connect_mask made of {@link HidConnect}s
  */
 export async function hid_hw_start(device: HidDevice, connect_mask: number): Promise<void> {
 	await device.ll_driver.start?.(device);
@@ -424,12 +425,12 @@ export async function hid_hw_stop(device: HidDevice): Promise<void> {
 }
 
 function hid_connect(device: HidDevice, connect_mask: number): void {
-	if (connect_mask & HID_CONNECT_HIDRAW) {
+	if (connect_mask & HidConnect.Hidraw) {
 		hidraw_connect(device);
-		device.claimed |= HID_CLAIMED_HIDRAW;
+		device.claimed |= HidClaimed.Hidraw;
 	}
 
-	if (connect_mask & HID_CONNECT_DRIVER) device.claimed |= HID_CLAIMED_DRIVER;
+	if (connect_mask & HidConnect.Driver) device.claimed |= HidClaimed.Driver;
 
 	if (!device.claimed && !device.driver?.raw_event) throw withErrno('ENODEV', 'device has no listeners, quitting');
 
@@ -490,7 +491,7 @@ export async function hid_hw_output_report(device: HidDevice, data: Uint8Array):
  * Take a report from the transport. Ones the descriptor doesn't describe are ignored.
  * @param data the report, starting with its number if the device uses them
  */
-export function hid_input_report(device: HidDevice, data: Uint8Array, type: HidReportType = HID_INPUT_REPORT): void {
+export function hid_input_report(device: HidDevice, data: Uint8Array, type: HidReportType = HidReportType.Input): void {
 	if (!device.driver || !device.parsed || !data.byteLength) return;
 
 	const { numbered, reports } = device.parsed.report_enum[type];
@@ -498,7 +499,7 @@ export function hid_input_report(device: HidDevice, data: Uint8Array, type: HidR
 	if (!report) return;
 
 	if (device.driver.raw_event?.(device, report, data) === false) return;
-	if (device.claimed & HID_CLAIMED_HIDRAW) hidraw_report_event(device, data);
+	if (device.claimed & HidClaimed.Hidraw) hidraw_report_event(device, data);
 }
 
 /** The HID bus and hidraw */

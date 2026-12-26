@@ -8,19 +8,18 @@ import { struct, types as t } from 'memium';
 import type { IoctlCodec } from './ioctl.js';
 import { _IOC, _IOC_READ, _IOC_WRITE, _IOR, _IOW, bytes_codec, define_ioctl, string_codec, struct_codec, uint32_codec } from './ioctl.js';
 
-/** From `<linux>/include/uapi/linux/input.h` */
-export const BUS_USB = 0x03;
+/** Report types */
+export enum HidReportType {
+	Input = 0,
+	Output = 1,
+	Feature = 2,
+}
 
-export const HID_INPUT_REPORT = 0,
-	HID_OUTPUT_REPORT = 1,
-	HID_FEATURE_REPORT = 2;
-
-export type HidReportType = typeof HID_INPUT_REPORT | typeof HID_OUTPUT_REPORT | typeof HID_FEATURE_REPORT;
-
-export const HID_REQ_GET_REPORT = 0x01,
-	HID_REQ_SET_REPORT = 0x09;
-
-export type HidClassRequest = typeof HID_REQ_GET_REPORT | typeof HID_REQ_SET_REPORT;
+/** Class requests */
+export enum HidClassRequest {
+	GetReport = 0x01,
+	SetReport = 0x09,
+}
 
 /** In bytes */
 export const HID_MAX_DESCRIPTOR_SIZE = 4096;
@@ -43,10 +42,13 @@ export class HidrawDevinfo extends struct('hidraw_devinfo', {
 	product: t.int16,
 }) {}
 
-export const HIDIOCGRDESCSIZE = _IOR('H', 0x01, 4),
-	HIDIOCGRDESC = _IOR('H', 0x02, HidrawReportDescriptor.size),
-	HIDIOCGRAWINFO = _IOR('H', 0x03, HidrawDevinfo.size),
-	HIDIOCREVOKE = _IOW('H', 0x0d, 4);
+/** The ioctls of a `hidraw` device that have a fixed size */
+export enum HidrawIoctl {
+	GetReportDescriptorSize = _IOR('H', 0x01, 4),
+	GetReportDescriptor = _IOR('H', 0x02, HidrawReportDescriptor.size),
+	GetInfo = _IOR('H', 0x03, HidrawDevinfo.size),
+	Revoke = _IOW('H', 0x0d, 4),
+}
 
 /** @param length in bytes */
 export const HIDIOCGRAWNAME = (length: number): number => _IOC(_IOC_READ, 'H', 0x04, length);
@@ -88,10 +90,10 @@ const descriptor_codec: IoctlCodec<HidrawDescriptorFields> = {
 
 const returns = (length: number): number => length;
 
-define_ioctl(HIDIOCGRDESCSIZE, { answer: uint32_codec });
-define_ioctl(HIDIOCGRDESC, { argument: descriptor_codec, answer: descriptor_codec });
-define_ioctl(HIDIOCGRAWINFO, { answer: struct_codec(HidrawDevinfo) });
-define_ioctl(HIDIOCREVOKE, { argument: 'value' });
+define_ioctl(HidrawIoctl.GetReportDescriptorSize, { answer: uint32_codec });
+define_ioctl(HidrawIoctl.GetReportDescriptor, { argument: descriptor_codec, answer: descriptor_codec });
+define_ioctl(HidrawIoctl.GetInfo, { answer: struct_codec(HidrawDevinfo) });
+define_ioctl(HidrawIoctl.Revoke, { argument: 'value' });
 
 for (const command of [HIDIOCGRAWNAME, HIDIOCGRAWPHYS, HIDIOCGRAWUNIQ]) define_ioctl(command(0), { answer: string_codec, returns });
 for (const command of [HIDIOCSFEATURE, HIDIOCSINPUT, HIDIOCSOUTPUT]) define_ioctl(command(0), { argument: bytes_codec });

@@ -1,54 +1,78 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { HidReportType } from '@zenfs/linux/uapi/hidraw';
-import { HID_FEATURE_REPORT, HID_INPUT_REPORT, HID_OUTPUT_REPORT } from '@zenfs/linux/uapi/hidraw';
+import { HidReportType } from '@zenfs/linux/uapi/hidraw';
 import { withErrno } from 'kerium';
 
-/** The type of an item in a report descriptor, i.e. `HID_ITEM_TYPE_*` */
-export const HID_ITEM_TYPE_MAIN = 0,
-	HID_ITEM_TYPE_GLOBAL = 1,
-	HID_ITEM_TYPE_LOCAL = 2,
-	HID_ITEM_TYPE_RESERVED = 3;
+/** The usage pages that decide what kind of device something is */
+export enum HidUsagePage {
+	Undefined = 0x0000,
+	GenericDesktop = 0x0001,
+	Sensor = 0x0020,
+	Microsoft = 0xff00,
+	Google = 0xffd1,
+}
+
+/** Item types */
+export enum HidItemType {
+	Main = 0,
+	Global = 1,
+	Local = 2,
+	Reserved = 3,
+}
 
 const HID_ITEM_TAG_LONG = 15;
 
-export const HID_MAIN_ITEM_TAG_INPUT = 8,
-	HID_MAIN_ITEM_TAG_OUTPUT = 9,
-	HID_MAIN_ITEM_TAG_BEGIN_COLLECTION = 10,
-	HID_MAIN_ITEM_TAG_FEATURE = 11,
-	HID_MAIN_ITEM_TAG_END_COLLECTION = 12;
+/** Tags of main items */
+export enum HidMainTag {
+	Input = 8,
+	Output = 9,
+	BeginCollection = 10,
+	Feature = 11,
+	EndCollection = 12,
+}
 
-/** The flags of an input, output or feature item */
-export const HID_MAIN_ITEM_CONSTANT = 0x001,
-	HID_MAIN_ITEM_VARIABLE = 0x002,
-	HID_MAIN_ITEM_RELATIVE = 0x004,
-	HID_MAIN_ITEM_WRAP = 0x008,
-	HID_MAIN_ITEM_NONLINEAR = 0x010,
-	HID_MAIN_ITEM_NO_PREFERRED = 0x020,
-	HID_MAIN_ITEM_NULL_STATE = 0x040,
-	HID_MAIN_ITEM_VOLATILE = 0x080,
-	HID_MAIN_ITEM_BUFFERED_BYTE = 0x100;
+/** Flags of input, output and feature items */
+export enum HidMainFlag {
+	Constant = 0x001,
+	Variable = 0x002,
+	Relative = 0x004,
+	Wrap = 0x008,
+	NonLinear = 0x010,
+	NoPreferred = 0x020,
+	NullState = 0x040,
+	Volatile = 0x080,
+	BufferedByte = 0x100,
+}
 
-export const HID_COLLECTION_PHYSICAL = 0,
-	HID_COLLECTION_APPLICATION = 1,
-	HID_COLLECTION_LOGICAL = 2;
+/** Collection types */
+export enum HidCollectionType {
+	Physical = 0,
+	Application = 1,
+	Logical = 2,
+}
 
-export const HID_GLOBAL_ITEM_TAG_USAGE_PAGE = 0,
-	HID_GLOBAL_ITEM_TAG_LOGICAL_MINIMUM = 1,
-	HID_GLOBAL_ITEM_TAG_LOGICAL_MAXIMUM = 2,
-	HID_GLOBAL_ITEM_TAG_PHYSICAL_MINIMUM = 3,
-	HID_GLOBAL_ITEM_TAG_PHYSICAL_MAXIMUM = 4,
-	HID_GLOBAL_ITEM_TAG_UNIT_EXPONENT = 5,
-	HID_GLOBAL_ITEM_TAG_UNIT = 6,
-	HID_GLOBAL_ITEM_TAG_REPORT_SIZE = 7,
-	HID_GLOBAL_ITEM_TAG_REPORT_ID = 8,
-	HID_GLOBAL_ITEM_TAG_REPORT_COUNT = 9,
-	HID_GLOBAL_ITEM_TAG_PUSH = 10,
-	HID_GLOBAL_ITEM_TAG_POP = 11;
+/** Tags of global items */
+export enum HidGlobalTag {
+	UsagePage = 0,
+	LogicalMinimum = 1,
+	LogicalMaximum = 2,
+	PhysicalMinimum = 3,
+	PhysicalMaximum = 4,
+	UnitExponent = 5,
+	Unit = 6,
+	ReportSize = 7,
+	ReportId = 8,
+	ReportCount = 9,
+	Push = 10,
+	Pop = 11,
+}
 
-export const HID_LOCAL_ITEM_TAG_USAGE = 0,
-	HID_LOCAL_ITEM_TAG_USAGE_MINIMUM = 1,
-	HID_LOCAL_ITEM_TAG_USAGE_MAXIMUM = 2,
-	HID_LOCAL_ITEM_TAG_DELIMITER = 10;
+/** Tags of local items */
+export enum HidLocalTag {
+	Usage = 0,
+	UsageMinimum = 1,
+	UsageMaximum = 2,
+	Delimiter = 10,
+}
 
 const HID_MAX_USAGES = 12288,
 	HID_MAX_IDS = 256,
@@ -60,7 +84,7 @@ export const HID_MAX_BUFFER_SIZE = 16384;
 
 /** `struct hid_item`, for a short item */
 export interface HidItem {
-	type: number;
+	type: HidItemType;
 	tag: number;
 	/** How many bytes `data` took */
 	size: number;
@@ -87,7 +111,7 @@ export interface HidUsage {
 
 /** `struct hid_global` */
 interface HidGlobal {
-	usage_page: number;
+	usage_page: HidUsagePage;
 	logical_minimum: number;
 	logical_maximum: number;
 	physical_minimum: number;
@@ -107,7 +131,7 @@ export interface HidField extends Omit<HidGlobal, 'usage_page' | 'report_id'> {
 	logical: number;
 	application: number;
 	usage: HidUsage[];
-	/** `HID_MAIN_ITEM_*` */
+	/** Made of {@link HidMainFlag}s */
 	flags: number;
 	/** Where the field starts in the report, in bits */
 	report_offset: number;
@@ -165,16 +189,16 @@ export class HidParser implements HidParsedReports {
 	public readonly collections: HidCollection[] = [];
 
 	public readonly report_enum: Record<HidReportType, HidReportEnum> = {
-		[HID_INPUT_REPORT]: { numbered: false, reports: new Map() },
-		[HID_OUTPUT_REPORT]: { numbered: false, reports: new Map() },
-		[HID_FEATURE_REPORT]: { numbered: false, reports: new Map() },
+		[HidReportType.Input]: { numbered: false, reports: new Map() },
+		[HidReportType.Output]: { numbered: false, reports: new Map() },
+		[HidReportType.Feature]: { numbered: false, reports: new Map() },
 	};
 
 	/** Indices of the collections that are open */
 	protected readonly collection_stack: number[] = [];
 
 	protected global: HidGlobal = {
-		usage_page: 0,
+		usage_page: HidUsagePage.Undefined,
 		logical_minimum: 0,
 		logical_maximum: 0,
 		physical_minimum: 0,
@@ -196,16 +220,16 @@ export class HidParser implements HidParsedReports {
 	/** @throws EINVAL when the item doesn't make sense */
 	public item(item: HidItem): void {
 		switch (item.type) {
-			case HID_ITEM_TYPE_MAIN:
+			case HidItemType.Main:
 				this.concatenate_last_usage_page();
 				this.main_item(item);
 				this.usages = [];
 				this.usage_minimum = this.delimiter_depth = this.delimiter_branch = 0;
 				break;
-			case HID_ITEM_TYPE_GLOBAL:
+			case HidItemType.Global:
 				this.global_item(item);
 				break;
-			case HID_ITEM_TYPE_LOCAL:
+			case HidItemType.Local:
 				this.local_item(item);
 				break;
 		}
@@ -225,7 +249,7 @@ export class HidParser implements HidParsedReports {
 	protected concatenate_last_usage_page(): void {
 		for (const usage of this.usages.toReversed()) {
 			if (usage.size > 2) continue;
-			if (usage.hid >>> 16 == this.global.usage_page) break;
+			if (((usage.hid >>> 16) as HidUsagePage) == this.global.usage_page) break;
 			this.complete_usage(usage);
 		}
 	}
@@ -256,7 +280,7 @@ export class HidParser implements HidParsedReports {
 
 	protected add_field(type: HidReportType, flags: number): void {
 		const { usage_page: _, report_id, ...values } = this.global;
-		const application = this.lookup_collection(HID_COLLECTION_APPLICATION);
+		const application = this.lookup_collection(HidCollectionType.Application);
 		const report = this.register_report(type, report_id, application);
 
 		const { logical_minimum, logical_maximum } = values;
@@ -271,8 +295,8 @@ export class HidParser implements HidParsedReports {
 
 		report.fields.push({
 			...values,
-			physical: this.lookup_collection(HID_COLLECTION_PHYSICAL),
-			logical: this.lookup_collection(HID_COLLECTION_LOGICAL),
+			physical: this.lookup_collection(HidCollectionType.Physical),
+			logical: this.lookup_collection(HidCollectionType.Logical),
 			application,
 			flags,
 			report_offset,
@@ -284,8 +308,8 @@ export class HidParser implements HidParsedReports {
 	}
 
 	protected main_item({ tag, data }: HidItem): void {
-		switch (tag) {
-			case HID_MAIN_ITEM_TAG_BEGIN_COLLECTION:
+		switch (tag as HidMainTag) {
+			case HidMainTag.BeginCollection:
 				this.collections.push({
 					type: data & 0xff,
 					usage: this.usages[0]?.hid ?? 0,
@@ -294,17 +318,17 @@ export class HidParser implements HidParsedReports {
 				});
 				this.collection_stack.push(this.collections.length - 1);
 				break;
-			case HID_MAIN_ITEM_TAG_END_COLLECTION:
+			case HidMainTag.EndCollection:
 				if (this.collection_stack.pop() === undefined) throw withErrno('EINVAL', 'collection stack underflow');
 				break;
-			case HID_MAIN_ITEM_TAG_INPUT:
-				this.add_field(HID_INPUT_REPORT, data);
+			case HidMainTag.Input:
+				this.add_field(HidReportType.Input, data);
 				break;
-			case HID_MAIN_ITEM_TAG_OUTPUT:
-				this.add_field(HID_OUTPUT_REPORT, data);
+			case HidMainTag.Output:
+				this.add_field(HidReportType.Output, data);
 				break;
-			case HID_MAIN_ITEM_TAG_FEATURE:
-				this.add_field(HID_FEATURE_REPORT, data);
+			case HidMainTag.Feature:
+				this.add_field(HidReportType.Feature, data);
 				break;
 		}
 	}
@@ -312,48 +336,48 @@ export class HidParser implements HidParsedReports {
 	protected global_item({ tag, data, signed_data }: HidItem): void {
 		const { global } = this;
 
-		switch (tag) {
-			case HID_GLOBAL_ITEM_TAG_PUSH:
+		switch (tag as HidGlobalTag) {
+			case HidGlobalTag.Push:
 				if (this.global_stack.length == HID_GLOBAL_STACK_SIZE) throw withErrno('EINVAL', 'global environment stack overflow');
 				this.global_stack.push({ ...global });
 				break;
-			case HID_GLOBAL_ITEM_TAG_POP: {
+			case HidGlobalTag.Pop: {
 				const popped = this.global_stack.pop();
 				if (!popped) throw withErrno('EINVAL', 'global environment stack underflow');
 				this.global = popped;
 				break;
 			}
-			case HID_GLOBAL_ITEM_TAG_USAGE_PAGE:
+			case HidGlobalTag.UsagePage:
 				global.usage_page = data & 0xffff;
 				break;
-			case HID_GLOBAL_ITEM_TAG_LOGICAL_MINIMUM:
+			case HidGlobalTag.LogicalMinimum:
 				global.logical_minimum = signed_data;
 				break;
-			case HID_GLOBAL_ITEM_TAG_LOGICAL_MAXIMUM:
+			case HidGlobalTag.LogicalMaximum:
 				global.logical_maximum = global.logical_minimum < 0 ? signed_data : data | 0;
 				break;
-			case HID_GLOBAL_ITEM_TAG_PHYSICAL_MINIMUM:
+			case HidGlobalTag.PhysicalMinimum:
 				global.physical_minimum = signed_data;
 				break;
-			case HID_GLOBAL_ITEM_TAG_PHYSICAL_MAXIMUM:
+			case HidGlobalTag.PhysicalMaximum:
 				global.physical_maximum = global.physical_minimum < 0 ? signed_data : data | 0;
 				break;
-			case HID_GLOBAL_ITEM_TAG_UNIT_EXPONENT:
+			case HidGlobalTag.UnitExponent:
 				// Many devices give this as a nibble
 				global.unit_exponent = signed_data & ~0xf ? signed_data : (signed_data << 28) >> 28;
 				break;
-			case HID_GLOBAL_ITEM_TAG_UNIT:
+			case HidGlobalTag.Unit:
 				global.unit = data;
 				break;
-			case HID_GLOBAL_ITEM_TAG_REPORT_SIZE:
+			case HidGlobalTag.ReportSize:
 				if (data > 256) throw withErrno('EINVAL', `invalid report_size ${data}`);
 				global.report_size = data;
 				break;
-			case HID_GLOBAL_ITEM_TAG_REPORT_COUNT:
+			case HidGlobalTag.ReportCount:
 				if (data > HID_MAX_USAGES) throw withErrno('EINVAL', `invalid report_count ${data}`);
 				global.report_count = data;
 				break;
-			case HID_GLOBAL_ITEM_TAG_REPORT_ID:
+			case HidGlobalTag.ReportId:
 				if (!data || data >= HID_MAX_IDS) throw withErrno('EINVAL', `report_id ${data} is invalid`);
 				global.report_id = data;
 				break;
@@ -363,7 +387,7 @@ export class HidParser implements HidParsedReports {
 	}
 
 	protected local_item({ tag, data, size }: HidItem): void {
-		if (tag == HID_LOCAL_ITEM_TAG_DELIMITER) {
+		if ((tag as HidLocalTag) == HidLocalTag.Delimiter) {
 			if (data ? this.delimiter_depth : !this.delimiter_depth) throw withErrno('EINVAL', data ? 'nested delimiters' : 'bogus close delimiter');
 			this.delimiter_depth = data ? 1 : 0;
 			if (data) this.delimiter_branch++;
@@ -373,14 +397,14 @@ export class HidParser implements HidParsedReports {
 		// Alternative usages are ignored
 		if (this.delimiter_branch > 1) return;
 
-		switch (tag) {
-			case HID_LOCAL_ITEM_TAG_USAGE:
+		switch (tag as HidLocalTag) {
+			case HidLocalTag.Usage:
 				this.add_usage(data, size);
 				break;
-			case HID_LOCAL_ITEM_TAG_USAGE_MINIMUM:
+			case HidLocalTag.UsageMinimum:
 				this.usage_minimum = data;
 				break;
-			case HID_LOCAL_ITEM_TAG_USAGE_MAXIMUM: {
+			case HidLocalTag.UsageMaximum: {
 				const last = Math.min(data, this.usage_minimum + HID_MAX_USAGES - this.usages.length - 1);
 				for (let usage = this.usage_minimum; usage <= last; usage++) this.add_usage(usage, size);
 				break;

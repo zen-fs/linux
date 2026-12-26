@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import * as abi from '@zenfs/linux/uapi/bluetooth';
-import {
-	MGMT_INDEX_NONE,
-	MGMT_STATUS_INVALID_INDEX,
-	MGMT_STATUS_INVALID_PARAMS,
-	MGMT_STATUS_PERMISSION_DENIED,
-	MGMT_STATUS_UNKNOWN_COMMAND,
-	MgmtHeader,
-} from '@zenfs/linux/uapi/mgmt';
-import { AF_BLUETOOTH, MSG_DONTWAIT, MSG_ERRQUEUE, MSG_NOSIGNAL, MSG_OOB, SOCK_RAW } from '@zenfs/linux/uapi/socket';
+import { MGMT_INDEX_NONE, MgmtHeader, MgmtStatus } from '@zenfs/linux/uapi/mgmt';
+import { AddressFamily, MessageFlag, SocketType } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
 import { Cap, capable } from '../../capability.js';
 import type { ProtoOps, Socket } from '../socket.js';
@@ -31,8 +24,8 @@ export enum HciSockFlag {
 
 /** `struct hci_pinfo` */
 export class HciSock extends BtSock {
-	/** An `HCI_CHANNEL_*`, once the socket is bound */
-	public channel?: number;
+	/** Set once the socket is bound */
+	public channel?: abi.HciChannel;
 
 	/** The biggest packet that can be sent, which is nothing until the socket is bound */
 	public mtu: number = 0;
@@ -63,7 +56,7 @@ export interface HciMgmtHandler {
 /** `struct hci_mgmt_chan` */
 export interface HciMgmtChannel {
 	/** `HCI_CHANNEL_CONTROL` or above */
-	readonly channel: number;
+	readonly channel: abi.HciChannel;
 	/** By opcode */
 	readonly handlers: ReadonlyMap<number, HciMgmtHandler>;
 }
@@ -71,7 +64,7 @@ export interface HciMgmtChannel {
 const mgmt_channels = new Map<number, HciMgmtChannel>();
 
 export function hci_mgmt_chan_register(channel: HciMgmtChannel): void {
-	if (channel.channel < abi.HCI_CHANNEL_CONTROL) throw withErrno('EINVAL');
+	if (channel.channel < abi.HciChannel.Control) throw withErrno('EINVAL');
 	if (mgmt_channels.has(channel.channel)) throw withErrno('EALREADY');
 	mgmt_channels.set(channel.channel, channel);
 }
@@ -81,7 +74,7 @@ export function hci_mgmt_chan_unregister({ channel }: HciMgmtChannel): void {
 }
 
 /** Give a packet to every socket on a channel that has a flag */
-export function hci_send_to_channel(channel: number, packet: Uint8Array, flag: HciSockFlag): void {
+export function hci_send_to_channel(channel: abi.HciChannel, packet: Uint8Array, flag: HciSockFlag): void {
 	for (const sk of hci_sockets) {
 		if (sk.channel == channel && sk.flags.has(flag)) sk.queue_receive(packet.slice());
 	}
@@ -100,28 +93,32 @@ function hci_mgmt_cmd({ handlers }: HciMgmtChannel, sk: HciSock, packet: Uint8Ar
 	const fail = (status: number): void => mgmt_cmd_status(sk, index, opcode, status);
 
 	const handler = handlers.get(opcode);
-	if (!handler) return fail(MGMT_STATUS_UNKNOWN_COMMAND);
-	if (!sk.flags.has(HciSockFlag.TRUSTED) && !handler.untrusted) return fail(MGMT_STATUS_PERMISSION_DENIED);
+	if (!handler) return fail(MgmtStatus.UnknownCommand);
+	if (!sk.flags.has(HciSockFlag.TRUSTED) && !handler.untrusted) return fail(MgmtStatus.PermissionDenied);
 
 	const hdev = hci_devices.get(index);
-	if (handler.no_hdev ? index != MGMT_INDEX_NONE : !hdev) return fail(MGMT_STATUS_INVALID_INDEX);
-	if (handler.variable ? len < handler.size : len != handler.size) return fail(MGMT_STATUS_INVALID_PARAMS);
+	if (handler.no_hdev ? index != MGMT_INDEX_NONE : !hdev) return fail(MgmtStatus.InvalidIndex);
+	if (handler.variable ? len < handler.size : len != handler.size) return fail(MgmtStatus.InvalidParams);
 
 	if (hdev) hdev.managed = true;
 	handler.handle(sk, hdev!, data);
 }
 
 /** The options for raw HCI, which is the only thing these apply to */
-function assert_not_hci_level(sk: HciSock, level: number): void {
-	if (level == abi.SOL_HCI && sk.channel !== undefined) throw withErrno('EBADFD');
+function assert_not_hci_level(sk: HciSock, level: abi.BluetoothLevel): void {
+	if (level == abi.BluetoothLevel.Hci && sk.channel !== undefined) throw withErrno('EBADFD');
 }
 
-function is_mtu(sk: HciSock, level: number, option: number): boolean {
-	return level == abi.SOL_BLUETOOTH && (option == abi.BT_SNDMTU || option == abi.BT_RCVMTU) && sk.channel !== undefined;
+function is_mtu(sk: HciSock, level: abi.BluetoothLevel, option: abi.BluetoothOption): boolean {
+	return (
+		level == abi.BluetoothLevel.Bluetooth &&
+		(option == abi.BluetoothOption.SendMtu || option == abi.BluetoothOption.ReceiveMtu) &&
+		sk.channel !== undefined
+	);
 }
 
 export const hci_sock_ops: Omit<ProtoOps, 'owner'> = {
-	family: AF_BLUETOOTH,
+	family: AddressFamily.Bluetooth,
 
 	bind(socket, bytes, proc) {
 		const sk = hci_sk(socket);
@@ -130,7 +127,7 @@ export const hci_sock_ops: Omit<ProtoOps, 'owner'> = {
 		copy.set(bytes.subarray(0, copy.byteLength));
 		const { hci_family, hci_dev, hci_channel } = new abi.SockaddrHci(copy.buffer);
 
-		if (hci_family != AF_BLUETOOTH) throw withErrno('EINVAL');
+		if ((hci_family as AddressFamily) != AddressFamily.Bluetooth) throw withErrno('EINVAL');
 		if (sk.state == BtState.BOUND) throw withErrno('EALREADY');
 		if (!mgmt_channels.has(hci_channel) || hci_dev != abi.HCI_DEV_NONE) throw withErrno('EINVAL');
 
@@ -149,8 +146,8 @@ export const hci_sock_ops: Omit<ProtoOps, 'owner'> = {
 
 	sendmsg(socket, { data }, flags) {
 		const sk = hci_sk(socket);
-		if (flags & MSG_OOB) throw withErrno('ENOTSUP');
-		if (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL | MSG_ERRQUEUE)) throw withErrno('EINVAL');
+		if (flags & MessageFlag.OutOfBand) throw withErrno('ENOTSUP');
+		if (flags & ~(MessageFlag.DontWait | MessageFlag.NoSignal | MessageFlag.ErrorQueue)) throw withErrno('EINVAL');
 		if (data.byteLength < 4 || data.byteLength > sk.mtu) throw withErrno('EINVAL');
 
 		const channel = mgmt_channels.get(sk.channel!);
@@ -183,7 +180,7 @@ export const hci_sock_ops: Omit<ProtoOps, 'owner'> = {
 };
 
 export function hci_sock_create(ops: ProtoOps, socket: Socket, protocol: number): void {
-	if (socket.type != SOCK_RAW) throw withErrno('ESOCKTNOSUPPORT');
+	if (socket.type != SocketType.Raw) throw withErrno('ESOCKTNOSUPPORT');
 	const sk = new HciSock(socket, protocol);
 	socket.ops = ops;
 	socket.sk = sk;

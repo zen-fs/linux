@@ -6,48 +6,24 @@
 import { O_NONBLOCK } from '@zenfs/core/constants';
 import type { FfEffect, InputAbsinfoFields } from '@zenfs/linux/uapi/input';
 import {
-	CLOCK_BOOTTIME,
-	CLOCK_MONOTONIC,
-	CLOCK_REALTIME,
+	ClockId,
 	EV_VERSION,
+	EvdevIoctl,
 	EVIOCGABS,
 	EVIOCGBIT,
-	EVIOCGEFFECTS,
-	EVIOCGID,
 	EVIOCGKEY,
 	EVIOCGLED,
 	EVIOCGNAME,
 	EVIOCGPHYS,
 	EVIOCGPROP,
-	EVIOCGRAB,
-	EVIOCGREP,
 	EVIOCGSND,
 	EVIOCGSW,
 	EVIOCGUNIQ,
-	EVIOCGVERSION,
-	EVIOCREVOKE,
-	EVIOCRMFF,
 	EVIOCSABS,
-	EVIOCSCLOCKID,
 	EVIOCSFF,
-	EVIOCSREP,
 	InputEvent,
 } from '@zenfs/linux/uapi/input';
-import {
-	ABS_MAX,
-	ABS_MT_SLOT,
-	EV_KEY,
-	EV_LED,
-	EV_MAX,
-	EV_REP,
-	EV_SND,
-	EV_SW,
-	EV_SYN,
-	REP_DELAY,
-	REP_PERIOD,
-	SYN_DROPPED,
-	SYN_REPORT,
-} from '@zenfs/linux/uapi/input-event-codes';
+import { ABS_MAX, AbsoluteAxis, EV_MAX, EventType, RepeatSetting, SynchronizationEvent } from '@zenfs/linux/uapi/input-event-codes';
 import { withErrno } from 'kerium';
 import type { DeviceFile, DeviceIoctl, FileOperations } from '../../fs/devtmpfs.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../../fs/devtmpfs.js';
@@ -87,7 +63,7 @@ interface QueuedEvent extends InputValue {
 /** An open file, i.e. `struct evdev_client` */
 class EvdevClient {
 	public readonly wait = new WaitQueue();
-	public clock: number = CLOCK_REALTIME;
+	public clock: ClockId = ClockId.RealTime;
 	public revoked: boolean = false;
 
 	protected queue: QueuedEvent[] = [];
@@ -109,13 +85,13 @@ class EvdevClient {
 	}
 
 	protected dropped(): QueuedEvent {
-		return { type: EV_SYN, code: SYN_DROPPED, value: 0, time: this.now() };
+		return { type: EventType.SYN, code: SynchronizationEvent.DROPPED, value: 0, time: this.now() };
 	}
 
 	/** When the current packet happened */
 	protected now(): number {
 		const timestamp = input_get_timestamp(this.evdev.dev);
-		return this.clock == CLOCK_REALTIME ? performance.timeOrigin + timestamp : timestamp;
+		return this.clock == ClockId.RealTime ? performance.timeOrigin + timestamp : timestamp;
 	}
 
 	public pass_values(values: readonly InputValue[]): void {
@@ -125,7 +101,7 @@ class EvdevClient {
 		let wakeup = false;
 
 		for (const { type, code, value } of values) {
-			const is_report = type == EV_SYN && code == SYN_REPORT;
+			const is_report = type == EventType.SYN && (code as SynchronizationEvent) == SynchronizationEvent.REPORT;
 			if (is_report && this.complete == this.queue.length) continue;
 
 			const event = { type, code, value, time };
@@ -152,7 +128,7 @@ class EvdevClient {
 	}
 
 	/** Forget events of a type, since the client is getting the state they lead to */
-	public forget(type: number): void {
+	public forget(type: EventType): void {
 		const kept: QueuedEvent[] = [];
 		this.complete = 0;
 
@@ -160,7 +136,7 @@ class EvdevClient {
 		let packet = 1;
 
 		for (const event of this.queue) {
-			const is_report = event.type == EV_SYN && event.code == SYN_REPORT;
+			const is_report = event.type == EventType.SYN && (event.code as SynchronizationEvent) == SynchronizationEvent.REPORT;
 			if (event.type == type || (is_report && !packet)) continue;
 
 			kept.push(event);
@@ -174,8 +150,8 @@ class EvdevClient {
 		this.queue = kept;
 	}
 
-	public set_clock(clock: number): void {
-		if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC && clock != CLOCK_BOOTTIME) throw withErrno('EINVAL');
+	public set_clock(clock: ClockId): void {
+		if (clock != ClockId.RealTime && clock != ClockId.Monotonic && clock != ClockId.BootTime) throw withErrno('EINVAL');
 		if (clock == this.clock) return;
 
 		this.clock = clock;
@@ -235,10 +211,10 @@ class Evdev extends InputNode {
 	}
 }
 
-type EvdevIoctl = DeviceIoctl<EvdevClient>;
+type EvdevHandler = DeviceIoctl<EvdevClient>;
 
 const get_string =
-	(field: 'name' | 'phys' | 'uniq'): EvdevIoctl =>
+	(field: 'name' | 'phys' | 'uniq'): EvdevHandler =>
 	($, { private_data: { evdev } }) => {
 		const value = evdev.dev[field];
 		if (value === undefined) throw withErrno('ENOENT');
@@ -246,40 +222,40 @@ const get_string =
 	};
 
 const get_state =
-	(type: number, bits: (dev: InputDev) => Bitmap): EvdevIoctl =>
+	(type: number, bits: (dev: InputDev) => Bitmap): EvdevHandler =>
 	($, { private_data: client }) => {
 		client.forget(type);
 		return bits(client.evdev.dev).bytes.slice();
 	};
 
-const evdev_ioctls: Record<number, EvdevIoctl> = {
-	[EVIOCGVERSION]: () => EV_VERSION,
-	[EVIOCGID]: ($, { private_data: { evdev } }) => ({ ...evdev.dev.id }),
-	[EVIOCGREP]($, { private_data: { evdev } }) {
-		if (!evdev.dev.evbit.test(EV_REP)) throw withErrno('ENOSYS');
-		return [evdev.dev.rep[REP_DELAY], evdev.dev.rep[REP_PERIOD]];
+const evdev_ioctls: Record<number, EvdevHandler> = {
+	[EvdevIoctl.GetVersion]: () => EV_VERSION,
+	[EvdevIoctl.GetId]: ($, { private_data: { evdev } }) => ({ ...evdev.dev.id }),
+	[EvdevIoctl.GetRepeat]($, { private_data: { evdev } }) {
+		if (!evdev.dev.evbit.test(EventType.REP)) throw withErrno('ENOSYS');
+		return [evdev.dev.rep[RepeatSetting.DELAY], evdev.dev.rep[RepeatSetting.PERIOD]];
 	},
-	[EVIOCSREP]($, { private_data: { evdev } }, [delay, period]: [number, number]) {
-		if (!evdev.dev.evbit.test(EV_REP)) throw withErrno('ENOSYS');
-		input_inject_event(evdev, EV_REP, REP_DELAY, delay);
-		input_inject_event(evdev, EV_REP, REP_PERIOD, period);
+	[EvdevIoctl.SetRepeat]($, { private_data: { evdev } }, [delay, period]: [number, number]) {
+		if (!evdev.dev.evbit.test(EventType.REP)) throw withErrno('ENOSYS');
+		input_inject_event(evdev, EventType.REP, RepeatSetting.DELAY, delay);
+		input_inject_event(evdev, EventType.REP, RepeatSetting.PERIOD, period);
 	},
 	[EVIOCGNAME(0)]: get_string('name'),
 	[EVIOCGPHYS(0)]: get_string('phys'),
 	[EVIOCGUNIQ(0)]: get_string('uniq'),
 	[EVIOCGPROP(0)]: ($, { private_data: { evdev } }) => evdev.dev.propbit.bytes.slice(),
-	[EVIOCGKEY(0)]: get_state(EV_KEY, dev => dev.key),
-	[EVIOCGLED(0)]: get_state(EV_LED, dev => dev.led),
-	[EVIOCGSND(0)]: get_state(EV_SND, dev => dev.snd),
-	[EVIOCGSW(0)]: get_state(EV_SW, dev => dev.sw),
+	[EVIOCGKEY(0)]: get_state(EventType.KEY, dev => dev.key),
+	[EVIOCGLED(0)]: get_state(EventType.LED, dev => dev.led),
+	[EVIOCGSND(0)]: get_state(EventType.SND, dev => dev.snd),
+	[EVIOCGSW(0)]: get_state(EventType.SW, dev => dev.sw),
 	[EVIOCSFF(0)]: ($, file, effect: FfEffect) => ({ ...effect, id: input_ff_upload(file.private_data.evdev.dev, effect, file) }),
-	[EVIOCRMFF]: ($, file, id: number) => input_ff_erase(file.private_data.evdev.dev, id, file),
-	[EVIOCGEFFECTS]: ($, { private_data: { evdev } }) => evdev.dev.ff?.max_effects ?? 0,
-	[EVIOCGRAB]($, { private_data: client }, grab: number) {
+	[EvdevIoctl.RemoveEffect]: ($, file, id: number) => input_ff_erase(file.private_data.evdev.dev, id, file),
+	[EvdevIoctl.GetEffectCount]: ($, { private_data: { evdev } }) => evdev.dev.ff?.max_effects ?? 0,
+	[EvdevIoctl.Grab]($, { private_data: client }, grab: number) {
 		if (grab) client.evdev.grab(client);
 		else if (!client.evdev.ungrab(client)) throw withErrno('EINVAL');
 	},
-	[EVIOCREVOKE]($, file, argument: number) {
+	[EvdevIoctl.Revoke]($, file, argument: number) {
 		if (argument) throw withErrno('EINVAL');
 		const client = file.private_data;
 		client.revoked = true;
@@ -287,7 +263,7 @@ const evdev_ioctls: Record<number, EvdevIoctl> = {
 		input_flush_device(client.evdev, file);
 		client.wait.wake_up();
 	},
-	[EVIOCSCLOCKID]: ($, { private_data: client }, clock: number) => client.set_clock(clock),
+	[EvdevIoctl.SetClock]: ($, { private_data: client }, clock: number) => client.set_clock(clock),
 };
 
 for (let type = 0; type <= EV_MAX; type++) {
@@ -305,7 +281,7 @@ for (let axis = 0; axis <= ABS_MAX; axis++) {
 	};
 
 	evdev_ioctls[EVIOCSABS(axis, 0)] = ($, { private_data: { evdev } }, absinfo: InputAbsinfoFields) => {
-		if (!evdev.dev.absinfo || axis == ABS_MT_SLOT) throw withErrno('EINVAL');
+		if (!evdev.dev.absinfo || (axis as AbsoluteAxis) == AbsoluteAxis.MT_SLOT) throw withErrno('EINVAL');
 		const { value, minimum, maximum, fuzz, flat, resolution = 0 } = absinfo;
 		evdev.dev.absinfo[axis] = { value, minimum, maximum, fuzz, flat, resolution };
 	};
@@ -361,7 +337,7 @@ const evdev_ops: FileOperations<EvdevClient> = {
 	// Too small a read doesn't wait to fail
 	read_ready: ({ private_data: client }, count) => count < InputEvent.size || client.readable,
 	ioctl: Object.fromEntries(
-		Object.entries(evdev_ioctls).map(([command, op]): [string, EvdevIoctl] => [
+		Object.entries(evdev_ioctls).map(([command, op]): [string, EvdevHandler] => [
 			command,
 			($, file, argument) => {
 				assert_there(file.private_data);
@@ -373,7 +349,7 @@ const evdev_ops: FileOperations<EvdevClient> = {
 
 const evdev_handler: InputHandler<Evdev> = {
 	name: 'evdev',
-	id_table: [{ evbit: [EV_SYN] }],
+	id_table: [{ evbit: [EventType.SYN] }],
 	connect: dev => new Evdev(dev).register(),
 	disconnect: evdev => evdev.unregister(),
 	events({ grabbed_by, clients }, values) {

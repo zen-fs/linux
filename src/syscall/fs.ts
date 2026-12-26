@@ -9,7 +9,7 @@ import { ioctl as ioctlAsync } from '@zenfs/core/vfs/ioctl';
 import * as vfs from '@zenfs/core/vfs/sync';
 import * as xattr from '@zenfs/core/vfs/xattr';
 import type { StatFsFields } from '@zenfs/linux/uapi/abi';
-import { capabilityXattr, F_DUPFD, Ioctl, O_CLOEXEC, Stat, StatFs, Whence, write_dirents } from '@zenfs/linux/uapi/abi';
+import { capabilityXattr, FcntlCommand, Ioctl, O_CLOEXEC, Stat, StatFs, Whence, write_dirents } from '@zenfs/linux/uapi/abi';
 import type { IoctlLayout } from '@zenfs/linux/uapi/ioctl';
 import { _IOC_SIZE, ioctl_layout, ioctl_size } from '@zenfs/linux/uapi/ioctl';
 import { withErrno } from 'kerium';
@@ -241,7 +241,7 @@ function fsync(proc: Process, fd: number): void | Promise<void> {
 
 define_syscall('fsync', fsync);
 define_syscall('fdatasync', fsync);
-define_syscall('dup', (proc, fd) => fcntl(proc, fd, F_DUPFD, 0));
+define_syscall('dup', (proc, fd) => fcntl(proc, fd, FcntlCommand.Duplicate, 0));
 define_syscall('fcntl', fcntl);
 
 define_syscall('dup2', async (proc, oldfd, newfd) => {

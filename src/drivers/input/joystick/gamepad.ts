@@ -3,37 +3,8 @@
  * Gamepads from the Gamepad API.
  * @see `<linux>/drivers/input/joystick/xpad.c` and `<linux>/Documentation/input/gamepad.rst`
  */
-import { BUS_VIRTUAL, FF_RUMBLE } from '@zenfs/linux/uapi/input';
-import {
-	ABS_BRAKE,
-	ABS_HAT0X,
-	ABS_HAT0Y,
-	ABS_HAT3Y,
-	ABS_RX,
-	ABS_RY,
-	ABS_RZ,
-	ABS_X,
-	ABS_Y,
-	ABS_Z,
-	BTN_EAST,
-	BTN_JOYSTICK,
-	BTN_MODE,
-	BTN_NORTH,
-	BTN_SELECT,
-	BTN_SOUTH,
-	BTN_START,
-	BTN_THUMBL,
-	BTN_THUMBR,
-	BTN_TL,
-	BTN_TR,
-	BTN_TRIGGER_HAPPY,
-	BTN_TRIGGER_HAPPY40,
-	BTN_WEST,
-	BTN_X,
-	BTN_Y,
-	EV_FF,
-	EV_KEY,
-} from '@zenfs/linux/uapi/input-event-codes';
+import { ForceFeedback, InputBus } from '@zenfs/linux/uapi/input';
+import { AbsoluteAxis, Button, EventType } from '@zenfs/linux/uapi/input-event-codes';
 import { debug, warn } from 'kerium/log';
 import { Device } from '../../../device.js';
 import { Module } from '../../../module.js';
@@ -76,38 +47,38 @@ const trigger_max = 1023;
 
 /** The buttons of the standard mapping, by index */
 const standard_buttons: readonly ButtonTarget[] = [
-	{ key: BTN_SOUTH },
-	{ key: BTN_EAST },
-	{ key: BTN_WEST },
-	{ key: BTN_NORTH },
-	{ key: BTN_TL },
-	{ key: BTN_TR },
-	{ axis: ABS_Z, scale: trigger_max },
-	{ axis: ABS_RZ, scale: trigger_max },
-	{ key: BTN_SELECT },
-	{ key: BTN_START },
-	{ key: BTN_THUMBL },
-	{ key: BTN_THUMBR },
-	{ axis: ABS_HAT0Y, scale: -1, digital: true },
-	{ axis: ABS_HAT0Y, scale: 1, digital: true },
-	{ axis: ABS_HAT0X, scale: -1, digital: true },
-	{ axis: ABS_HAT0X, scale: 1, digital: true },
-	{ key: BTN_MODE },
+	{ key: Button.SOUTH },
+	{ key: Button.EAST },
+	{ key: Button.WEST },
+	{ key: Button.NORTH },
+	{ key: Button.TL },
+	{ key: Button.TR },
+	{ axis: AbsoluteAxis.Z, scale: trigger_max },
+	{ axis: AbsoluteAxis.RZ, scale: trigger_max },
+	{ key: Button.SELECT },
+	{ key: Button.START },
+	{ key: Button.THUMBL },
+	{ key: Button.THUMBR },
+	{ axis: AbsoluteAxis.HAT0Y, scale: -1, digital: true },
+	{ axis: AbsoluteAxis.HAT0Y, scale: 1, digital: true },
+	{ axis: AbsoluteAxis.HAT0X, scale: -1, digital: true },
+	{ axis: AbsoluteAxis.HAT0X, scale: 1, digital: true },
+	{ key: Button.MODE },
 ];
 
 /** xpad goes by the labels of the buttons, which `BTN_X` and `BTN_Y` have the other way around */
-const xpad_buttons: readonly ButtonTarget[] = standard_buttons.with(2, { key: BTN_X }).with(3, { key: BTN_Y });
+const xpad_buttons: readonly ButtonTarget[] = standard_buttons.with(2, { key: Button.X }).with(3, { key: Button.Y });
 
-const standard_axes: readonly number[] = [ABS_X, ABS_Y, ABS_RX, ABS_RY];
+const standard_axes: readonly number[] = [AbsoluteAxis.X, AbsoluteAxis.Y, AbsoluteAxis.RX, AbsoluteAxis.RY];
 
 function range(first: number, last: number): number[] {
 	return Array.from({ length: last - first + 1 }, (_, i) => first + i);
 }
 
 /** Buttons and axes in the order they come in, the way `hid-input` numbers them */
-const extra_buttons: readonly ButtonTarget[] = range(BTN_TRIGGER_HAPPY, BTN_TRIGGER_HAPPY40).map(key => ({ key })),
-	generic_buttons: readonly ButtonTarget[] = [...range(BTN_JOYSTICK, BTN_JOYSTICK + 15).map(key => ({ key })), ...extra_buttons],
-	generic_axes: readonly number[] = [...range(ABS_X, ABS_BRAKE), ...range(ABS_HAT0X, ABS_HAT3Y)];
+const extra_buttons: readonly ButtonTarget[] = range(Button.TRIGGER_HAPPY, Button.TRIGGER_HAPPY40).map(key => ({ key })),
+	generic_buttons: readonly ButtonTarget[] = [...range(Button.JOYSTICK, Button.JOYSTICK + 15).map(key => ({ key })), ...extra_buttons],
+	generic_axes: readonly number[] = [...range(AbsoluteAxis.X, AbsoluteAxis.BRAKE), ...range(AbsoluteAxis.HAT0X, AbsoluteAxis.HAT3Y)];
 
 export interface GamepadIdentity {
 	name: string;
@@ -169,17 +140,17 @@ class WebGamepad {
 		this.input = input;
 		input.name = name;
 		input.phys = `gamepad/input${pad.index}`;
-		Object.assign(input.id, { bustype: BUS_VIRTUAL, vendor, product });
+		Object.assign(input.id, { bustype: InputBus.Virtual, vendor, product });
 
 		for (const axis of this.axes) input_set_abs_params(input, axis, -32768, 32767, 16, 128);
 		for (const target of this.buttons) {
-			if ('key' in target) input_set_capability(input, EV_KEY, target.key);
+			if ('key' in target) input_set_capability(input, EventType.KEY, target.key);
 			else if (target.digital) input_set_abs_params(input, target.axis, -1, 1);
 			else input_set_abs_params(input, target.axis, 0, target.scale);
 		}
 
 		if (has_rumble(pad)) {
-			input_set_capability(input, EV_FF, FF_RUMBLE);
+			input_set_capability(input, EventType.FF, ForceFeedback.Rumble);
 			input_ff_create_memless(input, magnitude => this.set_rumble(magnitude));
 		}
 

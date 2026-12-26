@@ -8,63 +8,83 @@ import { packed, struct, types as t } from 'memium';
 
 export const MGMT_INDEX_NONE = 0xffff;
 
-export const MGMT_STATUS_SUCCESS = 0x00,
-	MGMT_STATUS_UNKNOWN_COMMAND = 0x01,
-	MGMT_STATUS_NOT_CONNECTED = 0x02,
-	MGMT_STATUS_FAILED = 0x03,
-	MGMT_STATUS_CONNECT_FAILED = 0x04,
-	MGMT_STATUS_BUSY = 0x0a,
-	MGMT_STATUS_REJECTED = 0x0b,
-	MGMT_STATUS_NOT_SUPPORTED = 0x0c,
-	MGMT_STATUS_INVALID_PARAMS = 0x0d,
-	MGMT_STATUS_DISCONNECTED = 0x0e,
-	MGMT_STATUS_INVALID_INDEX = 0x11,
-	MGMT_STATUS_PERMISSION_DENIED = 0x14;
+/** What a command ended with */
+export enum MgmtStatus {
+	Success = 0x00,
+	UnknownCommand = 0x01,
+	NotConnected = 0x02,
+	Failed = 0x03,
+	ConnectFailed = 0x04,
+	Busy = 0x0a,
+	Rejected = 0x0b,
+	NotSupported = 0x0c,
+	InvalidParams = 0x0d,
+	Disconnected = 0x0e,
+	InvalidIndex = 0x11,
+	PermissionDenied = 0x14,
+}
 
-export const MGMT_OP_READ_VERSION = 0x0001,
-	MGMT_OP_READ_COMMANDS = 0x0002,
-	MGMT_OP_READ_INDEX_LIST = 0x0003,
-	MGMT_OP_READ_INFO = 0x0004,
-	MGMT_OP_DISCONNECT = 0x0014,
-	MGMT_OP_GET_CONNECTIONS = 0x0015,
-	MGMT_OP_START_DISCOVERY = 0x0023,
-	MGMT_OP_STOP_DISCOVERY = 0x0024,
-	MGMT_OP_START_SERVICE_DISCOVERY = 0x003a,
-	MGMT_OP_READ_EXT_INDEX_LIST = 0x003c,
-	MGMT_OP_READ_EXT_INFO = 0x0042;
+/** Commands */
+export enum MgmtOpcode {
+	ReadVersion = 0x0001,
+	ReadCommands = 0x0002,
+	ReadIndexList = 0x0003,
+	ReadInfo = 0x0004,
+	Disconnect = 0x0014,
+	GetConnections = 0x0015,
+	StartDiscovery = 0x0023,
+	StopDiscovery = 0x0024,
+	StartServiceDiscovery = 0x003a,
+	ReadExtendedIndexList = 0x003c,
+	ReadExtendedInfo = 0x0042,
+}
 
-export const MGMT_EV_CMD_COMPLETE = 0x0001,
-	MGMT_EV_CMD_STATUS = 0x0002,
-	MGMT_EV_INDEX_ADDED = 0x0004,
-	MGMT_EV_INDEX_REMOVED = 0x0005,
-	MGMT_EV_NEW_SETTINGS = 0x0006,
-	MGMT_EV_DEVICE_CONNECTED = 0x000b,
-	MGMT_EV_DEVICE_DISCONNECTED = 0x000c,
-	MGMT_EV_CONNECT_FAILED = 0x000d,
-	MGMT_EV_DEVICE_FOUND = 0x0012,
-	MGMT_EV_DISCOVERING = 0x0013,
-	MGMT_EV_EXT_INDEX_ADDED = 0x0020,
-	MGMT_EV_EXT_INDEX_REMOVED = 0x0021;
+/** Events */
+export enum MgmtEvent {
+	CommandComplete = 0x0001,
+	CommandStatus = 0x0002,
+	IndexAdded = 0x0004,
+	IndexRemoved = 0x0005,
+	NewSettings = 0x0006,
+	DeviceConnected = 0x000b,
+	DeviceDisconnected = 0x000c,
+	ConnectFailed = 0x000d,
+	DeviceFound = 0x0012,
+	Discovering = 0x0013,
+	ExtendedIndexAdded = 0x0020,
+	ExtendedIndexRemoved = 0x0021,
+}
 
-export const MGMT_SETTING_POWERED = 1 << 0,
-	MGMT_SETTING_LE = 1 << 9;
+/** Settings of a controller */
+export enum MgmtSetting {
+	Powered = 1 << 0,
+	LowEnergy = 1 << 9,
+}
 
-export const MGMT_DEV_DISCONN_UNKNOWN = 0,
-	MGMT_DEV_DISCONN_LOCAL_HOST = 2;
+/** Why a device was disconnected */
+export enum MgmtDisconnectReason {
+	Unknown = 0,
+	LocalHost = 2,
+}
 
 export const MGMT_DEV_FOUND_INITIATED_CONN = 1 << 3;
 
-/** What to discover, which is a bit for each `BDADDR_*` */
-export const DISCOV_TYPE_BREDR = 1,
-	DISCOV_TYPE_LE = 6,
-	DISCOV_TYPE_INTERLEAVED = 7;
+/** Which devices to look for */
+export enum DiscoveryType {
+	BrEdr = 1,
+	LowEnergy = 6,
+	Interleaved = 7,
+}
 
 /** The signal strength when it isn't known or doesn't matter */
 export const HCI_RSSI_INVALID = 127;
 
-export const EIR_NAME_SHORT = 0x08,
-	EIR_NAME_COMPLETE = 0x09,
-	EIR_APPEARANCE = 0x19;
+/** Types of extended inquiry response data */
+export enum EirType {
+	NameShort = 0x08,
+	NameComplete = 0x09,
+	Appearance = 0x19,
+}
 
 export const HCI_MAX_NAME_LENGTH = 248,
 	HCI_MAX_SHORT_NAME_LENGTH = 10;

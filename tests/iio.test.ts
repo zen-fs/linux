@@ -3,7 +3,7 @@ import { fs } from '@zenfs/core';
 import { O_NONBLOCK, O_RDONLY } from '@zenfs/core/constants';
 import type { SensorHost } from '@zenfs/linux';
 import { IIODevice, industrialio, request_sensors, Signal, wait_for_device_probe, web_sensor } from '@zenfs/linux';
-import { IIO_BUFFER_GET_FD_IOCTL, IIO_GET_EVENT_FD_IOCTL } from '@zenfs/linux/uapi/iio';
+import { IioIoctl } from '@zenfs/linux/uapi/iio';
 import { Errno } from 'kerium';
 import { decodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
@@ -428,7 +428,7 @@ suite('Buffers', () => {
 		assert.equal(await syscall(proc, 'read', fd, 64, -1), 48);
 		assert.equal(new DataView(region_of(proc).buffer).getInt32(24, true), 1e6);
 
-		for (const command of [IIO_BUFFER_GET_FD_IOCTL, IIO_GET_EVENT_FD_IOCTL]) {
+		for (const command of [IioIoctl.GetBufferDescriptor, IioIoctl.GetEventDescriptor]) {
 			assert.equal(await syscall(proc, 'ioctl', fd, command, 0), -Errno.ENODEV);
 		}
 		await syscall(proc, 'close', fd);
@@ -531,8 +531,8 @@ suite('Buffers', () => {
 
 suite('Core', () => {
 	test('ioctl numbers', () => {
-		assert.equal(IIO_GET_EVENT_FD_IOCTL, 0x80046990);
-		assert.equal(IIO_BUFFER_GET_FD_IOCTL, 0xc0046991);
+		assert.equal(IioIoctl.GetEventDescriptor, 0x80046990);
+		assert.equal(IioIoctl.GetBufferDescriptor, 0xc0046991);
 	});
 
 	test('shifted and big endian channels', async () => {

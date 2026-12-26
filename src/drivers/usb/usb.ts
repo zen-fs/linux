@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import {
-	USB_DT_CONFIG,
-	USB_DT_DEVICE,
-	USB_DT_ENDPOINT,
-	USB_DT_INTERFACE,
-	UsbConfigDescriptor,
-	UsbDeviceDescriptor,
-	UsbEndpointDescriptor,
-	UsbInterfaceDescriptor,
-} from '@zenfs/linux/uapi/usb';
+import type { UsbClass } from '@zenfs/linux/uapi/usb';
+import { UsbConfigDescriptor, UsbDescriptorType, UsbDeviceDescriptor, UsbEndpointDescriptor, UsbInterfaceDescriptor } from '@zenfs/linux/uapi/usb';
 import { struct_codec } from '@zenfs/linux/uapi/ioctl';
 import type { DeviceType, DevT } from '../../device.js';
 import { Device } from '../../device.js';
@@ -26,7 +18,7 @@ export const usbBusDevices = 128;
 /** What the device descriptor says. String indexes are 0 when they aren't known. */
 export interface UsbDeviceDescriptorFields {
 	bcdUSB: number;
-	bDeviceClass: number;
+	bDeviceClass: UsbClass;
 	bDeviceSubClass: number;
 	bDeviceProtocol: number;
 	/** 0 when it isn't known */
@@ -82,7 +74,7 @@ function build_configuration(config: UsbHostConfig): Uint8Array {
 	for (const setting of config.interfaces.flat()) {
 		append(rest, UsbInterfaceDescriptor, {
 			bLength: UsbInterfaceDescriptor.size,
-			bDescriptorType: USB_DT_INTERFACE,
+			bDescriptorType: UsbDescriptorType.Interface,
 			bInterfaceNumber: setting.bInterfaceNumber,
 			bAlternateSetting: setting.bAlternateSetting,
 			bNumEndpoints: setting.endpoints.length,
@@ -92,13 +84,13 @@ function build_configuration(config: UsbHostConfig): Uint8Array {
 		});
 
 		for (const endpoint of setting.endpoints)
-			append(rest, UsbEndpointDescriptor, { bLength: UsbEndpointDescriptor.size, bDescriptorType: USB_DT_ENDPOINT, ...endpoint });
+			append(rest, UsbEndpointDescriptor, { bLength: UsbEndpointDescriptor.size, bDescriptorType: UsbDescriptorType.Endpoint, ...endpoint });
 	}
 
 	const bytes: number[] = [];
 	append(bytes, UsbConfigDescriptor, {
 		bLength: UsbConfigDescriptor.size,
-		bDescriptorType: USB_DT_CONFIG,
+		bDescriptorType: UsbDescriptorType.Configuration,
 		wTotalLength: UsbConfigDescriptor.size + rest.length,
 		bNumInterfaces: config.interfaces.length,
 		bConfigurationValue: config.bConfigurationValue,
@@ -115,7 +107,7 @@ function build_device(descriptor: UsbDeviceDescriptorFields, configurations: num
 	append(bytes, UsbDeviceDescriptor, {
 		...descriptor,
 		bLength: UsbDeviceDescriptor.size,
-		bDescriptorType: USB_DT_DEVICE,
+		bDescriptorType: UsbDescriptorType.Device,
 		bNumConfigurations: configurations,
 	});
 	return new Uint8Array(bytes);

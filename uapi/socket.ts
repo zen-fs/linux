@@ -7,58 +7,76 @@
 import { struct, types as t } from 'memium';
 import { long } from './abi.js';
 
-export const AF_UNSPEC = 0,
-	AF_UNIX = 1,
-	AF_INET = 2,
-	AF_INET6 = 10,
-	AF_BLUETOOTH = 31;
+/** Address families */
+export enum AddressFamily {
+	Unspecified = 0,
+	Unix = 1,
+	Inet = 2,
+	Inet6 = 10,
+	Bluetooth = 31,
+}
 
 /** How many address families there can be, i.e. `NPROTO` */
 export const AF_MAX = 46;
 
-export const SOCK_STREAM = 1,
-	SOCK_DGRAM = 2,
-	SOCK_RAW = 3,
-	SOCK_RDM = 4,
-	SOCK_SEQPACKET = 5,
-	SOCK_DCCP = 6,
-	SOCK_PACKET = 10;
+/** Socket types */
+export enum SocketType {
+	Stream = 1,
+	Datagram = 2,
+	Raw = 3,
+	ReliableDatagram = 4,
+	SequentialPacket = 5,
+	Dccp = 6,
+	Packet = 10,
+}
 
-export const SOCK_MAX = SOCK_PACKET + 1;
+export const SOCK_MAX = SocketType.Packet + 1;
 
 /** The part of a socket's type that isn't flags */
 export const SOCK_TYPE_MASK = 0xf;
 
-export const SOCK_NONBLOCK = 0o4000,
-	SOCK_CLOEXEC = 0o2000000;
+/** Flags that can be part of the type */
+export enum SocketFlag {
+	NonBlocking = 0o4000,
+	CloseOnExec = 0o2000000,
+}
 
-export const SHUT_RD = 0,
-	SHUT_WR = 1,
-	SHUT_RDWR = 2;
+/** Which ways to shut down */
+export enum ShutdownMode {
+	Read = 0,
+	Write = 1,
+	ReadWrite = 2,
+}
 
-export const MSG_OOB = 0x1,
-	MSG_PEEK = 0x2,
-	MSG_CTRUNC = 0x8,
-	MSG_TRUNC = 0x20,
-	MSG_DONTWAIT = 0x40,
-	MSG_EOR = 0x80,
-	MSG_WAITALL = 0x100,
-	MSG_ERRQUEUE = 0x2000,
-	MSG_NOSIGNAL = 0x4000;
+/** Flags of messages */
+export enum MessageFlag {
+	OutOfBand = 0x1,
+	Peek = 0x2,
+	ControlTruncated = 0x8,
+	Truncated = 0x20,
+	DontWait = 0x40,
+	EndOfRecord = 0x80,
+	WaitAll = 0x100,
+	ErrorQueue = 0x2000,
+	NoSignal = 0x4000,
+}
 
 export const SOL_SOCKET = 1;
 
-export const SO_REUSEADDR = 2,
-	SO_TYPE = 3,
-	SO_ERROR = 4,
-	SO_SNDBUF = 7,
-	SO_RCVBUF = 8,
-	SO_RCVTIMEO_OLD = 20,
-	SO_SNDTIMEO_OLD = 21,
-	SO_PROTOCOL = 38,
-	SO_DOMAIN = 39,
-	SO_RCVTIMEO_NEW = 66,
-	SO_SNDTIMEO_NEW = 67;
+/** Options at `SOL_SOCKET` */
+export enum SocketOption {
+	ReuseAddress = 2,
+	Type = 3,
+	Error = 4,
+	SendBuffer = 7,
+	ReceiveBuffer = 8,
+	ReceiveTimeoutOld = 20,
+	SendTimeoutOld = 21,
+	Protocol = 38,
+	Domain = 39,
+	ReceiveTimeoutNew = 66,
+	SendTimeoutNew = 67,
+}
 
 /** The size of a `struct sockaddr_storage`, which no address is bigger than */
 export const maxAddressSize = 128;
@@ -76,7 +94,7 @@ export interface Message {
 }
 
 export interface ReceivedMessage extends Message {
-	/** The `MSG_*` flags, e.g. `MSG_TRUNC` when only part of the message fit */
+	/** Made of {@link MessageFlag}s, like `Truncated` when only part of the message fit */
 	flags: number;
 	/** What the call returns when that isn't how much data there is, i.e. for a caller that passed `MSG_TRUNC` */
 	length?: number;

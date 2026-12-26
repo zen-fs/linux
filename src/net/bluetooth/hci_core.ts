@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { BDADDR_ANY, BDADDR_LE_RANDOM } from '@zenfs/linux/uapi/bluetooth';
+import { BDADDR_ANY, BluetoothAddressType } from '@zenfs/linux/uapi/bluetooth';
+import type { DiscoveryType } from '@zenfs/linux/uapi/mgmt';
 import type { Exception } from 'kerium';
 import { withErrno } from 'kerium';
 import type { DeviceType } from '../../device.js';
@@ -29,8 +30,7 @@ export interface LinkChannel {
 export interface FoundDevice {
 	/** As `ba2str` writes it */
 	readonly address: string;
-	/** A `BDADDR_*` */
-	readonly type: number;
+	readonly type: BluetoothAddressType;
 	readonly name?: string;
 }
 
@@ -92,8 +92,7 @@ export class HciConn {
 		public readonly handle: number,
 		/** As `ba2str` writes it */
 		public readonly address: string,
-		/** A `BDADDR_*` */
-		public readonly type: number
+		public readonly type: BluetoothAddressType
 	) {}
 
 	/** Whether the link is up */
@@ -168,8 +167,7 @@ export const hci_devices: Map<number, HciDev> = new Map();
 
 /** What a controller is looking for, i.e. `struct discovery_state` */
 export interface Discovery {
-	/** A `DISCOV_TYPE_*` */
-	readonly type: number;
+	readonly type: DiscoveryType;
 }
 
 /** A controller, i.e. `struct hci_dev` and `/sys/class/bluetooth/hci<n>` */
@@ -178,7 +176,7 @@ export class HciDev {
 	public readonly address: string = BDADDR_ANY;
 
 	/** The type `address` has as an identity, see `hci_copy_identity_address` */
-	public readonly address_type: number = BDADDR_LE_RANDOM;
+	public readonly address_type: BluetoothAddressType = BluetoothAddressType.LeRandom;
 
 	public readonly connections = new Set<HciConn>();
 
@@ -235,7 +233,7 @@ export class HciDev {
 	 * @param channel the number of the channel to open
 	 * @throws EBUSY when the channel is already open
 	 */
-	public connect(address: string, type: number, channel: number, handlers: LinkChannel): HciConn {
+	public connect(address: string, type: BluetoothAddressType, channel: number, handlers: LinkChannel): HciConn {
 		const existing = [...this.connections].find(connection => connection.address == address && connection.type == type);
 		if (existing) throw withErrno('EBUSY');
 
@@ -252,7 +250,7 @@ export class HciDev {
  * Find the controller to reach a device through.
  * @param source the address of the controller, or `BDADDR_ANY` for whichever can
  */
-export function hci_get_route(destination: string, source: string, source_type: number): HciDev | undefined {
+export function hci_get_route(destination: string, source: string, source_type: BluetoothAddressType): HciDev | undefined {
 	for (const hdev of hci_devices.values()) {
 		if (source == BDADDR_ANY ? hdev.address != destination : hdev.address == source && hdev.address_type == source_type) return hdev;
 	}

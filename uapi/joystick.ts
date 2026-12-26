@@ -5,16 +5,18 @@
  */
 import { withErrno } from 'kerium';
 import { struct, types as t } from 'memium';
-import { ABS_MAX, BTN_MISC, KEY_MAX } from './input-event-codes.js';
+import { ABS_MAX, Button, KEY_MAX } from './input-event-codes.js';
 import type { IoctlCodec } from './ioctl.js';
 import { _IOC, _IOC_READ, _IOC_WRITE, _IOR, _IOW, bytes_codec, define_ioctl, string_codec, uint32_codec } from './ioctl.js';
 
 export const JS_VERSION = 0x020100;
 
-/** The kinds of events. `JS_EVENT_INIT` is added to the ones describing the initial state. */
-export const JS_EVENT_BUTTON = 0x01,
-	JS_EVENT_AXIS = 0x02,
-	JS_EVENT_INIT = 0x80;
+/** Event types */
+export enum JsEventType {
+	Button = 0x01,
+	Axis = 0x02,
+	Init = 0x80,
+}
 
 /** `struct js_event` */
 export class JsEvent extends struct('js_event', {
@@ -25,8 +27,11 @@ export class JsEvent extends struct('js_event', {
 	number: t.uint8,
 }) {}
 
-export const JS_CORR_NONE = 0x00,
-	JS_CORR_BROKEN = 0x01;
+/** Correction types */
+export enum JsCorrection {
+	None = 0x00,
+	Broken = 0x01,
+}
 
 /** `struct js_corr` */
 export class JsCorrAbi extends struct('js_corr', {
@@ -37,8 +42,7 @@ export class JsCorrAbi extends struct('js_corr', {
 
 /** How the value of an axis is corrected */
 export interface JsCorr {
-	/** One of `JS_CORR_*` */
-	type: number;
+	type: JsCorrection;
 	prec: number;
 	/** The edges of the center, then the slopes on both sides of it */
 	coef: number[];
@@ -46,16 +50,17 @@ export interface JsCorr {
 
 /** How many axes and buttons a map has room for */
 export const js_axis_count = ABS_MAX + 1,
-	js_button_count = KEY_MAX - BTN_MISC + 1;
-
-export const JSIOCGVERSION = _IOR('j', 0x01, 4);
-export const JSIOCGAXES = _IOR('j', 0x11, 1);
-export const JSIOCGBUTTONS = _IOR('j', 0x12, 1);
+	js_button_count = KEY_MAX - Button.MISC + 1;
 export const JSIOCGNAME = (length: number): number => _IOC(_IOC_READ, 'j', 0x13, length);
 
-/** These have the size of one correction, but are about every axis of the joystick */
-export const JSIOCSCORR = _IOW('j', 0x21, JsCorrAbi.size),
-	JSIOCGCORR = _IOR('j', 0x22, JsCorrAbi.size);
+/** The ioctls of a joystick that have a fixed size */
+export enum JoystickIoctl {
+	GetVersion = _IOR('j', 0x01, 4),
+	GetAxisCount = _IOR('j', 0x11, 1),
+	GetButtonCount = _IOR('j', 0x12, 1),
+	SetCorrection = _IOW('j', 0x21, JsCorrAbi.size),
+	GetCorrection = _IOR('j', 0x22, JsCorrAbi.size),
+}
 
 export const JSIOCSAXMAP = (length: number = js_axis_count): number => _IOC(_IOC_WRITE, 'j', 0x31, length);
 export const JSIOCGAXMAP = (length: number = js_axis_count): number => _IOC(_IOC_READ, 'j', 0x32, length);
@@ -101,12 +106,12 @@ const button_map_codec: IoctlCodec<Uint16Array> = {
 
 const returns = (length: number): number => length;
 
-define_ioctl(JSIOCGVERSION, { answer: uint32_codec });
-define_ioctl(JSIOCGAXES, { answer: uint8_codec });
-define_ioctl(JSIOCGBUTTONS, { answer: uint8_codec });
+define_ioctl(JoystickIoctl.GetVersion, { answer: uint32_codec });
+define_ioctl(JoystickIoctl.GetAxisCount, { answer: uint8_codec });
+define_ioctl(JoystickIoctl.GetButtonCount, { answer: uint8_codec });
 define_ioctl(JSIOCGNAME(0), { answer: string_codec, returns });
-define_ioctl(JSIOCSCORR, { argument: corr_codec, size: JsCorrAbi.size * js_axis_count });
-define_ioctl(JSIOCGCORR, { answer: corr_codec, size: JsCorrAbi.size * js_axis_count });
+define_ioctl(JoystickIoctl.SetCorrection, { argument: corr_codec, size: JsCorrAbi.size * js_axis_count });
+define_ioctl(JoystickIoctl.GetCorrection, { answer: corr_codec, size: JsCorrAbi.size * js_axis_count });
 define_ioctl(JSIOCSAXMAP(0), { argument: bytes_codec });
 define_ioctl(JSIOCGAXMAP(0), { answer: bytes_codec, returns });
 define_ioctl(JSIOCSBTNMAP(0), { argument: button_map_codec });

@@ -4,19 +4,8 @@
  * @see `<linux>/include/uapi/linux/serial.h`
  */
 import { struct, types as t } from 'memium';
+import { Ioctl } from './abi.js';
 import { define_ioctl, int32_codec, struct_codec } from './ioctl.js';
-
-export const TCSBRK = 0x5409,
-	TIOCMGET = 0x5415,
-	TIOCMBIS = 0x5416,
-	TIOCMBIC = 0x5417,
-	TIOCMSET = 0x5418,
-	TIOCGSERIAL = 0x541e,
-	TCSBRKP = 0x5425,
-	TIOCSBRK = 0x5427,
-	TIOCCBRK = 0x5428,
-	TIOCMIWAIT = 0x545c,
-	TIOCGICOUNT = 0x545d;
 
 /** The modem lines, i.e. `TIOCM_*` */
 export const modem_lines = {
@@ -75,12 +64,12 @@ export class SerialIcounter extends struct('serial_icounter_struct', {
 export type SerialInfo = Partial<Omit<SerialStruct, 'constructor'>>;
 export type SerialCounts = Pick<SerialIcounter, 'cts' | 'dsr' | 'rng' | 'dcd' | 'rx' | 'tx' | 'frame' | 'overrun' | 'parity' | 'brk' | 'buf_overrun'>;
 
-define_ioctl(TCSBRK, { argument: 'value' });
-define_ioctl(TCSBRKP, { argument: 'value' });
-define_ioctl(TIOCMGET, { answer: int32_codec });
-define_ioctl(TIOCMBIS, { argument: int32_codec });
-define_ioctl(TIOCMBIC, { argument: int32_codec });
-define_ioctl(TIOCMSET, { argument: int32_codec });
-define_ioctl(TIOCMIWAIT, { argument: 'value' });
-define_ioctl(TIOCGSERIAL, { answer: struct_codec(SerialStruct) });
-define_ioctl(TIOCGICOUNT, { answer: struct_codec(SerialIcounter) });
+define_ioctl(Ioctl.TCSBRK, { argument: 'value' });
+define_ioctl(Ioctl.TCSBRKP, { argument: 'value' });
+define_ioctl(Ioctl.TIOCMGET, { answer: int32_codec });
+define_ioctl(Ioctl.TIOCMBIS, { argument: int32_codec });
+define_ioctl(Ioctl.TIOCMBIC, { argument: int32_codec });
+define_ioctl(Ioctl.TIOCMSET, { argument: int32_codec });
+define_ioctl(Ioctl.TIOCMIWAIT, { argument: 'value' });
+define_ioctl(Ioctl.TIOCGSERIAL, { answer: struct_codec(SerialStruct) });
+define_ioctl(Ioctl.TIOCGICOUNT, { answer: struct_codec(SerialIcounter) });

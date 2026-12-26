@@ -28,30 +28,47 @@ import {
 /** The direction bit of an endpoint address and of `bRequestType` */
 export const USB_DIR_IN = 0x80;
 
-export const USB_TYPE_MASK = 0x60,
-	USB_TYPE_STANDARD = 0x00,
-	USB_TYPE_CLASS = 0x20,
-	USB_TYPE_VENDOR = 0x40;
+/** The kind of a control request */
+export enum UsbRequestType {
+	Standard = 0x00,
+	Class = 0x20,
+	Vendor = 0x40,
+}
 
-export const USB_RECIP_MASK = 0x1f,
-	USB_RECIP_DEVICE = 0x00,
-	USB_RECIP_INTERFACE = 0x01,
-	USB_RECIP_ENDPOINT = 0x02,
-	USB_RECIP_OTHER = 0x03;
+export const USB_TYPE_MASK = 0x60;
 
-export const USB_REQ_GET_STATUS = 0x00,
-	USB_REQ_GET_DESCRIPTOR = 0x06,
-	USB_REQ_GET_CONFIGURATION = 0x08;
+/** What a control request is for */
+export enum UsbRecipient {
+	Device = 0x00,
+	Interface = 0x01,
+	Endpoint = 0x02,
+	Other = 0x03,
+}
 
-export const USB_DT_DEVICE = 0x01,
-	USB_DT_CONFIG = 0x02,
-	USB_DT_STRING = 0x03,
-	USB_DT_INTERFACE = 0x04,
-	USB_DT_ENDPOINT = 0x05;
+export const USB_RECIP_MASK = 0x1f;
 
-export const USB_CLASS_PRINTER = 0x07,
-	USB_CLASS_HUB = 0x09,
-	USB_CLASS_VENDOR_SPEC = 0xff;
+/** Standard requests */
+export enum UsbRequest {
+	GetStatus = 0x00,
+	GetDescriptor = 0x06,
+	GetConfiguration = 0x08,
+}
+
+/** Descriptor types */
+export enum UsbDescriptorType {
+	Device = 0x01,
+	Configuration = 0x02,
+	String = 0x03,
+	Interface = 0x04,
+	Endpoint = 0x05,
+}
+
+/** Device and interface classes */
+export enum UsbClass {
+	Printer = 0x07,
+	Hub = 0x09,
+	VendorSpecific = 0xff,
+}
 
 /** The low bits of an endpoint's `bmAttributes`, i.e. `USB_ENDPOINT_XFER_*` */
 export enum UsbTransferType {
@@ -132,32 +149,41 @@ export class UsbEndpointDescriptor extends struct(
 	packed
 ) {}
 
-export const enum UsbfsUrbType {
+export enum UsbfsUrbType {
 	Isochronous = 0,
 	Interrupt = 1,
 	Control = 2,
 	Bulk = 3,
 }
 
-export const USBDEVFS_URB_SHORT_NOT_OK = 0x01,
-	USBDEVFS_URB_ISO_ASAP = 0x02,
-	USBDEVFS_URB_BULK_CONTINUATION = 0x04,
-	USBDEVFS_URB_NO_FSBR = 0x20,
-	USBDEVFS_URB_ZERO_PACKET = 0x40,
-	USBDEVFS_URB_NO_INTERRUPT = 0x80;
+/** Flags of an URB */
+export enum UsbfsUrbFlag {
+	ShortNotOk = 0x01,
+	IsoAsap = 0x02,
+	BulkContinuation = 0x04,
+	NoFsbr = 0x20,
+	ZeroPacket = 0x40,
+	NoInterrupt = 0x80,
+}
 
-export const USBDEVFS_CAP_ZERO_PACKET = 0x01,
-	USBDEVFS_CAP_BULK_CONTINUATION = 0x02,
-	USBDEVFS_CAP_NO_PACKET_SIZE_LIM = 0x04,
-	USBDEVFS_CAP_BULK_SCATTER_GATHER = 0x08,
-	USBDEVFS_CAP_REAP_AFTER_DISCONNECT = 0x10,
-	USBDEVFS_CAP_MMAP = 0x20,
-	USBDEVFS_CAP_DROP_PRIVILEGES = 0x40,
-	USBDEVFS_CAP_CONNINFO_EX = 0x80,
-	USBDEVFS_CAP_SUSPEND = 0x100;
+/** What `UsbfsCommand.GetCapabilities` can answer with */
+export enum UsbfsCapability {
+	ZeroPacket = 0x01,
+	BulkContinuation = 0x02,
+	NoPacketSizeLimit = 0x04,
+	BulkScatterGather = 0x08,
+	ReapAfterDisconnect = 0x10,
+	Mmap = 0x20,
+	DropPrivileges = 0x40,
+	ConnectInfoEx = 0x80,
+	Suspend = 0x100,
+}
 
-export const USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER = 0x01,
-	USBDEVFS_DISCONNECT_CLAIM_EXCEPT_DRIVER = 0x02;
+/** When to disconnect a driver */
+export enum UsbfsDisconnectClaimFlag {
+	IfDriver = 0x01,
+	ExceptDriver = 0x02,
+}
 
 /** `struct usbdevfs_ctrltransfer` */
 export class UsbfsControlTransfer extends struct('usbdevfs_ctrltransfer', {
@@ -235,29 +261,32 @@ export class UsbfsDisconnectClaim extends struct('usbdevfs_disconnect_claim', {
 	driver: cstring(256),
 }) {}
 
-export const USBDEVFS_CONTROL = _IOWR('U', 0, UsbfsControlTransfer.size),
-	USBDEVFS_BULK = _IOWR('U', 2, UsbfsBulkTransfer.size),
-	USBDEVFS_RESETEP = _IOR('U', 3, 4),
-	USBDEVFS_SETINTERFACE = _IOR('U', 4, UsbfsSetInterface.size),
-	USBDEVFS_SETCONFIGURATION = _IOR('U', 5, 4),
-	USBDEVFS_GETDRIVER = _IOW('U', 8, UsbfsGetDriver.size),
-	USBDEVFS_SUBMITURB = _IOR('U', 10, UsbfsUrb.size),
-	USBDEVFS_DISCARDURB = _IO('U', 11),
-	USBDEVFS_REAPURB = _IOW('U', 12, 4),
-	USBDEVFS_REAPURBNDELAY = _IOW('U', 13, 4),
-	USBDEVFS_DISCSIGNAL = _IOR('U', 14, UsbfsDisconnectSignal.size),
-	USBDEVFS_CLAIMINTERFACE = _IOR('U', 15, 4),
-	USBDEVFS_RELEASEINTERFACE = _IOR('U', 16, 4),
-	USBDEVFS_CONNECTINFO = _IOW('U', 17, UsbfsConnectInfo.size),
-	USBDEVFS_IOCTL = _IOWR('U', 18, UsbfsIoctl.size),
-	USBDEVFS_RESET = _IO('U', 20),
-	USBDEVFS_CLEAR_HALT = _IOR('U', 21, 4),
-	USBDEVFS_DISCONNECT = _IO('U', 22),
-	USBDEVFS_CONNECT = _IO('U', 23),
-	USBDEVFS_GET_CAPABILITIES = _IOR('U', 26, 4),
-	USBDEVFS_DISCONNECT_CLAIM = _IOR('U', 27, UsbfsDisconnectClaim.size),
-	USBDEVFS_DROP_PRIVILEGES = _IOW('U', 30, 4),
-	USBDEVFS_GET_SPEED = _IO('U', 31);
+/** The ioctls of a USB device */
+export enum UsbfsCommand {
+	Control = _IOWR('U', 0, UsbfsControlTransfer.size),
+	Bulk = _IOWR('U', 2, UsbfsBulkTransfer.size),
+	ResetEndpoint = _IOR('U', 3, 4),
+	SetInterface = _IOR('U', 4, UsbfsSetInterface.size),
+	SetConfiguration = _IOR('U', 5, 4),
+	GetDriver = _IOW('U', 8, UsbfsGetDriver.size),
+	SubmitUrb = _IOR('U', 10, UsbfsUrb.size),
+	DiscardUrb = _IO('U', 11),
+	ReapUrb = _IOW('U', 12, 4),
+	ReapUrbNoDelay = _IOW('U', 13, 4),
+	DisconnectSignal = _IOR('U', 14, UsbfsDisconnectSignal.size),
+	ClaimInterface = _IOR('U', 15, 4),
+	ReleaseInterface = _IOR('U', 16, 4),
+	ConnectInfo = _IOW('U', 17, UsbfsConnectInfo.size),
+	Ioctl = _IOWR('U', 18, UsbfsIoctl.size),
+	Reset = _IO('U', 20),
+	ClearHalt = _IOR('U', 21, 4),
+	Disconnect = _IO('U', 22),
+	Connect = _IO('U', 23),
+	GetCapabilities = _IOR('U', 26, 4),
+	DisconnectClaim = _IOR('U', 27, UsbfsDisconnectClaim.size),
+	DropPrivileges = _IOW('U', 30, 4),
+	GetSpeed = _IO('U', 31),
+}
 
 /** @param length how much of {@link UsbfsConnectInfoEx} there is room for, in bytes */
 export const USBDEVFS_CONNINFO_EX = (length: number): number => _IOC(_IOC_READ, 'U', 32, length);
@@ -453,19 +482,19 @@ function scatter_result(size: number) {
 
 const returns = (length: number, { value }: UsbfsResult): number => value;
 
-define_ioctl(USBDEVFS_CONTROL, {
+define_ioctl(UsbfsCommand.Control, {
 	answer: result_codec,
 	returns,
 	pointers: { gather: gather_control, scatter: scatter_result(UsbfsControlTransfer.size) },
 });
 
-define_ioctl(USBDEVFS_BULK, {
+define_ioctl(UsbfsCommand.Bulk, {
 	answer: result_codec,
 	returns,
 	pointers: { gather: gather_bulk, scatter: scatter_result(UsbfsBulkTransfer.size) },
 });
 
-define_ioctl(USBDEVFS_IOCTL, {
+define_ioctl(UsbfsCommand.Ioctl, {
 	answer: result_codec,
 	returns,
 	pointers: {
@@ -478,22 +507,22 @@ define_ioctl(USBDEVFS_IOCTL, {
 	},
 });
 
-define_ioctl(USBDEVFS_SUBMITURB, { pointers: { gather: gather_urb, scatter() {} } });
-define_ioctl(USBDEVFS_DISCARDURB, { argument: 'value' });
+define_ioctl(UsbfsCommand.SubmitUrb, { pointers: { gather: gather_urb, scatter() {} } });
+define_ioctl(UsbfsCommand.DiscardUrb, { argument: 'value' });
 
-for (const command of [USBDEVFS_REAPURB, USBDEVFS_REAPURBNDELAY])
+for (const command of [UsbfsCommand.ReapUrb, UsbfsCommand.ReapUrbNoDelay])
 	define_ioctl(command, { answer: reaped_codec, pointers: { gather: () => undefined, scatter: scatter_urb } });
 
-define_ioctl(USBDEVFS_SETCONFIGURATION, { argument: uint32_codec });
-define_ioctl(USBDEVFS_CLAIMINTERFACE, { argument: uint32_codec });
-define_ioctl(USBDEVFS_RELEASEINTERFACE, { argument: uint32_codec });
-define_ioctl(USBDEVFS_CLEAR_HALT, { argument: uint32_codec });
-define_ioctl(USBDEVFS_DROP_PRIVILEGES, { argument: uint32_codec });
-define_ioctl(USBDEVFS_GET_CAPABILITIES, { answer: uint32_codec });
-define_ioctl(USBDEVFS_SETINTERFACE, { argument: struct_codec(UsbfsSetInterface) });
-define_ioctl(USBDEVFS_DISCSIGNAL, { argument: struct_codec(UsbfsDisconnectSignal) });
-define_ioctl(USBDEVFS_GETDRIVER, { argument: struct_codec(UsbfsGetDriver), answer: struct_codec(UsbfsGetDriver) });
-define_ioctl(USBDEVFS_CONNECTINFO, { answer: struct_codec(UsbfsConnectInfo) });
-define_ioctl(USBDEVFS_DISCONNECT_CLAIM, { argument: struct_codec(UsbfsDisconnectClaim) });
+define_ioctl(UsbfsCommand.SetConfiguration, { argument: uint32_codec });
+define_ioctl(UsbfsCommand.ClaimInterface, { argument: uint32_codec });
+define_ioctl(UsbfsCommand.ReleaseInterface, { argument: uint32_codec });
+define_ioctl(UsbfsCommand.ClearHalt, { argument: uint32_codec });
+define_ioctl(UsbfsCommand.DropPrivileges, { argument: uint32_codec });
+define_ioctl(UsbfsCommand.GetCapabilities, { answer: uint32_codec });
+define_ioctl(UsbfsCommand.SetInterface, { argument: struct_codec(UsbfsSetInterface) });
+define_ioctl(UsbfsCommand.DisconnectSignal, { argument: struct_codec(UsbfsDisconnectSignal) });
+define_ioctl(UsbfsCommand.GetDriver, { argument: struct_codec(UsbfsGetDriver), answer: struct_codec(UsbfsGetDriver) });
+define_ioctl(UsbfsCommand.ConnectInfo, { answer: struct_codec(UsbfsConnectInfo) });
+define_ioctl(UsbfsCommand.DisconnectClaim, { argument: struct_codec(UsbfsDisconnectClaim) });
 
 define_ioctl<never, Uint8Array>(USBDEVFS_CONNINFO_EX(0), { answer: bytes_codec });

@@ -2,8 +2,11 @@
 /** @see `<linux>/include/uapi/linux/iio/buffer.h` and `events.h` */
 import { _IOR, _IOWR, define_ioctl, int32_codec } from './ioctl.js';
 
-export const IIO_GET_EVENT_FD_IOCTL = _IOR('i', 0x90, 4),
-	IIO_BUFFER_GET_FD_IOCTL = _IOWR('i', 0x91, 4);
+/** The ioctls of an IIO device */
+export enum IioIoctl {
+	GetEventDescriptor = _IOR('i', 0x90, 4),
+	GetBufferDescriptor = _IOWR('i', 0x91, 4),
+}
 
-define_ioctl(IIO_GET_EVENT_FD_IOCTL, { answer: int32_codec });
-define_ioctl(IIO_BUFFER_GET_FD_IOCTL, { argument: int32_codec, answer: int32_codec });
+define_ioctl(IioIoctl.GetEventDescriptor, { answer: int32_codec });
+define_ioctl(IioIoctl.GetBufferDescriptor, { argument: int32_codec, answer: int32_codec });

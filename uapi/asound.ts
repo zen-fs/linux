@@ -44,9 +44,12 @@ export enum SndRawmidiStream {
 	Input = 1,
 }
 
-export const SNDRV_RAWMIDI_INFO_OUTPUT = 0x01,
-	SNDRV_RAWMIDI_INFO_INPUT = 0x02,
-	SNDRV_RAWMIDI_INFO_DUPLEX = 0x04;
+/** What a raw MIDI device can do */
+export enum SndRawmidiInfoFlag {
+	Output = 0x01,
+	Input = 0x02,
+	Duplex = 0x04,
+}
 
 /** `struct snd_rawmidi_info` */
 export class SndRawmidiInfo extends struct('snd_rawmidi_info', {
@@ -64,14 +67,22 @@ export class SndRawmidiInfo extends struct('snd_rawmidi_info', {
 	reserved: t.uint8(60).align(1),
 }) {}
 
+/** How input is framed */
+export enum SndRawmidiFraming {
+	None = 0 << 0,
+	Timestamp = 1 << 0,
+}
+
+/** The clock that timestamps are from */
+export enum SndRawmidiClock {
+	None = 0 << 3,
+	RealTime = 1 << 3,
+	Monotonic = 2 << 3,
+	MonotonicRaw = 3 << 3,
+}
+
 export const SNDRV_RAWMIDI_MODE_FRAMING_MASK = 7 << 0,
-	SNDRV_RAWMIDI_MODE_FRAMING_NONE = 0 << 0,
-	SNDRV_RAWMIDI_MODE_FRAMING_TSTAMP = 1 << 0,
-	SNDRV_RAWMIDI_MODE_CLOCK_MASK = 7 << 3,
-	SNDRV_RAWMIDI_MODE_CLOCK_NONE = 0 << 3,
-	SNDRV_RAWMIDI_MODE_CLOCK_REALTIME = 1 << 3,
-	SNDRV_RAWMIDI_MODE_CLOCK_MONOTONIC = 2 << 3,
-	SNDRV_RAWMIDI_MODE_CLOCK_MONOTONIC_RAW = 3 << 3;
+	SNDRV_RAWMIDI_MODE_CLOCK_MASK = 7 << 3;
 
 export const SNDRV_RAWMIDI_FRAMING_DATA_LENGTH = 16;
 
@@ -108,34 +119,40 @@ export class SndRawmidiStatus extends struct('snd_rawmidi_status', {
 	reserved: t.uint8(16).align(1),
 }) {}
 
-export const SNDRV_CTL_IOCTL_PVERSION = _IOR('U', 0x00, 4),
-	SNDRV_CTL_IOCTL_CARD_INFO = _IOR('U', 0x01, SndCtlCardInfo.size),
-	SNDRV_CTL_IOCTL_ELEM_LIST = _IOWR('U', 0x10, SndCtlElemList.size),
-	SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS = _IOWR('U', 0x16, 4),
-	SNDRV_CTL_IOCTL_RAWMIDI_NEXT_DEVICE = _IOWR('U', 0x40, 4),
-	SNDRV_CTL_IOCTL_RAWMIDI_INFO = _IOWR('U', 0x41, SndRawmidiInfo.size),
-	SNDRV_CTL_IOCTL_RAWMIDI_PREFER_SUBDEVICE = _IOW('U', 0x42, 4);
+/** The ioctls of a control device */
+export enum SndControlIoctl {
+	ProtocolVersion = _IOR('U', 0x00, 4),
+	CardInfo = _IOR('U', 0x01, SndCtlCardInfo.size),
+	ElementList = _IOWR('U', 0x10, SndCtlElemList.size),
+	SubscribeEvents = _IOWR('U', 0x16, 4),
+	RawmidiNextDevice = _IOWR('U', 0x40, 4),
+	RawmidiInfo = _IOWR('U', 0x41, SndRawmidiInfo.size),
+	RawmidiPreferSubdevice = _IOW('U', 0x42, 4),
+}
 
-export const SNDRV_RAWMIDI_IOCTL_PVERSION = _IOR('W', 0x00, 4),
-	SNDRV_RAWMIDI_IOCTL_INFO = _IOR('W', 0x01, SndRawmidiInfo.size),
-	SNDRV_RAWMIDI_IOCTL_USER_PVERSION = _IOW('W', 0x02, 4),
-	SNDRV_RAWMIDI_IOCTL_PARAMS = _IOWR('W', 0x10, SndRawmidiParams.size),
-	SNDRV_RAWMIDI_IOCTL_STATUS = _IOWR('W', 0x20, SndRawmidiStatus.size),
-	SNDRV_RAWMIDI_IOCTL_DROP = _IOW('W', 0x30, 4),
-	SNDRV_RAWMIDI_IOCTL_DRAIN = _IOW('W', 0x31, 4);
+/** The ioctls of a raw MIDI device */
+export enum SndRawmidiIoctl {
+	ProtocolVersion = _IOR('W', 0x00, 4),
+	Info = _IOR('W', 0x01, SndRawmidiInfo.size),
+	UserProtocolVersion = _IOW('W', 0x02, 4),
+	Parameters = _IOWR('W', 0x10, SndRawmidiParams.size),
+	Status = _IOWR('W', 0x20, SndRawmidiStatus.size),
+	Drop = _IOW('W', 0x30, 4),
+	Drain = _IOW('W', 0x31, 4),
+}
 
-define_ioctl(SNDRV_CTL_IOCTL_PVERSION, { answer: int32_codec });
-define_ioctl(SNDRV_CTL_IOCTL_CARD_INFO, { answer: struct_codec(SndCtlCardInfo) });
-define_ioctl(SNDRV_CTL_IOCTL_ELEM_LIST, { argument: struct_codec(SndCtlElemList), answer: struct_codec(SndCtlElemList) });
-define_ioctl(SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS, { argument: int32_codec, answer: int32_codec });
-define_ioctl(SNDRV_CTL_IOCTL_RAWMIDI_NEXT_DEVICE, { argument: int32_codec, answer: int32_codec });
-define_ioctl(SNDRV_CTL_IOCTL_RAWMIDI_INFO, { argument: struct_codec(SndRawmidiInfo), answer: struct_codec(SndRawmidiInfo) });
-define_ioctl(SNDRV_CTL_IOCTL_RAWMIDI_PREFER_SUBDEVICE, { argument: int32_codec });
+define_ioctl(SndControlIoctl.ProtocolVersion, { answer: int32_codec });
+define_ioctl(SndControlIoctl.CardInfo, { answer: struct_codec(SndCtlCardInfo) });
+define_ioctl(SndControlIoctl.ElementList, { argument: struct_codec(SndCtlElemList), answer: struct_codec(SndCtlElemList) });
+define_ioctl(SndControlIoctl.SubscribeEvents, { argument: int32_codec, answer: int32_codec });
+define_ioctl(SndControlIoctl.RawmidiNextDevice, { argument: int32_codec, answer: int32_codec });
+define_ioctl(SndControlIoctl.RawmidiInfo, { argument: struct_codec(SndRawmidiInfo), answer: struct_codec(SndRawmidiInfo) });
+define_ioctl(SndControlIoctl.RawmidiPreferSubdevice, { argument: int32_codec });
 
-define_ioctl(SNDRV_RAWMIDI_IOCTL_PVERSION, { answer: int32_codec });
-define_ioctl(SNDRV_RAWMIDI_IOCTL_INFO, { argument: struct_codec(SndRawmidiInfo), answer: struct_codec(SndRawmidiInfo) });
-define_ioctl(SNDRV_RAWMIDI_IOCTL_USER_PVERSION, { argument: int32_codec });
-define_ioctl(SNDRV_RAWMIDI_IOCTL_PARAMS, { argument: struct_codec(SndRawmidiParams) });
-define_ioctl(SNDRV_RAWMIDI_IOCTL_STATUS, { argument: struct_codec(SndRawmidiStatus), answer: struct_codec(SndRawmidiStatus) });
-define_ioctl(SNDRV_RAWMIDI_IOCTL_DROP, { argument: int32_codec });
-define_ioctl(SNDRV_RAWMIDI_IOCTL_DRAIN, { argument: int32_codec });
+define_ioctl(SndRawmidiIoctl.ProtocolVersion, { answer: int32_codec });
+define_ioctl(SndRawmidiIoctl.Info, { argument: struct_codec(SndRawmidiInfo), answer: struct_codec(SndRawmidiInfo) });
+define_ioctl(SndRawmidiIoctl.UserProtocolVersion, { argument: int32_codec });
+define_ioctl(SndRawmidiIoctl.Parameters, { argument: struct_codec(SndRawmidiParams) });
+define_ioctl(SndRawmidiIoctl.Status, { argument: struct_codec(SndRawmidiStatus), answer: struct_codec(SndRawmidiStatus) });
+define_ioctl(SndRawmidiIoctl.Drop, { argument: int32_codec });
+define_ioctl(SndRawmidiIoctl.Drain, { argument: int32_codec });

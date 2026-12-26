@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /// <reference types="web-bluetooth" preserve="true" />
-import { BDADDR_LE_RANDOM, L2CAP_CID_ATT } from '@zenfs/linux/uapi/bluetooth';
+import { BluetoothAddressType, L2CAP_CID_ATT } from '@zenfs/linux/uapi/bluetooth';
 import { withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import { encodeUTF8 } from 'utilium';
@@ -105,7 +105,7 @@ class GattLink {
 const assigned_services = Array.from({ length: 0x100 }, (_, i) => 0x1800 + i);
 
 function found({ address, device }: BluetoothPeer): FoundDevice {
-	return { address, type: BDADDR_LE_RANDOM, name: device.name };
+	return { address, type: BluetoothAddressType.LeRandom, name: device.name };
 }
 
 /** Find the devices the page can already use, and then have the user pick one */
@@ -128,7 +128,7 @@ const hci_driver: HciDriver = {
 		const peer = peers.get(connection.address);
 
 		// This is what a device that doesn't advertise looks like
-		if (!peer?.device.gatt || connection.type != BDADDR_LE_RANDOM) throw withErrno('EHOSTDOWN');
+		if (!peer?.device.gatt || connection.type != BluetoothAddressType.LeRandom) throw withErrno('EHOSTDOWN');
 
 		connection.name = peer.device.name;
 		const link = new GattLink(connection, peer, peer.device.gatt);

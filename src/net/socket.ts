@@ -7,17 +7,7 @@ import type { Handle } from '@zenfs/core/vfs/file';
 import { toFD } from '@zenfs/core/vfs/file';
 import { cacheOf } from '@zenfs/core/vfs/vcache';
 import type { Message, ReceivedMessage } from '@zenfs/linux/uapi/socket';
-import {
-	AF_MAX,
-	maxAddressSize,
-	MSG_DONTWAIT,
-	MSG_EOR,
-	SHUT_RDWR,
-	SOCK_MAX,
-	SOCK_NONBLOCK,
-	SOCK_SEQPACKET,
-	SOL_SOCKET,
-} from '@zenfs/linux/uapi/socket';
+import { AF_MAX, maxAddressSize, MessageFlag, ShutdownMode, SOCK_MAX, SocketFlag, SocketType, SOL_SOCKET } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
 import type { DeviceIoctl, FileOperations } from '../fs/devtmpfs.js';
 import { DeviceHandle, OpenDeviceFile } from '../fs/file.js';
@@ -85,8 +75,7 @@ export class Socket {
 	/** Only set once the socket has a descriptor */
 	public file?: OpenDeviceFile;
 
-	/** @param type a `SOCK_*` */
-	public constructor(public readonly type: number) {}
+	public constructor(public readonly type: SocketType) {}
 }
 
 const net_families = new Map<number, NetProtoFamily>();
@@ -146,7 +135,7 @@ function is_nonblocking(socket: Socket): boolean {
 }
 
 function message_flags(socket: Socket, flags: number): number {
-	return is_nonblocking(socket) ? flags | MSG_DONTWAIT : flags;
+	return is_nonblocking(socket) ? flags | MessageFlag.DontWait : flags;
 }
 
 export function sock_bind(socket: Socket, address: Uint8Array, proc?: Process): void {
@@ -178,8 +167,8 @@ export function sock_getname(socket: Socket, peer: boolean): Uint8Array {
 	return operation(socket, 'getname')(socket, peer);
 }
 
-export async function sock_shutdown(socket: Socket, how: number): Promise<void> {
-	if (how < 0 || how > SHUT_RDWR) throw withErrno('EINVAL');
+export async function sock_shutdown(socket: Socket, how: ShutdownMode): Promise<void> {
+	if (how < ShutdownMode.Read || how > ShutdownMode.ReadWrite) throw withErrno('EINVAL');
 	await operation(socket, 'shutdown')(socket, how);
 }
 
@@ -213,7 +202,7 @@ export async function sock_read(socket: Socket, length: number, proc?: Process):
 
 /** What `write` does on a socket, i.e. `sock_write_iter` */
 export async function sock_write(socket: Socket, data: Uint8Array, proc?: Process): Promise<number> {
-	return await sock_sendmsg(socket, { data }, socket.type == SOCK_SEQPACKET ? MSG_EOR : 0, proc);
+	return await sock_sendmsg(socket, { data }, socket.type == SocketType.SequentialPacket ? MessageFlag.EndOfRecord : 0, proc);
 }
 
 /** Socket operations return promises even when they don't have to wait */
@@ -288,7 +277,7 @@ export const sockfs = new SockFS();
  * @param flags only `SOCK_NONBLOCK` is used
  */
 export function sock_map_fd($: FSContext, socket: Socket, flags: number): number {
-	return toFD(sockfs.create_file($, socket, O_RDWR | (flags & SOCK_NONBLOCK)), $);
+	return toFD(sockfs.create_file($, socket, O_RDWR | (flags & SocketFlag.NonBlocking)), $);
 }
 
 /** @returns nothing when the handle isn't a socket's */

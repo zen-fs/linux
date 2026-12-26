@@ -4,17 +4,8 @@
  * @see `<linux>/drivers/input/ff-core.c`
  */
 import type { FfEffect } from '@zenfs/linux/uapi/input';
-import {
-	FF_AUTOCENTER,
-	FF_EFFECT_MAX,
-	FF_EFFECT_MIN,
-	FF_GAIN,
-	FF_PERIODIC,
-	FF_RUMBLE,
-	FF_WAVEFORM_MAX,
-	FF_WAVEFORM_MIN,
-} from '@zenfs/linux/uapi/input';
-import { EV_FF } from '@zenfs/linux/uapi/input-event-codes';
+import { FF_EFFECT_MAX, FF_EFFECT_MIN, FF_WAVEFORM_MAX, FF_WAVEFORM_MIN, ForceFeedback } from '@zenfs/linux/uapi/input';
+import { EventType } from '@zenfs/linux/uapi/input-event-codes';
 import { withErrno } from 'kerium';
 import type { DeviceFile } from '../../fs/devtmpfs.js';
 import type { InputDev } from './input.js';
@@ -60,13 +51,14 @@ function check_effect_access(ff: FfDevice, id: number, file: DeviceFile): void {
 export function input_ff_upload(dev: InputDev, effect: FfEffect, file: DeviceFile): number {
 	const ff = ff_device(dev);
 	const { type, rumble, periodic } = effect;
+	const code: number = type;
 
-	if (type < FF_EFFECT_MIN || type > FF_EFFECT_MAX || !dev.ffbit.test(type)) throw withErrno('EINVAL');
-	if (type == FF_RUMBLE && !rumble) throw withErrno('EINVAL');
+	if (code < FF_EFFECT_MIN || code > FF_EFFECT_MAX || !dev.ffbit.test(type)) throw withErrno('EINVAL');
+	if (type == ForceFeedback.Rumble && !rumble) throw withErrno('EINVAL');
 
-	if (type == FF_PERIODIC) {
-		const waveform = periodic?.waveform ?? 0;
-		if (waveform < FF_WAVEFORM_MIN || waveform > FF_WAVEFORM_MAX || !dev.ffbit.test(waveform)) throw withErrno('EINVAL');
+	if (type == ForceFeedback.Periodic) {
+		const waveform: number = periodic?.waveform ?? 0;
+		if (waveform < (FF_WAVEFORM_MIN as number) || waveform > (FF_WAVEFORM_MAX as number) || !dev.ffbit.test(waveform)) throw withErrno('EINVAL');
 	}
 
 	let { id } = effect;
@@ -103,15 +95,15 @@ function input_ff_flush(ff: FfDevice, file?: DeviceFile): void {
 	for (const [id, { owner }] of ff.effects) if (!file || owner === file) erase_effect(ff, id);
 }
 
-function input_ff_event(dev: InputDev, ff: FfDevice, type: number, code: number, value: number): void {
-	if (type != EV_FF) return;
+function input_ff_event(dev: InputDev, ff: FfDevice, type: EventType, code: ForceFeedback, value: number): void {
+	if (type != EventType.FF) return;
 
 	switch (code) {
-		case FF_GAIN:
-			if (dev.ffbit.test(FF_GAIN) && value <= 0xffff) ff.ops.set_gain?.(value);
+		case ForceFeedback.Gain:
+			if (dev.ffbit.test(ForceFeedback.Gain) && value <= 0xffff) ff.ops.set_gain?.(value);
 			break;
-		case FF_AUTOCENTER:
-			if (dev.ffbit.test(FF_AUTOCENTER) && value <= 0xffff) ff.ops.set_autocenter?.(value);
+		case ForceFeedback.AutoCenter:
+			if (dev.ffbit.test(ForceFeedback.AutoCenter) && value <= 0xffff) ff.ops.set_autocenter?.(value);
 			break;
 		default:
 			if (ff.effects.has(code)) ff.ops.playback(code, value);
@@ -120,13 +112,13 @@ function input_ff_event(dev: InputDev, ff: FfDevice, type: number, code: number,
 
 /** Give a device force feedback, of the kinds it was marked as capable of */
 export function input_ff_create(dev: InputDev, max_effects: number, ops: FfOperations): void {
-	if (max_effects < 1 || max_effects > FF_GAIN) throw withErrno('EINVAL');
+	if (max_effects < 1 || max_effects > (ForceFeedback.Gain as number)) throw withErrno('EINVAL');
 
 	const ff: FfDevice = { max_effects, ops, effects: new Map() };
 	dev.ff = ff;
 	dev.flush = file => input_ff_flush(ff, file);
 	dev.event = (type, code, value) => input_ff_event(dev, ff, type, code, value);
-	dev.evbit.set(EV_FF);
+	dev.evbit.set(EventType.FF);
 }
 
 export function input_ff_destroy(dev: InputDev): void {

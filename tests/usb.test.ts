@@ -76,7 +76,7 @@ async function open(flags: number = O_RDWR, path: string = node) {
 	return { proc, fd };
 }
 
-const reap = (proc: Process, fd: number, command = uapi.USBDEVFS_REAPURB) => ioctl<uapi.UsbfsReapedUrb>(proc, fd, command);
+const reap = (proc: Process, fd: number, command = uapi.UsbfsCommand.ReapUrb) => ioctl<uapi.UsbfsReapedUrb>(proc, fd, command);
 
 const vendor_in = { bRequestType: 0xc0, bRequest: 7, wValue: 1, wIndex: 2, wLength: 8, timeout: 1000 };
 
@@ -84,31 +84,31 @@ suite('Interface', () => {
 	test('numbers and layouts match Linux', () => {
 		// From gcc -m32 with <linux/usbdevice_fs.h>
 		const numbers = {
-			CONTROL: 0xc0105500,
-			BULK: 0xc0105502,
-			RESETEP: 0x80045503,
-			SETINTERFACE: 0x80085504,
-			SETCONFIGURATION: 0x80045505,
-			GETDRIVER: 0x41045508,
-			SUBMITURB: 0x802c550a,
-			DISCARDURB: 0x550b,
-			REAPURB: 0x4004550c,
-			REAPURBNDELAY: 0x4004550d,
-			DISCSIGNAL: 0x8008550e,
-			CLAIMINTERFACE: 0x8004550f,
-			RELEASEINTERFACE: 0x80045510,
-			CONNECTINFO: 0x40085511,
-			IOCTL: 0xc00c5512,
-			RESET: 0x5514,
-			CLEAR_HALT: 0x80045515,
-			DISCONNECT: 0x5516,
-			CONNECT: 0x5517,
-			GET_CAPABILITIES: 0x8004551a,
-			DISCONNECT_CLAIM: 0x8108551b,
-			DROP_PRIVILEGES: 0x4004551e,
-			GET_SPEED: 0x551f,
+			Control: 0xc0105500,
+			Bulk: 0xc0105502,
+			ResetEndpoint: 0x80045503,
+			SetInterface: 0x80085504,
+			SetConfiguration: 0x80045505,
+			GetDriver: 0x41045508,
+			SubmitUrb: 0x802c550a,
+			DiscardUrb: 0x550b,
+			ReapUrb: 0x4004550c,
+			ReapUrbNoDelay: 0x4004550d,
+			DisconnectSignal: 0x8008550e,
+			ClaimInterface: 0x8004550f,
+			ReleaseInterface: 0x80045510,
+			ConnectInfo: 0x40085511,
+			Ioctl: 0xc00c5512,
+			Reset: 0x5514,
+			ClearHalt: 0x80045515,
+			Disconnect: 0x5516,
+			Connect: 0x5517,
+			GetCapabilities: 0x8004551a,
+			DisconnectClaim: 0x8108551b,
+			DropPrivileges: 0x4004551e,
+			GetSpeed: 0x551f,
 		};
-		for (const [name, number] of Object.entries(numbers)) assert.equal(uapi[`USBDEVFS_${name as keyof typeof numbers}`], number, name);
+		for (const [name, number] of Object.entries(numbers)) assert.equal(uapi.UsbfsCommand[name as keyof typeof numbers], number, name);
 		assert.equal(uapi.USBDEVFS_CONNINFO_EX(24), 0x80185520);
 
 		const layout = ({ size, fields }: { size: number; fields: readonly { offset: number }[] }) => [size, ...fields.map(({ offset }) => offset)];
@@ -294,13 +294,13 @@ suite('Modules', () => {
 
 	test('unloading lets go of everything', async () => {
 		const { proc, fd } = await open();
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_CLAIMINTERFACE, 0), 0);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.ClaimInterface, 0), 0);
 		await assert.rejects(usbcore.dispose(), { code: 'EBUSY' });
 		await web_usb.dispose();
 
 		assert.equal(device.opened, false);
 		assert.equal(usb.listeners.connect.size + usb.listeners.disconnect.size, 0);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_CLAIMINTERFACE, 0), -Errno.ENODEV);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.ClaimInterface, 0), -Errno.ENODEV);
 		assert.equal(fs.existsSync('/dev/bus'), false);
 		await usbcore.dispose();
 		assert.equal(fs.existsSync('/sys/bus/usb'), false);
@@ -324,26 +324,30 @@ suite('Interface drivers', () => {
 		assert.deepEqual(device.log, ['open', 'claim 2']);
 
 		const { proc, fd } = await open();
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_CLAIMINTERFACE, 2), -Errno.EBUSY);
-		const driver_name = await ioctl<uapi.UsbfsGetDriver>(proc, fd, uapi.USBDEVFS_GETDRIVER, { interface: 2 });
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.ClaimInterface, 2), -Errno.EBUSY);
+		const driver_name = await ioctl<uapi.UsbfsGetDriver>(proc, fd, uapi.UsbfsCommand.GetDriver, { interface: 2 });
 		assert.equal(driver_name.answer.driver, 'widget');
 
 		const command = 0xc0025501;
-		const talked = await ioctl<uapi.UsbfsResult>(proc, fd, uapi.USBDEVFS_IOCTL, { ifno: 2, ioctl_code: command, data: new Uint8Array([9, 9]) });
+		const talked = await ioctl<uapi.UsbfsResult>(proc, fd, uapi.UsbfsCommand.Ioctl, {
+			ifno: 2,
+			ioctl_code: command,
+			data: new Uint8Array([9, 9]),
+		});
 		assert.deepEqual([...talked.answer.data], [2, 1, 9, 9]);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_IOCTL, { ifno: 0, ioctl_code: command }), -Errno.ENOTTY);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.Ioctl, { ifno: 0, ioctl_code: command }), -Errno.ENOTTY);
 
-		const claim = (flags: number) => result_of(proc, fd, uapi.USBDEVFS_DISCONNECT_CLAIM, { interface: 2, flags, driver: 'widget' });
-		assert.equal(await claim(uapi.USBDEVFS_DISCONNECT_CLAIM_EXCEPT_DRIVER), -Errno.EBUSY);
-		assert.equal(await claim(uapi.USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER), 0);
+		const claim = (flags: number) => result_of(proc, fd, uapi.UsbfsCommand.DisconnectClaim, { interface: 2, flags, driver: 'widget' });
+		assert.equal(await claim(uapi.UsbfsDisconnectClaimFlag.ExceptDriver), -Errno.EBUSY);
+		assert.equal(await claim(uapi.UsbfsDisconnectClaimFlag.IfDriver), 0);
 		assert.equal(events.at(-1), 'disconnect 1-1:1.2');
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_IOCTL, { ifno: 2, ioctl_code: uapi.USBDEVFS_CONNECT }), -Errno.EBUSY);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.Ioctl, { ifno: 2, ioctl_code: uapi.UsbfsCommand.Connect }), -Errno.EBUSY);
 
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_RELEASEINTERFACE, 2), 0);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_IOCTL, { ifno: 2, ioctl_code: uapi.USBDEVFS_CONNECT }), 1);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.ReleaseInterface, 2), 0);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.Ioctl, { ifno: 2, ioctl_code: uapi.UsbfsCommand.Connect }), 1);
 		assert.equal(events.at(-1), 'probe 1-1:1.2 yes true');
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_IOCTL, { ifno: 2, ioctl_code: uapi.USBDEVFS_DISCONNECT }), 0);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_IOCTL, { ifno: 2, ioctl_code: uapi.USBDEVFS_DISCONNECT }), -Errno.ENODATA);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.Ioctl, { ifno: 2, ioctl_code: uapi.UsbfsCommand.Disconnect }), 0);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.Ioctl, { ifno: 2, ioctl_code: uapi.UsbfsCommand.Disconnect }), -Errno.ENODATA);
 
 		await syscall(proc, 'close', fd);
 		assert.equal(device.opened, false);
@@ -373,7 +377,7 @@ suite('usbfs', () => {
 		assert.deepEqual([...region_of(closed.proc).subarray(0, 9)], [9, 2, 94, 0, 3, 1, 0, 0x80, 0]);
 		assert.deepEqual([...region_of(closed.proc).subarray(18, 25)], [7, 5, 0x81, 2, 64, 0, 0]);
 		assert.equal(await syscall(closed.proc, 'read', closed.fd, 1000, -1), 0);
-		assert.equal(await result_of(closed.proc, closed.fd, uapi.USBDEVFS_GET_CAPABILITIES), -Errno.EPERM);
+		assert.equal(await result_of(closed.proc, closed.fd, uapi.UsbfsCommand.GetCapabilities), -Errno.EPERM);
 
 		const { proc, fd } = await open();
 		assert.equal(await syscall(proc, 'read', fd, 1000, -1), 18 + 12 + 9);
@@ -408,7 +412,7 @@ suite('usbfs', () => {
 	test('claims', async () => {
 		const { proc, fd } = await open();
 		const other = await open();
-		const claim = (number: number) => result_of(proc, fd, uapi.USBDEVFS_CLAIMINTERFACE, number);
+		const claim = (number: number) => result_of(proc, fd, uapi.UsbfsCommand.ClaimInterface, number);
 
 		assert.equal(await claim(1), -Errno.EBUSY);
 		assert.equal(fs.existsSync(sys + '/1-1:1.1/driver'), false);
@@ -423,18 +427,18 @@ suite('usbfs', () => {
 				.pop(),
 			'usbfs'
 		);
-		assert.equal(await result_of(other.proc, other.fd, uapi.USBDEVFS_CLAIMINTERFACE, 0), -Errno.EBUSY);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_SETCONFIGURATION, 2), -Errno.EBUSY);
+		assert.equal(await result_of(other.proc, other.fd, uapi.UsbfsCommand.ClaimInterface, 0), -Errno.EBUSY);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.SetConfiguration, 2), -Errno.EBUSY);
 
 		await syscall(proc, 'close', fd);
-		assert.equal(await result_of(other.proc, other.fd, uapi.USBDEVFS_CLAIMINTERFACE, 0), 0);
+		assert.equal(await result_of(other.proc, other.fd, uapi.UsbfsCommand.ClaimInterface, 0), 0);
 		assert.deepEqual(device.log, ['open', 'claim 0', 'release 0', 'claim 0']);
-		assert.equal(await result_of(other.proc, other.fd, uapi.USBDEVFS_RELEASEINTERFACE, 0), 0);
+		assert.equal(await result_of(other.proc, other.fd, uapi.UsbfsCommand.ReleaseInterface, 0), 0);
 
 		device.busy = true;
-		assert.equal(await result_of(other.proc, other.fd, uapi.USBDEVFS_CLAIMINTERFACE, 0), -Errno.EBUSY);
+		assert.equal(await result_of(other.proc, other.fd, uapi.UsbfsCommand.ClaimInterface, 0), -Errno.EBUSY);
 		device.busy = false;
-		assert.equal(await result_of(other.proc, other.fd, uapi.USBDEVFS_SETCONFIGURATION, 2), 0);
+		assert.equal(await result_of(other.proc, other.fd, uapi.UsbfsCommand.SetConfiguration, 2), 0);
 		assert.ok(fs.existsSync(sys + '/1-1:2.0'));
 		other.proc.exit();
 	});
@@ -444,7 +448,7 @@ suite('usbfs', () => {
 		const listener = ({ action, path }: UEvent) => events.push(`${action} ${path}`);
 		uevent_listeners.add(listener);
 		const { proc, fd } = await open();
-		await result_of(proc, fd, uapi.USBDEVFS_CLAIMINTERFACE, 0);
+		await result_of(proc, fd, uapi.UsbfsCommand.ClaimInterface, 0);
 		await syscall(proc, 'close', fd);
 		uevent_listeners.delete(listener);
 		assert.deepEqual(events, []);
@@ -452,39 +456,39 @@ suite('usbfs', () => {
 
 	test('dropping privileges', async () => {
 		const { proc, fd } = await open();
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_DROP_PRIVILEGES, 1), 0);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_CLAIMINTERFACE, 2), -Errno.EACCES);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_CLAIMINTERFACE, 0), 0);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_IOCTL, { ifno: 0, ioctl_code: uapi.USBDEVFS_DISCONNECT }), -Errno.EACCES);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.DropPrivileges, 1), 0);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.ClaimInterface, 2), -Errno.EACCES);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.ClaimInterface, 0), 0);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.Ioctl, { ifno: 0, ioctl_code: uapi.UsbfsCommand.Disconnect }), -Errno.EACCES);
 	});
 
 	test('information', async () => {
 		const { proc, fd } = await open();
-		assert.equal((await ioctl(proc, fd, uapi.USBDEVFS_GET_CAPABILITIES)).answer, 0x01 | 0x04 | 0x10 | 0x40 | 0x80);
-		assert.equal((await ioctl<uapi.UsbfsConnectInfo>(proc, fd, uapi.USBDEVFS_CONNECTINFO)).answer.devnum, 2);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_GET_SPEED), 0);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_GETDRIVER, { interface: 0 }), -Errno.ENODATA);
+		assert.equal((await ioctl(proc, fd, uapi.UsbfsCommand.GetCapabilities)).answer, 0x01 | 0x04 | 0x10 | 0x40 | 0x80);
+		assert.equal((await ioctl<uapi.UsbfsConnectInfo>(proc, fd, uapi.UsbfsCommand.ConnectInfo)).answer.devnum, 2);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.GetSpeed), 0);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.GetDriver, { interface: 0 }), -Errno.ENODATA);
 
 		const { answer } = await ioctl<Uint8Array>(proc, fd, uapi.USBDEVFS_CONNINFO_EX(24));
 		assert.deepEqual([...answer], [24, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0]);
 		assert.equal((await ioctl<Uint8Array>(proc, fd, uapi.USBDEVFS_CONNINFO_EX(8))).answer.byteLength, 8);
 		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_CONNINFO_EX(2)), -Errno.EINVAL);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_RESETEP, 0x81), -Errno.ENOTTY);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.ResetEndpoint, 0x81), -Errno.ENOTTY);
 	});
 
 	test('control transfers', async () => {
 		const { proc, fd } = await open();
-		const { result, answer } = await ioctl<uapi.UsbfsResult>(proc, fd, uapi.USBDEVFS_CONTROL, vendor_in);
+		const { result, answer } = await ioctl<uapi.UsbfsResult>(proc, fd, uapi.UsbfsCommand.Control, vendor_in);
 		assert.equal(result, 3);
 		assert.deepEqual([...answer.data], [1, 2, 3]);
 
 		const shared = new Uint8Array(new SharedArrayBuffer(2)).fill(5);
 		const send = { ...vendor_in, bRequestType: 0x21, wIndex: 0, wLength: 2, data: shared };
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_CONTROL, send), 2);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.Control, send), 2);
 		assert.ok(device.claimed.has(0));
 		assert.equal(device.log.at(-1), 'control out interface 7 [5,5]');
 
-		const control = (changes: object) => result_of(proc, fd, uapi.USBDEVFS_CONTROL, { ...vendor_in, ...changes });
+		const control = (changes: object) => result_of(proc, fd, uapi.UsbfsCommand.Control, { ...vendor_in, ...changes });
 		assert.equal(await control({ bRequestType: 0xa1, wIndex: 1 }), -Errno.EBUSY);
 		assert.equal(await control({ bRequestType: 0x80, bRequest: 6, wValue: 0x300 }), -Errno.EPIPE);
 		assert.equal(await control({ bRequestType: 0x00, bRequest: 9, wLength: 0 }), -Errno.EPERM);
@@ -497,7 +501,7 @@ suite('usbfs', () => {
 	test('bulk transfers', async () => {
 		const { proc, fd } = await open();
 		const bulk = (ep: number, len: number, timeout = 0, data?: Uint8Array) =>
-			ioctl<uapi.UsbfsResult>(proc, fd, uapi.USBDEVFS_BULK, { ep, len, timeout, data });
+			ioctl<uapi.UsbfsResult>(proc, fd, uapi.UsbfsCommand.Bulk, { ep, len, timeout, data });
 
 		assert.equal((await bulk(0x02, 3, 0, new Uint8Array([1, 2, 3]))).result, 3);
 		assert.equal(device.log.at(-1), 'out 2 [1,2,3]');
@@ -505,7 +509,7 @@ suite('usbfs', () => {
 		assert.equal((await bulk(0x02, 1, 0, new Uint8Array([0xff]))).result, -Errno.EPIPE);
 		assert.equal((await bulk(0x09, 1)).result, -Errno.ENOENT);
 		assert.equal((await bulk(0x81, 17 * 1024 * 1024)).result, -Errno.ENOMEM);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_CLEAR_HALT, 0x02), 0);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.ClearHalt, 0x02), 0);
 		assert.equal(device.log.at(-1), 'clear out 2');
 
 		const reading = bulk(0x81, 64);
@@ -516,7 +520,7 @@ suite('usbfs', () => {
 
 	test('nothing is lost when a transfer times out', async () => {
 		const { proc, fd } = await open();
-		const bulk = (len: number, timeout = 0) => ioctl<uapi.UsbfsResult>(proc, fd, uapi.USBDEVFS_BULK, { ep: 0x81, len, timeout });
+		const bulk = (len: number, timeout = 0) => ioctl<uapi.UsbfsResult>(proc, fd, uapi.UsbfsCommand.Bulk, { ep: 0x81, len, timeout });
 
 		assert.equal((await bulk(128, 5)).result, -Errno.ETIMEDOUT);
 		assert.equal(device.pending.length, 1);
@@ -546,10 +550,10 @@ suite('usbfs', () => {
 		assert.ok(device.opened);
 		const { log } = device;
 		for (const [command, argument] of [
-			[uapi.USBDEVFS_CONTROL, vendor_in],
-			[uapi.USBDEVFS_CLAIMINTERFACE, 0],
-			[uapi.USBDEVFS_REAPURB],
-			[uapi.USBDEVFS_RESET],
+			[uapi.UsbfsCommand.Control, vendor_in],
+			[uapi.UsbfsCommand.ClaimInterface, 0],
+			[uapi.UsbfsCommand.ReapUrb],
+			[uapi.UsbfsCommand.Reset],
 		] as const)
 			assert.throws(() => (fs.ioctlSync as (...args: unknown[]) => unknown)(node, command, argument), { code: 'ENOTSUP' });
 		await setImmediate();
@@ -559,20 +563,20 @@ suite('usbfs', () => {
 
 	test('reset', async () => {
 		const { proc, fd } = await open();
-		await result_of(proc, fd, uapi.USBDEVFS_CLAIMINTERFACE, 0);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_RESET), 0);
+		await result_of(proc, fd, uapi.UsbfsCommand.ClaimInterface, 0);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.Reset), 0);
 		assert.deepEqual(device.log.slice(-2), ['release 0', 'reset']);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_CLAIMINTERFACE, 0), 0);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.ClaimInterface, 0), 0);
 	});
 
 	test('the root hub', async () => {
 		const { proc, fd } = await open(O_RDWR, '/dev/bus/usb/001/001');
 		const request = { bRequestType: 0x80, bRequest: 6, wIndex: 0x409, wLength: 255, timeout: 0 };
-		const { answer } = await ioctl<uapi.UsbfsResult>(proc, fd, uapi.USBDEVFS_CONTROL, { ...request, wValue: 0x302 });
+		const { answer } = await ioctl<uapi.UsbfsResult>(proc, fd, uapi.UsbfsCommand.Control, { ...request, wValue: 0x302 });
 		assert.equal(decodeUTF8(answer.data.subarray(2)).replaceAll('\0', ''), 'WebUSB Host Controller');
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_CONTROL, { ...request, wValue: 0x2900 }), -Errno.EPIPE);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_RESET), -Errno.EISDIR);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_CLAIMINTERFACE, 0), -Errno.EBUSY);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.Control, { ...request, wValue: 0x2900 }), -Errno.EPIPE);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.Reset), -Errno.EISDIR);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.ClaimInterface, 0), -Errno.EBUSY);
 	});
 });
 
@@ -582,9 +586,9 @@ suite('URBs', () => {
 
 	test('submit, poll and reap', async () => {
 		const { proc, fd } = await open();
-		for (const address of [1, 2]) assert.equal(await result_of(proc, fd, uapi.USBDEVFS_SUBMITURB, { ...input, address }), 0);
+		for (const address of [1, 2]) assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.SubmitUrb, { ...input, address }), 0);
 		assert.equal(await poll(proc, fd), 0);
-		assert.equal((await reap(proc, fd, uapi.USBDEVFS_REAPURBNDELAY)).result, -Errno.EAGAIN);
+		assert.equal((await reap(proc, fd, uapi.UsbfsCommand.ReapUrbNoDelay)).result, -Errno.EAGAIN);
 
 		// Reading descriptors has nothing to do with what is pending
 		assert.equal(await syscall(proc, 'read', fd, 18, 0), 18);
@@ -608,9 +612,9 @@ suite('URBs', () => {
 
 	test('discarding gives data to the ones that are left', async () => {
 		const { proc, fd } = await open();
-		for (const address of [1, 2]) await result_of(proc, fd, uapi.USBDEVFS_SUBMITURB, { ...input, address });
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_DISCARDURB, 1), 0);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_DISCARDURB, 1), -Errno.EINVAL);
+		for (const address of [1, 2]) await result_of(proc, fd, uapi.UsbfsCommand.SubmitUrb, { ...input, address });
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.DiscardUrb, 1), 0);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.DiscardUrb, 1), -Errno.EINVAL);
 		assert.deepEqual((({ address, status }) => [address, status])((await reap(proc, fd)).answer), [1, -Errno.ENOENT]);
 
 		device.push(1, [3]);
@@ -620,18 +624,18 @@ suite('URBs', () => {
 
 	test('flags and what is refused', async () => {
 		const { proc, fd } = await open();
-		const submit = (request: object) => result_of(proc, fd, uapi.USBDEVFS_SUBMITURB, request);
+		const submit = (request: object) => result_of(proc, fd, uapi.UsbfsCommand.SubmitUrb, request);
 
-		assert.equal(await submit({ ...input, flags: uapi.USBDEVFS_URB_SHORT_NOT_OK }), 0);
+		assert.equal(await submit({ ...input, flags: uapi.UsbfsUrbFlag.ShortNotOk }), 0);
 		device.push(1, [1]);
 		assert.equal((await reap(proc, fd)).answer.status, -Errno.EREMOTEIO);
 
-		const full = { address: 3, type: UsbfsUrbType.Bulk, endpoint: 2, buffer: new Uint8Array(64), flags: uapi.USBDEVFS_URB_ZERO_PACKET };
+		const full = { address: 3, type: UsbfsUrbType.Bulk, endpoint: 2, buffer: new Uint8Array(64), flags: uapi.UsbfsUrbFlag.ZeroPacket };
 		assert.equal(await submit(full), 0);
 		assert.equal((await reap(proc, fd)).answer.actual_length, 64);
 		assert.equal(device.log.at(-1), 'out 2 []');
 
-		assert.equal(await submit({ ...input, flags: uapi.USBDEVFS_URB_BULK_CONTINUATION }), -Errno.EINVAL);
+		assert.equal(await submit({ ...input, flags: uapi.UsbfsUrbFlag.BulkContinuation }), -Errno.EINVAL);
 		assert.equal(await submit({ ...input, type: 9 }), -Errno.EINVAL);
 		assert.equal(await submit({ ...input, type: UsbfsUrbType.Interrupt }), -Errno.EINVAL);
 		assert.equal(await submit({ ...input, endpoint: 0x8a }), -Errno.ENOENT);
@@ -644,9 +648,9 @@ suite('URBs', () => {
 		const { proc, fd } = await open();
 		const size = 9 * 1024 * 1024;
 		for (let round = 0; round < 3; round++) {
-			assert.equal(await result_of(proc, fd, uapi.USBDEVFS_SUBMITURB, { ...input, buffer_length: size }), 0);
-			assert.equal(await result_of(proc, fd, uapi.USBDEVFS_SUBMITURB, { ...input, buffer_length: size }), -Errno.ENOMEM);
-			await result_of(proc, fd, uapi.USBDEVFS_DISCARDURB, 1);
+			assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.SubmitUrb, { ...input, buffer_length: size }), 0);
+			assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.SubmitUrb, { ...input, buffer_length: size }), -Errno.ENOMEM);
+			await result_of(proc, fd, uapi.UsbfsCommand.DiscardUrb, 1);
 			await reap(proc, fd);
 		}
 	});
@@ -654,17 +658,23 @@ suite('URBs', () => {
 	test('control and isochronous transfers', async () => {
 		const { proc, fd } = await open();
 		const setup = new Uint8Array([0xc0, 7, 1, 0, 2, 0, 8, 0]);
-		await result_of(proc, fd, uapi.USBDEVFS_SUBMITURB, { address: 1, type: UsbfsUrbType.Control, endpoint: 0, buffer: setup, buffer_length: 16 });
+		await result_of(proc, fd, uapi.UsbfsCommand.SubmitUrb, {
+			address: 1,
+			type: UsbfsUrbType.Control,
+			endpoint: 0,
+			buffer: setup,
+			buffer_length: 16,
+		});
 		assert.deepEqual([...(await reap(proc, fd)).answer.data], [1, 2, 3]);
 
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_SETINTERFACE, { interface: 0, altsetting: 9 }), -Errno.EINVAL);
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_SETINTERFACE, { interface: 0, altsetting: 1 }), 0);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.SetInterface, { interface: 0, altsetting: 9 }), -Errno.EINVAL);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.SetInterface, { interface: 0, altsetting: 1 }), 0);
 		assert.equal(read(sys + '/1-1:1.0/bAlternateSetting'), ' 1\n');
 		assert.ok(fs.existsSync(sys + '/1-1:1.0/ep_84'));
 		assert.equal(fs.existsSync(sys + '/1-1:1.0/ep_81') || fs.existsSync(sys + '/1-1:1.0/interface'), false);
 
-		const packets = { address: 5, type: UsbfsUrbType.Isochronous, packets: [4, 4], flags: uapi.USBDEVFS_URB_ISO_ASAP };
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_SUBMITURB, { ...packets, endpoint: 0x84 }), 0);
+		const packets = { address: 5, type: UsbfsUrbType.Isochronous, packets: [4, 4], flags: uapi.UsbfsUrbFlag.IsoAsap };
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.SubmitUrb, { ...packets, endpoint: 0x84 }), 0);
 		const { answer } = await reap(proc, fd);
 		assert.deepEqual([...answer.data], [1, 0, 0, 0, 2, 2, 0, 0]);
 		assert.deepEqual(answer.packets, [
@@ -673,7 +683,7 @@ suite('URBs', () => {
 		]);
 		assert.deepEqual([answer.status, answer.actual_length, answer.error_count], [0, 3, 1]);
 
-		await result_of(proc, fd, uapi.USBDEVFS_SUBMITURB, { ...packets, endpoint: 0x04, buffer: new Uint8Array(8).fill(1) });
+		await result_of(proc, fd, uapi.UsbfsCommand.SubmitUrb, { ...packets, endpoint: 0x04, buffer: new Uint8Array(8).fill(1) });
 		assert.equal((await reap(proc, fd)).answer.actual_length, 8);
 
 		await syscall(proc, 'close', fd);
@@ -682,13 +692,13 @@ suite('URBs', () => {
 
 	test('an interface with one setting', async () => {
 		const { proc, fd } = await open();
-		assert.equal(await result_of(proc, fd, uapi.USBDEVFS_SETINTERFACE, { interface: 2, altsetting: 0 }), 0);
+		assert.equal(await result_of(proc, fd, uapi.UsbfsCommand.SetInterface, { interface: 2, altsetting: 0 }), 0);
 		assert.equal(device.log.at(-1), 'clear in 6');
 	});
 
 	test('closing cancels what is pending', async () => {
 		const { proc, fd } = await open();
-		await result_of(proc, fd, uapi.USBDEVFS_SUBMITURB, input);
+		await result_of(proc, fd, uapi.UsbfsCommand.SubmitUrb, input);
 		const reaping = reap(proc, fd);
 		await setImmediate();
 		await syscall(proc, 'close', fd);
@@ -698,26 +708,26 @@ suite('URBs', () => {
 
 	test('two readers', async () => {
 		const first = await open();
-		await result_of(first.proc, first.fd, uapi.USBDEVFS_SUBMITURB, input);
+		await result_of(first.proc, first.fd, uapi.UsbfsCommand.SubmitUrb, input);
 		const child = make_process({ parent: first.proc });
 		const reaping = [reap(first.proc, first.fd), reap(child, first.fd)];
 		await setImmediate();
 		device.push(1, [1]);
 		assert.equal((await reaping[0]).answer.data[0], 1);
 
-		await result_of(first.proc, first.fd, uapi.USBDEVFS_SUBMITURB, input);
+		await result_of(first.proc, first.fd, uapi.UsbfsCommand.SubmitUrb, input);
 		device.push(1, [2]);
 		assert.equal((await reaping[1]).answer.data[0], 2);
 
 		const other = await open();
-		assert.equal((await reap(other.proc, other.fd, uapi.USBDEVFS_REAPURBNDELAY)).result, -Errno.EAGAIN);
+		assert.equal((await reap(other.proc, other.fd, uapi.UsbfsCommand.ReapUrbNoDelay)).result, -Errno.EAGAIN);
 		child.exit();
 	});
 
 	test('a signal does not take a transfer with it', async () => {
 		const { proc, fd } = await open();
 		proc.catch_signal(Signal.USR1);
-		await result_of(proc, fd, uapi.USBDEVFS_SUBMITURB, input);
+		await result_of(proc, fd, uapi.UsbfsCommand.SubmitUrb, input);
 		const reaping = reap(proc, fd);
 		await setImmediate();
 		proc.kill(Signal.USR1);
@@ -727,7 +737,7 @@ suite('URBs', () => {
 
 		const signals: number[] = [];
 		proc.sig_action(Signal.USR2, (name, signal) => signals.push(signal));
-		await result_of(proc, fd, uapi.USBDEVFS_SUBMITURB, { ...input, signr: Signal.USR2 });
+		await result_of(proc, fd, uapi.UsbfsCommand.SubmitUrb, { ...input, signr: Signal.USR2 });
 		device.push(1, [6]);
 		await setImmediate();
 		assert.deepEqual(signals, [Signal.USR2]);
@@ -737,11 +747,11 @@ suite('URBs', () => {
 		const { proc, fd } = await open();
 		const signals: number[] = [];
 		proc.sig_action(Signal.USR2, (name, signal) => signals.push(signal));
-		await result_of(proc, fd, uapi.USBDEVFS_DISCSIGNAL, { signr: Signal.USR2 });
-		for (const address of [1, 2]) await result_of(proc, fd, uapi.USBDEVFS_SUBMITURB, { ...input, address });
+		await result_of(proc, fd, uapi.UsbfsCommand.DisconnectSignal, { signr: Signal.USR2 });
+		for (const address of [1, 2]) await result_of(proc, fd, uapi.UsbfsCommand.SubmitUrb, { ...input, address });
 
 		const reaping = reap(proc, fd);
-		const waiting = result_of(proc, fd, uapi.USBDEVFS_BULK, { ep: 0x86, len: 64, timeout: 0 });
+		const waiting = result_of(proc, fd, uapi.UsbfsCommand.Bulk, { ep: 0x86, len: 64, timeout: 0 });
 		await setTimeout(5);
 		usb.unplug(device);
 
@@ -752,7 +762,7 @@ suite('URBs', () => {
 		assert.equal(new Uint16Array(region_of(proc).buffer)[0], EPOLLOUT | EPOLLHUP | EPOLLERR);
 		assert.equal((await reap(proc, fd)).answer.address, 2);
 		assert.equal((await reap(proc, fd)).result, -Errno.ENODEV);
-		assert.equal((await reap(proc, fd, uapi.USBDEVFS_REAPURBNDELAY)).result, -Errno.ENODEV);
+		assert.equal((await reap(proc, fd, uapi.UsbfsCommand.ReapUrbNoDelay)).result, -Errno.ENODEV);
 		assert.equal(await syscall(proc, 'read', fd, 1, 0), -Errno.ENODEV);
 		assert.equal(await syscall(proc, 'close', fd), 0);
 
@@ -785,11 +795,11 @@ suite('Programs with pointers', () => {
 		const memory = make_memory();
 		memory.write(16, new Uint8Array([0xc0, 7, 1, 0, 2, 0, 8, 0]));
 		memory.write(24, words(1000, 100));
-		assert.equal(await guest_ioctl(proc, fd, uapi.USBDEVFS_CONTROL, 16, memory), 3);
+		assert.equal(await guest_ioctl(proc, fd, uapi.UsbfsCommand.Control, 16, memory), 3);
 		assert.deepEqual([...memory.read(100, 4)], [1, 2, 3, 0]);
 
 		memory.write(32, words(0x02, 3, 0, 100));
-		assert.equal(await guest_ioctl(proc, fd, uapi.USBDEVFS_BULK, 32, memory), 3);
+		assert.equal(await guest_ioctl(proc, fd, uapi.UsbfsCommand.Bulk, 32, memory), 3);
 		assert.equal(device.log.at(-1), 'out 2 [1,2,3]');
 	});
 
@@ -799,35 +809,35 @@ suite('Programs with pointers', () => {
 		const urb = 64;
 		memory.write(urb, new Uint8Array([UsbfsUrbType.Bulk, 0x81]));
 		memory.write(urb + 4, words(-1, 0, 200, 64, -1, 0, 0, -1, 0, 77));
-		assert.equal(await guest_ioctl(proc, fd, uapi.USBDEVFS_SUBMITURB, urb, memory), 0);
+		assert.equal(await guest_ioctl(proc, fd, uapi.UsbfsCommand.SubmitUrb, urb, memory), 0);
 		device.push(1, [8, 9]);
-		assert.equal(await guest_ioctl(proc, fd, uapi.USBDEVFS_REAPURB, 16, memory), 0);
+		assert.equal(await guest_ioctl(proc, fd, uapi.UsbfsCommand.ReapUrb, 16, memory), 0);
 		assert.deepEqual([...memory.read(16, 4)], [...words(urb)]);
 		assert.deepEqual([...memory.read(200, 3)], [8, 9, 0]);
 		assert.deepEqual(memory.read(urb + 4, 40), words(0, 0, 200, 64, 2, 0, 0, 0, 0, 77));
 
-		assert.equal(await guest_ioctl(proc, fd, uapi.USBDEVFS_SUBMITURB, urb, memory), 0);
-		assert.equal(await guest_ioctl(proc, fd, uapi.USBDEVFS_DISCARDURB, urb, memory), 0);
-		assert.equal(await guest_ioctl(proc, fd, uapi.USBDEVFS_REAPURBNDELAY, 16, memory), 0);
+		assert.equal(await guest_ioctl(proc, fd, uapi.UsbfsCommand.SubmitUrb, urb, memory), 0);
+		assert.equal(await guest_ioctl(proc, fd, uapi.UsbfsCommand.DiscardUrb, urb, memory), 0);
+		assert.equal(await guest_ioctl(proc, fd, uapi.UsbfsCommand.ReapUrbNoDelay, 16, memory), 0);
 		assert.deepEqual(memory.read(urb + 4, 4), words(-Errno.ENOENT));
 	});
 
 	test('isochronous and control URBs', async () => {
 		const { proc, fd } = await open();
-		await result_of(proc, fd, uapi.USBDEVFS_SETINTERFACE, { interface: 0, altsetting: 1 });
+		await result_of(proc, fd, uapi.UsbfsCommand.SetInterface, { interface: 0, altsetting: 1 });
 		const memory = make_memory();
 		memory.write(64, new Uint8Array([UsbfsUrbType.Isochronous, 0x84]));
 		memory.write(68, words(0, 0, 200, 8, 0, 0, 2, 0, 0, 0, 4, -1, -1, 4, -1, -1));
-		assert.equal(await guest_ioctl(proc, fd, uapi.USBDEVFS_SUBMITURB, 64, memory), 0);
-		assert.equal(await guest_ioctl(proc, fd, uapi.USBDEVFS_REAPURB, 16, memory), 0);
+		assert.equal(await guest_ioctl(proc, fd, uapi.UsbfsCommand.SubmitUrb, 64, memory), 0);
+		assert.equal(await guest_ioctl(proc, fd, uapi.UsbfsCommand.ReapUrb, 16, memory), 0);
 		assert.deepEqual(memory.read(108, 24), words(4, 1, 0, 4, 2, -Errno.EOVERFLOW));
 		assert.deepEqual([...memory.read(200, 8)], [1, 0, 0, 0, 2, 2, 0, 0]);
 
 		memory.write(64, new Uint8Array([UsbfsUrbType.Control, 0]));
 		memory.write(68, words(0, 0, 300, 16, 0, 0, 0, 0, 0, 0));
 		memory.write(300, new Uint8Array([0xc0, 7, 1, 0, 2, 0, 8, 0]));
-		assert.equal(await guest_ioctl(proc, fd, uapi.USBDEVFS_SUBMITURB, 64, memory), 0);
-		assert.equal(await guest_ioctl(proc, fd, uapi.USBDEVFS_REAPURB, 16, memory), 0);
+		assert.equal(await guest_ioctl(proc, fd, uapi.UsbfsCommand.SubmitUrb, 64, memory), 0);
+		assert.equal(await guest_ioctl(proc, fd, uapi.UsbfsCommand.ReapUrb, 16, memory), 0);
 		assert.deepEqual([...memory.read(300, 12)], [0xc0, 7, 1, 0, 2, 0, 8, 0, 1, 2, 3, 0]);
 	});
 });

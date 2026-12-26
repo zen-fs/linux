@@ -160,19 +160,19 @@ function find_endpoint_interface(udev: UsbDevice, address: number): number {
  * @returns nothing when it isn't about one
  */
 function control_interface(udev: UsbDevice, { bRequestType, bRequest, wIndex }: UsbControlSetup): number | undefined {
-	if ((bRequestType & uapi.USB_TYPE_MASK) == uapi.USB_TYPE_VENDOR) return;
+	if (((bRequestType & uapi.USB_TYPE_MASK) as uapi.UsbRequestType) == uapi.UsbRequestType.Vendor) return;
 
 	// Anyone can ask a printer for its device ID
 	if (bRequestType == 0xa1 && !bRequest) {
 		const setting = udev.find_interface(wIndex >> 8)?.find_altsetting(wIndex & 0xff);
-		if (setting?.bInterfaceClass == uapi.USB_CLASS_PRINTER) return;
+		if (setting?.bInterfaceClass == uapi.UsbClass.Printer) return;
 	}
 
 	const index = wIndex & 0xff;
-	switch (bRequestType & uapi.USB_RECIP_MASK) {
-		case uapi.USB_RECIP_INTERFACE:
+	switch ((bRequestType & uapi.USB_RECIP_MASK) as uapi.UsbRecipient) {
+		case uapi.UsbRecipient.Interface:
 			return index;
-		case uapi.USB_RECIP_ENDPOINT:
+		case uapi.UsbRecipient.Endpoint:
 			if (!(index & ~uapi.USB_DIR_IN)) return;
 			// Some programs get the direction wrong
 			return find_endpoint_interface(udev, usb_endpoint_interface(udev, index) ? index : index ^ uapi.USB_DIR_IN);
@@ -225,11 +225,11 @@ async function do_bulk({ nowait }: DeviceIoctlContext, state: UsbDeviceState, { 
 	});
 }
 
-const urb_flags = uapi.USBDEVFS_URB_SHORT_NOT_OK | uapi.USBDEVFS_URB_NO_FSBR | uapi.USBDEVFS_URB_ZERO_PACKET | uapi.USBDEVFS_URB_NO_INTERRUPT;
+const urb_flags = uapi.UsbfsUrbFlag.ShortNotOk | uapi.UsbfsUrbFlag.NoFsbr | uapi.UsbfsUrbFlag.ZeroPacket | uapi.UsbfsUrbFlag.NoInterrupt;
 
 /** The interface a transfer needs, after checking what can be checked about it already */
 function urb_interface(udev: UsbDevice, { type, endpoint, flags = 0, packets = [] }: UsbfsUrbRequest, setup?: UsbControlSetup): number | undefined {
-	const allowed_flags = type == UsbfsUrbType.Isochronous ? urb_flags | uapi.USBDEVFS_URB_ISO_ASAP : urb_flags;
+	const allowed_flags = type == UsbfsUrbType.Isochronous ? urb_flags | uapi.UsbfsUrbFlag.IsoAsap : urb_flags;
 	if (flags & ~allowed_flags) throw withErrno('EINVAL');
 	if (setup) return control_interface(udev, setup);
 
@@ -309,8 +309,8 @@ function start_urb(
 			length,
 			packets,
 			data: endpoint & uapi.USB_DIR_IN ? undefined : data_to_send(setup ? buffer?.subarray(setupLength) : buffer, length),
-			short_not_ok: !!(flags & uapi.USBDEVFS_URB_SHORT_NOT_OK),
-			zero_packet: !!(flags & uapi.USBDEVFS_URB_ZERO_PACKET),
+			short_not_ok: !!(flags & uapi.UsbfsUrbFlag.ShortNotOk),
+			zero_packet: !!(flags & uapi.UsbfsUrbFlag.ZeroPacket),
 			complete,
 		});
 
@@ -388,11 +388,11 @@ async function interface_ioctl(state: UsbDeviceState, { ifno, ioctl_code, data }
 	const { driver } = usb_interface;
 
 	switch (ioctl_code) {
-		case uapi.USBDEVFS_DISCONNECT:
+		case uapi.UsbfsCommand.Disconnect:
 			if (!driver) throw withErrno('ENODATA');
 			await usb_driver_release_interface(driver, usb_interface);
 			return answer;
-		case uapi.USBDEVFS_CONNECT:
+		case uapi.UsbfsCommand.Connect:
 			if (driver) throw withErrno('EBUSY');
 			usb_interface.attach();
 			await wait_for_device(usb_interface);
@@ -413,8 +413,8 @@ async function disconnect_claim(state: UsbDeviceState, claim: UsbfsDisconnectCla
 	const { driver } = usb_interface;
 	if (driver) {
 		if (state.privileges_dropped) throw withErrno('EACCES');
-		if (claim.flags & uapi.USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER && claim.driver != driver.name) throw withErrno('EBUSY');
-		if (claim.flags & uapi.USBDEVFS_DISCONNECT_CLAIM_EXCEPT_DRIVER && claim.driver == driver.name) throw withErrno('EBUSY');
+		if (claim.flags & uapi.UsbfsDisconnectClaimFlag.IfDriver && claim.driver != driver.name) throw withErrno('EBUSY');
+		if (claim.flags & uapi.UsbfsDisconnectClaimFlag.ExceptDriver && claim.driver == driver.name) throw withErrno('EBUSY');
 		await usb_driver_release_interface(driver, usb_interface);
 	}
 
@@ -436,11 +436,11 @@ async function reset_device(state: UsbDeviceState): Promise<void> {
 }
 
 const capabilities =
-	uapi.USBDEVFS_CAP_ZERO_PACKET |
-	uapi.USBDEVFS_CAP_NO_PACKET_SIZE_LIM |
-	uapi.USBDEVFS_CAP_REAP_AFTER_DISCONNECT |
-	uapi.USBDEVFS_CAP_DROP_PRIVILEGES |
-	uapi.USBDEVFS_CAP_CONNINFO_EX;
+	uapi.UsbfsCapability.ZeroPacket |
+	uapi.UsbfsCapability.NoPacketSizeLimit |
+	uapi.UsbfsCapability.ReapAfterDisconnect |
+	uapi.UsbfsCapability.DropPrivileges |
+	uapi.UsbfsCapability.ConnectInfoEx;
 
 function assert_writable({ flags }: UsbFile): void {
 	if (!(flags & (O_WRONLY | O_RDWR))) throw withErrno('EPERM');
@@ -467,56 +467,56 @@ function exclusive<Argument>(run: (state: UsbDeviceState, argument: Argument) =>
 }
 
 const usbdev_ioctls: Record<number, DeviceIoctl<UsbDeviceState>> = {
-	[uapi.USBDEVFS_CONTROL]: connected(do_control),
-	[uapi.USBDEVFS_BULK]: connected(do_bulk),
-	[uapi.USBDEVFS_SUBMITURB]: connected(submit_urb),
-	[uapi.USBDEVFS_DISCARDURB]: connected<number>((context, { pending }, address) => {
+	[uapi.UsbfsCommand.Control]: connected(do_control),
+	[uapi.UsbfsCommand.Bulk]: connected(do_bulk),
+	[uapi.UsbfsCommand.SubmitUrb]: connected(submit_urb),
+	[uapi.UsbfsCommand.DiscardUrb]: connected<number>((context, { pending }, address) => {
 		const found = [...pending].find(urb => urb.address === address);
 		if (!found) throw withErrno('EINVAL');
 		usb_kill_urb(found.urb);
 	}),
 	// What is done can still be picked up once the device is gone
-	[uapi.USBDEVFS_REAPURB](context, file) {
+	[uapi.UsbfsCommand.ReapUrb](context, file) {
 		assert_writable(file);
 		return wait_and_reap(context, file.private_data);
 	},
-	[uapi.USBDEVFS_REAPURBNDELAY](context, file) {
+	[uapi.UsbfsCommand.ReapUrbNoDelay](context, file) {
 		assert_writable(file);
 		const reaped = reap(file.private_data);
 		if (!reaped) throw withErrno(is_connected(file.private_data) ? 'EAGAIN' : 'ENODEV');
 		return reaped;
 	},
-	[uapi.USBDEVFS_CLAIMINTERFACE]: exclusive(claim_interface),
-	[uapi.USBDEVFS_RELEASEINTERFACE]: exclusive(release_interface),
-	[uapi.USBDEVFS_SETINTERFACE]: exclusive<UsbfsSetInterface>(async (state, { interface: number, altsetting }) => {
+	[uapi.UsbfsCommand.ClaimInterface]: exclusive(claim_interface),
+	[uapi.UsbfsCommand.ReleaseInterface]: exclusive(release_interface),
+	[uapi.UsbfsCommand.SetInterface]: exclusive<UsbfsSetInterface>(async (state, { interface: number, altsetting }) => {
 		if (!state.udev.configuration) throw withErrno('EHOSTUNREACH');
 		await claim_interface(state, number);
 		kill_pending(state, number);
 		await usb_set_interface(state.udev.find_interface(number)!, altsetting);
 	}),
-	[uapi.USBDEVFS_SETCONFIGURATION]: exclusive(set_configuration),
-	[uapi.USBDEVFS_CLEAR_HALT]: exclusive<number>(async (state, address) => {
+	[uapi.UsbfsCommand.SetConfiguration]: exclusive(set_configuration),
+	[uapi.UsbfsCommand.ClearHalt]: exclusive<number>(async (state, address) => {
 		await claim_interface(state, find_endpoint_interface(state.udev, address));
 		await state.udev.operations.clear_halt(state.udev, address);
 	}),
-	[uapi.USBDEVFS_RESET]: exclusive(reset_device),
-	[uapi.USBDEVFS_IOCTL]: exclusive(interface_ioctl),
-	[uapi.USBDEVFS_DISCONNECT_CLAIM]: exclusive(disconnect_claim),
-	[uapi.USBDEVFS_GETDRIVER]: connected<UsbfsGetDriver>((context, { udev }, { interface: number }) => {
+	[uapi.UsbfsCommand.Reset]: exclusive(reset_device),
+	[uapi.UsbfsCommand.Ioctl]: exclusive(interface_ioctl),
+	[uapi.UsbfsCommand.DisconnectClaim]: exclusive(disconnect_claim),
+	[uapi.UsbfsCommand.GetDriver]: connected<UsbfsGetDriver>((context, { udev }, { interface: number }) => {
 		const driver = udev.find_interface(number)?.driver;
 		if (!driver) throw withErrno('ENODATA');
 		return { interface: number, driver: driver.name };
 	}),
-	[uapi.USBDEVFS_CONNECTINFO]: connected((context, { udev }): Pick<UsbfsConnectInfo, 'devnum' | 'slow'> => ({ devnum: udev.devnum, slow: 0 })),
+	[uapi.UsbfsCommand.ConnectInfo]: connected((context, { udev }): Pick<UsbfsConnectInfo, 'devnum' | 'slow'> => ({ devnum: udev.devnum, slow: 0 })),
 	[uapi.USBDEVFS_CONNINFO_EX(0)]: connected(connect_info_ex),
-	[uapi.USBDEVFS_GET_CAPABILITIES]: connected(() => capabilities),
+	[uapi.UsbfsCommand.GetCapabilities]: connected(() => capabilities),
 	// `USB_SPEED_UNKNOWN`
-	[uapi.USBDEVFS_GET_SPEED]: connected(() => 0),
-	[uapi.USBDEVFS_DROP_PRIVILEGES]: connected<number>((context, state, mask) => {
+	[uapi.UsbfsCommand.GetSpeed]: connected(() => 0),
+	[uapi.UsbfsCommand.DropPrivileges]: connected<number>((context, state, mask) => {
 		state.allowed_interfaces &= mask;
 		state.privileges_dropped = true;
 	}),
-	[uapi.USBDEVFS_DISCSIGNAL]: connected<UsbfsDisconnectSignal>(({ process }, state, { signr }) => {
+	[uapi.UsbfsCommand.DisconnectSignal]: connected<UsbfsDisconnectSignal>(({ process }, state, { signr }) => {
 		if (signr && !(signr in Signal)) throw withErrno('EINVAL');
 		state.disconnect_signal = signr && process ? { signal: signr, process } : undefined;
 	}),

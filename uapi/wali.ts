@@ -2,7 +2,7 @@
 import { Errno } from 'kerium';
 import { struct, types as t } from 'memium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
-import { capabilityVersion, CapData, CapHeader, F_GETLK, F_SETLK, F_SETLKW } from './abi.js';
+import { capabilityVersion, CapData, CapHeader, FcntlCommand } from './abi.js';
 import type { Syscalls } from './abi.js';
 import './asound.js';
 import './hidraw.js';
@@ -250,7 +250,7 @@ export const wali = {
 	SYS_dup2: (from: number, to: number) => sys('dup2', from, to),
 	SYS_fcntl: (fd: number, command: number, arg: number) => {
 		// There are no file locks, so nothing is ever in the way of one
-		if (command == F_GETLK || command == F_SETLK || command == F_SETLKW) return 0n;
+		if (command == FcntlCommand.GetLock || command == FcntlCommand.SetLock || command == FcntlCommand.SetLockWait) return 0n;
 		return sys('fcntl', fd, command, arg);
 	},
 	SYS_ioctl: (fd: number, request: number, ptr: number) => {

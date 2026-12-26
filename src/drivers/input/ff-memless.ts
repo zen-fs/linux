@@ -4,7 +4,7 @@
  * @see `<linux>/drivers/input/ff-memless.c`
  */
 import type { FfEffect, FfEnvelope } from '@zenfs/linux/uapi/input';
-import { FF_GAIN, FF_PERIODIC, FF_SINE, FF_SQUARE, FF_TRIANGLE } from '@zenfs/linux/uapi/input';
+import { ForceFeedback } from '@zenfs/linux/uapi/input';
 import { input_ff_create, type FfOperations } from './ff-core.js';
 import type { InputDev } from './input.js';
 
@@ -196,6 +196,7 @@ class MemlessDevice implements FfOperations {
  * @param play turn the motors on or off, until this is called again
  */
 export function input_ff_create_memless(dev: InputDev, play: (magnitude: RumbleMagnitude) => void): void {
-	for (const code of [FF_GAIN, FF_PERIODIC, FF_SINE, FF_TRIANGLE, FF_SQUARE]) dev.ffbit.set(code);
+	for (const code of [ForceFeedback.Gain, ForceFeedback.Periodic, ForceFeedback.Sine, ForceFeedback.Triangle, ForceFeedback.Square])
+		dev.ffbit.set(code);
 	input_ff_create(dev, max_effects, new MemlessDevice(play));
 }

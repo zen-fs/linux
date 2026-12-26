@@ -8,9 +8,12 @@ import { wait_event_any } from '../../wait.js';
 import type { Socket } from '../socket.js';
 
 /** Which ways a socket has been shut down, i.e. `RCV_SHUTDOWN` and `SEND_SHUTDOWN` */
-export const RCV_SHUTDOWN = 1,
-	SEND_SHUTDOWN = 2,
-	SHUTDOWN_MASK = 3;
+export enum ShutdownFlag {
+	Receive = 1,
+	Send = 2,
+}
+
+export const SHUTDOWN_MASK = 3;
 
 /** The default and the most that can be asked for, i.e. `sysctl_rmem_max` and `sysctl_wmem_max` */
 const bufferMax = 212992;
@@ -97,13 +100,13 @@ export async function skb_recv_datagram(sk: Sock, flags: number, proc?: Process)
 
 	const arrived = (): boolean => {
 		sk.throw_error();
-		packet = flags & abi.MSG_PEEK ? sk.receive_queue[0] : sk.receive_queue.shift();
-		if (packet || sk.shutdown & RCV_SHUTDOWN) return true;
+		packet = flags & abi.MessageFlag.Peek ? sk.receive_queue[0] : sk.receive_queue.shift();
+		if (packet || sk.shutdown & ShutdownFlag.Receive) return true;
 		if (!sk.connected) throw withErrno('ENOTCONN');
 		return false;
 	};
 
-	if (await wait_event_any([sk.wait], arrived, proc, flags & abi.MSG_DONTWAIT ? 0 : sk.rcvtimeo)) return packet;
+	if (await wait_event_any([sk.wait], arrived, proc, flags & abi.MessageFlag.DontWait ? 0 : sk.rcvtimeo)) return packet;
 	throw withErrno('EAGAIN');
 }
 
@@ -127,30 +130,30 @@ function read_timeout(value: Uint8Array): number {
 }
 
 /** Get an option at the `SOL_SOCKET` level */
-export function sk_getsockopt(sk: Sock, option: number): Uint8Array {
+export function sk_getsockopt(sk: Sock, option: abi.SocketOption): Uint8Array {
 	switch (option) {
-		case abi.SO_REUSEADDR:
+		case abi.SocketOption.ReuseAddress:
 			return int_bytes(Number(sk.reuse));
-		case abi.SO_TYPE:
+		case abi.SocketOption.Type:
 			return int_bytes(sk.type);
-		case abi.SO_PROTOCOL:
+		case abi.SocketOption.Protocol:
 			return int_bytes(sk.protocol);
-		case abi.SO_DOMAIN:
+		case abi.SocketOption.Domain:
 			return int_bytes(sk.family);
-		case abi.SO_ERROR: {
+		case abi.SocketOption.Error: {
 			const errno = sk.error?.errno ?? 0;
 			sk.error = undefined;
 			return int_bytes(errno);
 		}
-		case abi.SO_SNDBUF:
+		case abi.SocketOption.SendBuffer:
 			return int_bytes(sk.sndbuf);
-		case abi.SO_RCVBUF:
+		case abi.SocketOption.ReceiveBuffer:
 			return int_bytes(sk.rcvbuf);
-		case abi.SO_SNDTIMEO_OLD:
-		case abi.SO_SNDTIMEO_NEW:
+		case abi.SocketOption.SendTimeoutOld:
+		case abi.SocketOption.SendTimeoutNew:
 			return timeout_bytes(sk.sndtimeo);
-		case abi.SO_RCVTIMEO_OLD:
-		case abi.SO_RCVTIMEO_NEW:
+		case abi.SocketOption.ReceiveTimeoutOld:
+		case abi.SocketOption.ReceiveTimeoutNew:
 			return timeout_bytes(sk.rcvtimeo);
 		default:
 			throw withErrno('ENOPROTOOPT');
@@ -158,28 +161,28 @@ export function sk_getsockopt(sk: Sock, option: number): Uint8Array {
 }
 
 /** Set an option at the `SOL_SOCKET` level */
-export function sk_setsockopt(sk: Sock, option: number, value: Uint8Array): void {
+export function sk_setsockopt(sk: Sock, option: abi.SocketOption, value: Uint8Array): void {
 	if (value.byteLength < 4) throw withErrno('EINVAL');
 	const [int] = new Int32Array(value.slice(0, 4).buffer);
 
 	switch (option) {
-		case abi.SO_REUSEADDR:
+		case abi.SocketOption.ReuseAddress:
 			sk.reuse = !!int;
 			break;
 		// The size counts twice to make up for overhead, and one that is negative is as big as it can be
-		case abi.SO_SNDBUF:
+		case abi.SocketOption.SendBuffer:
 			sk.sndbuf = Math.max(Math.min(int >>> 0, bufferMax) * 2, minSendBuffer);
 			sk.wait.wake_up();
 			break;
-		case abi.SO_RCVBUF:
+		case abi.SocketOption.ReceiveBuffer:
 			sk.rcvbuf = Math.max(Math.min(int >>> 0, bufferMax) * 2, minReceiveBuffer);
 			break;
-		case abi.SO_SNDTIMEO_OLD:
-		case abi.SO_SNDTIMEO_NEW:
+		case abi.SocketOption.SendTimeoutOld:
+		case abi.SocketOption.SendTimeoutNew:
 			sk.sndtimeo = read_timeout(value);
 			break;
-		case abi.SO_RCVTIMEO_OLD:
-		case abi.SO_RCVTIMEO_NEW:
+		case abi.SocketOption.ReceiveTimeoutOld:
+		case abi.SocketOption.ReceiveTimeoutNew:
 			sk.rcvtimeo = read_timeout(value);
 			break;
 		default:

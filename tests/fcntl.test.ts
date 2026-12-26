@@ -23,13 +23,13 @@ async function make_pipe(proc: Process, flags: number = 0): Promise<[number, num
 
 test('duplicating uses the first free descriptor from the argument on', async () => {
 	const proc = make_process();
-	assert.equal(await fcntl(proc, 0, abi.F_DUPFD, 1), 3);
-	assert.equal(await fcntl(proc, 0, abi.F_DUPFD, 10), 10);
-	assert.equal(await fcntl(proc, 0, abi.F_DUPFD_CLOEXEC, 10), 11);
-	assert.equal(await fcntl(proc, 10, abi.F_GETFD), 0);
-	assert.equal(await fcntl(proc, 11, abi.F_GETFD), abi.FD_CLOEXEC);
-	assert.equal(await fcntl(proc, 0, abi.F_DUPFD, -1), -Errno.EINVAL);
-	assert.equal(await fcntl(proc, 99, abi.F_DUPFD), -Errno.EBADF);
+	assert.equal(await fcntl(proc, 0, abi.FcntlCommand.Duplicate, 1), 3);
+	assert.equal(await fcntl(proc, 0, abi.FcntlCommand.Duplicate, 10), 10);
+	assert.equal(await fcntl(proc, 0, abi.FcntlCommand.DuplicateCloseOnExec, 10), 11);
+	assert.equal(await fcntl(proc, 10, abi.FcntlCommand.GetDescriptorFlags), 0);
+	assert.equal(await fcntl(proc, 11, abi.FcntlCommand.GetDescriptorFlags), abi.FD_CLOEXEC);
+	assert.equal(await fcntl(proc, 0, abi.FcntlCommand.Duplicate, -1), -Errno.EINVAL);
+	assert.equal(await fcntl(proc, 99, abi.FcntlCommand.Duplicate), -Errno.EBADF);
 	assert.equal(await fcntl(proc, 0, 999), -Errno.EINVAL);
 });
 
@@ -37,8 +37,8 @@ suite('File status flags', () => {
 	test('leave out the ones for opening', async () => {
 		const proc = make_process();
 		const fd = await open(proc, '/flags', O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | abi.O_CLOEXEC);
-		assert.equal(await fcntl(proc, fd, abi.F_GETFL), O_WRONLY | O_APPEND);
-		assert.equal(await fcntl(proc, await open(proc, '/dev/null', O_RDWR | abi.O_CLOEXEC), abi.F_GETFL), O_RDWR);
+		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.GetStatusFlags), O_WRONLY | O_APPEND);
+		assert.equal(await fcntl(proc, await open(proc, '/dev/null', O_RDWR | abi.O_CLOEXEC), abi.FcntlCommand.GetStatusFlags), O_RDWR);
 		assert.equal(
 			fs.readFileSync(`/proc/${proc.pid}/fdinfo/${fd}`, 'utf8').split('\n')[1],
 			'flags:\t0' + (O_WRONLY | O_APPEND | abi.O_CLOEXEC).toString(8)
@@ -49,12 +49,12 @@ suite('File status flags', () => {
 		const proc = make_process();
 		const [read, write] = await make_pipe(proc);
 		const copy = await syscall(proc, 'dup', read);
-		assert.equal(await fcntl(proc, read, abi.F_SETFL, O_NONBLOCK | O_RDWR), 0);
-		assert.equal(await fcntl(proc, copy, abi.F_GETFL), O_RDONLY | O_NONBLOCK);
-		assert.equal(await fcntl(proc, write, abi.F_GETFL), O_WRONLY);
+		assert.equal(await fcntl(proc, read, abi.FcntlCommand.SetStatusFlags, O_NONBLOCK | O_RDWR), 0);
+		assert.equal(await fcntl(proc, copy, abi.FcntlCommand.GetStatusFlags), O_RDONLY | O_NONBLOCK);
+		assert.equal(await fcntl(proc, write, abi.FcntlCommand.GetStatusFlags), O_WRONLY);
 		assert.equal(await syscall(proc, 'read', copy, 1, -1), -Errno.EAGAIN);
 
-		assert.equal(await fcntl(proc, copy, abi.F_SETFL, 0), 0);
+		assert.equal(await fcntl(proc, copy, abi.FcntlCommand.SetStatusFlags, 0), 0);
 		const reading = syscall(proc, 'read', read, 1, -1);
 		await setImmediate();
 		await syscall(proc, 'write', write, new Uint8Array(1), -1);
@@ -66,18 +66,18 @@ suite('File status flags', () => {
 		const { path } = register_device('fcntl', { write: file => void seen.push(file.flags) });
 		const proc = make_process();
 		const fd = await open(proc, path, O_WRONLY);
-		await fcntl(proc, fd, abi.F_SETFL, O_NONBLOCK);
+		await fcntl(proc, fd, abi.FcntlCommand.SetStatusFlags, O_NONBLOCK);
 		await syscall(proc, 'write', fd, new Uint8Array(1), -1);
 		assert.deepEqual(seen, [O_WRONLY | O_NONBLOCK]);
-		assert.equal(await fcntl(proc, fd, abi.F_SETFL, O_DIRECT), -Errno.EINVAL);
+		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.SetStatusFlags, O_DIRECT), -Errno.EINVAL);
 	});
 
 	test('of other files can only be set to what they are', async () => {
 		const proc = make_process();
 		const fd = await open(proc, '/regular', O_RDWR | O_CREAT);
-		assert.equal(await fcntl(proc, fd, abi.F_SETFL, O_RDWR), 0);
-		assert.equal(await fcntl(proc, fd, abi.F_SETFL, O_APPEND), -Errno.ENOTSUP);
-		assert.equal(await fcntl(proc, fd, abi.F_GETFL), O_RDWR);
+		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.SetStatusFlags, O_RDWR), 0);
+		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.SetStatusFlags, O_APPEND), -Errno.ENOTSUP);
+		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.GetStatusFlags), O_RDWR);
 	});
 });
 
@@ -86,17 +86,18 @@ suite('Close on exec', () => {
 		const proc = make_process();
 		const fd = await open(proc, '/dev/null', O_RDWR | abi.O_CLOEXEC);
 		const copy = await syscall(proc, 'dup', fd);
-		assert.equal(await fcntl(proc, fd, abi.F_GETFD), abi.FD_CLOEXEC);
-		assert.equal(await fcntl(proc, copy, abi.F_GETFD), 0);
-		assert.equal(await fcntl(proc, copy, abi.F_SETFD, abi.FD_CLOEXEC), 0);
+		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.GetDescriptorFlags), abi.FD_CLOEXEC);
+		assert.equal(await fcntl(proc, copy, abi.FcntlCommand.GetDescriptorFlags), 0);
+		assert.equal(await fcntl(proc, copy, abi.FcntlCommand.SetDescriptorFlags, abi.FD_CLOEXEC), 0);
 		assert.equal(await syscall(proc, 'dup2', 0, copy), copy);
-		assert.equal(await fcntl(proc, copy, abi.F_GETFD), 0);
+		assert.equal(await fcntl(proc, copy, abi.FcntlCommand.GetDescriptorFlags), 0);
 
 		await syscall(proc, 'close', fd);
 		assert.equal(await open(proc, '/dev/null', O_RDWR), fd);
-		assert.equal(await fcntl(proc, fd, abi.F_GETFD), 0);
+		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.GetDescriptorFlags), 0);
 
-		for (const end of await make_pipe(proc, abi.O_CLOEXEC)) assert.equal(await fcntl(proc, end, abi.F_GETFD), abi.FD_CLOEXEC);
+		for (const end of await make_pipe(proc, abi.O_CLOEXEC))
+			assert.equal(await fcntl(proc, end, abi.FcntlCommand.GetDescriptorFlags), abi.FD_CLOEXEC);
 	});
 
 	test('execve closes them, once it is sure to happen', async () => {
@@ -111,10 +112,10 @@ suite('Close on exec', () => {
 		const kept = await open(proc, path, O_RDWR);
 		const closed = await open(proc, path, O_RDWR | abi.O_CLOEXEC);
 		const child = make_process({ parent: proc });
-		assert.equal(await fcntl(child, closed, abi.F_GETFD), abi.FD_CLOEXEC);
+		assert.equal(await fcntl(child, closed, abi.FcntlCommand.GetDescriptorFlags), abi.FD_CLOEXEC);
 
 		await assert.rejects(execve(proc, '/bin/missing'), { code: 'ENOENT' });
-		assert.equal(await fcntl(proc, closed, abi.F_GETFD), abi.FD_CLOEXEC);
+		assert.equal(await fcntl(proc, closed, abi.FcntlCommand.GetDescriptorFlags), abi.FD_CLOEXEC);
 
 		fs.mkdirSync('/bin');
 		for (const file of ['/bin/node', '/bin/program']) fs.writeFileSync(file, 'program', { mode: 0o755 });
@@ -129,7 +130,7 @@ suite('Close on exec', () => {
 		assert.equal(released_at_start, 0);
 		await execve(proc, '/bin/program');
 		assert.equal(released_at_start, 1);
-		assert.equal(await fcntl(proc, closed, abi.F_GETFD), -Errno.EBADF);
-		assert.equal(await fcntl(proc, kept, abi.F_GETFD), 0);
+		assert.equal(await fcntl(proc, closed, abi.FcntlCommand.GetDescriptorFlags), -Errno.EBADF);
+		assert.equal(await fcntl(proc, kept, abi.FcntlCommand.GetDescriptorFlags), 0);
 	});
 });

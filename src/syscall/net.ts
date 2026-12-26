@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { fromFD } from '@zenfs/core/vfs/file';
-import { maxAddressSize, MSG_CTRUNC, ReceivedHeader, SOCK_CLOEXEC, SOCK_NONBLOCK, SOCK_TYPE_MASK, write_received } from '@zenfs/linux/uapi/socket';
+import { maxAddressSize, MessageFlag, ReceivedHeader, SOCK_TYPE_MASK, SocketFlag, write_received } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
 import type { Socket } from '../net/socket.js';
 import {
@@ -34,12 +34,12 @@ function socket_of(proc: Process, fd: number): Socket {
 }
 
 function assert_socket_flags(flags: number): void {
-	if (flags & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) throw withErrno('EINVAL');
+	if (flags & ~(SocketFlag.NonBlocking | SocketFlag.CloseOnExec)) throw withErrno('EINVAL');
 }
 
 function give_descriptor(proc: Process, socket: Socket, flags: number): number {
 	const fd = sock_map_fd(proc.context, socket, flags);
-	proc.set_close_on_exec(fd, !!(flags & SOCK_CLOEXEC));
+	proc.set_close_on_exec(fd, !!(flags & SocketFlag.CloseOnExec));
 	return fd;
 }
 
@@ -85,7 +85,7 @@ define_syscall('recvmsg', async (proc, fd, length, controllen, flags) => {
 
 	if (message.control && message.control.byteLength > controllen) {
 		message.control = message.control.subarray(0, controllen);
-		message.flags |= MSG_CTRUNC;
+		message.flags |= MessageFlag.ControlTruncated;
 	}
 
 	thread_of(proc).filled(write_received(region, message));

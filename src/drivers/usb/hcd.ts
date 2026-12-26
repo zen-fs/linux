@@ -1,15 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import {
-	USB_CLASS_HUB,
-	USB_DIR_IN,
-	USB_DT_CONFIG,
-	USB_DT_DEVICE,
-	USB_DT_STRING,
-	USB_REQ_GET_CONFIGURATION,
-	USB_REQ_GET_DESCRIPTOR,
-	USB_REQ_GET_STATUS,
-	UsbTransferType,
-} from '@zenfs/linux/uapi/usb';
+import { USB_DIR_IN, UsbClass, UsbDescriptorType, UsbRequest, UsbTransferType } from '@zenfs/linux/uapi/usb';
 import { Errno, withErrno } from 'kerium';
 import type { Device } from '../../device.js';
 import { init_uts } from '../../uts.js';
@@ -88,7 +78,7 @@ export class UsbBus {
 			operations: root_hub_operations,
 			descriptor: {
 				bcdUSB: 0x0200,
-				bDeviceClass: USB_CLASS_HUB,
+				bDeviceClass: UsbClass.Hub,
 				bDeviceSubClass: 0,
 				bDeviceProtocol: 0,
 				bMaxPacketSize0: 64,
@@ -108,7 +98,7 @@ export class UsbBus {
 							{
 								bInterfaceNumber: 0,
 								bAlternateSetting: 0,
-								bInterfaceClass: USB_CLASS_HUB,
+								bInterfaceClass: UsbClass.Hub,
 								bInterfaceSubClass: 0,
 								bInterfaceProtocol: 0,
 								endpoints: [{ bEndpointAddress: 0x81, bmAttributes: UsbTransferType.Interrupt, wMaxPacketSize: 4, bInterval: 12 }],
@@ -190,23 +180,23 @@ function to_bcd(value: number): number {
 }
 
 /** What a root hub says to a request, i.e. `rh_call_control` @returns nothing when it doesn't know the request */
-function root_hub_answer({ raw_descriptors, manufacturer, product, serial }: UsbDevice, request: number, value: number): Uint8Array | undefined {
-	if (request == USB_REQ_GET_STATUS) return new Uint8Array([1, 0]);
-	if (request == USB_REQ_GET_CONFIGURATION) return new Uint8Array([1]);
-	if (request != USB_REQ_GET_DESCRIPTOR) return;
+function root_hub_answer({ raw_descriptors, manufacturer, product, serial }: UsbDevice, request: UsbRequest, value: number): Uint8Array | undefined {
+	if (request == UsbRequest.GetStatus) return new Uint8Array([1, 0]);
+	if (request == UsbRequest.GetConfiguration) return new Uint8Array([1]);
+	if (request != UsbRequest.GetDescriptor) return;
 
 	const index = value & 0xff;
-	switch (value >> 8) {
-		case USB_DT_DEVICE:
+	switch ((value >> 8) as UsbDescriptorType) {
+		case UsbDescriptorType.Device:
 			return raw_descriptors[0];
-		case USB_DT_CONFIG:
+		case UsbDescriptorType.Configuration:
 			return raw_descriptors[1];
-		case USB_DT_STRING: {
-			if (!index) return new Uint8Array([4, USB_DT_STRING, 0x09, 0x04]);
+		case UsbDescriptorType.String: {
+			if (!index) return new Uint8Array([4, UsbDescriptorType.String, 0x09, 0x04]);
 			const text = [serial, product, manufacturer][index - 1];
 			if (text === undefined) return;
 			const units = Array.from(text.slice(0, 126), unit => unit.charCodeAt(0));
-			return new Uint8Array([units.length * 2 + 2, USB_DT_STRING, ...units.flatMap(unit => [unit & 0xff, unit >> 8])]);
+			return new Uint8Array([units.length * 2 + 2, UsbDescriptorType.String, ...units.flatMap(unit => [unit & 0xff, unit >> 8])]);
 		}
 	}
 }

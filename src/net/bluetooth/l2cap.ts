@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import * as abi from '@zenfs/linux/uapi/bluetooth';
 import type { Message } from '@zenfs/linux/uapi/socket';
-import { AF_BLUETOOTH, MSG_DONTWAIT, MSG_ERRQUEUE, MSG_OOB, SHUT_RDWR, SOCK_SEQPACKET } from '@zenfs/linux/uapi/socket';
+import { AddressFamily, MessageFlag, ShutdownMode, SocketType } from '@zenfs/linux/uapi/socket';
 import type { Exception } from 'kerium';
 import { withErrno } from 'kerium';
 import { Cap, require_capable } from '../../capability.js';
 import type { Process } from '../../process.js';
 import { wait_event_any } from '../../wait.js';
-import { RCV_SHUTDOWN, SEND_SHUTDOWN } from '../core/sock.js';
+import { ShutdownFlag } from '../core/sock.js';
 import type { ProtoOps, Socket } from '../socket.js';
 import { bt_sock_ioctl, bt_sock_poll, bt_sock_recvmsg, bt_sock_wait_state, BtSock, BtState } from './af_bluetooth.js';
 import type { HciConn, LinkChannel } from './hci_core.js';
@@ -27,8 +27,8 @@ const FCS_CRC16 = 1;
 /** How long a connection can take in milliseconds, i.e. `L2CAP_CONN_TIMEOUT` */
 const connectTimeout = 40000;
 
-function is_le(type: number): boolean {
-	return type != abi.BDADDR_BREDR;
+function is_le(type: abi.BluetoothAddressType): boolean {
+	return type != abi.BluetoothAddressType.BrEdr;
 }
 
 /** Sockets that are bound to a PSM */
@@ -36,7 +36,7 @@ const bound = new Set<L2capSock>();
 
 /** An L2CAP socket and the channel it is for, i.e. `struct l2cap_pinfo` and `struct l2cap_chan` */
 export class L2capSock extends BtSock implements LinkChannel {
-	public source: abi.L2capAddress = { address: abi.BDADDR_ANY, type: abi.BDADDR_BREDR, psm: 0, cid: 0 };
+	public source: abi.L2capAddress = { address: abi.BDADDR_ANY, type: abi.BluetoothAddressType.BrEdr, psm: 0, cid: 0 };
 	public destination: abi.L2capAddress = { ...this.source };
 
 	/** The biggest packet that can be received */
@@ -108,11 +108,11 @@ function l2cap_sk(socket: Socket): L2capSock {
 }
 
 function read_address(bytes: Uint8Array): abi.L2capAddress {
-	if (bytes.byteLength < 2 || (bytes[0] | (bytes[1] << 8)) != AF_BLUETOOTH) throw withErrno('EINVAL');
+	if (bytes.byteLength < 2 || ((bytes[0] | (bytes[1] << 8)) as AddressFamily) != AddressFamily.Bluetooth) throw withErrno('EINVAL');
 
 	const address = abi.read_sockaddr_l2(bytes);
 	if (address.cid && address.psm) throw withErrno('EINVAL');
-	if (address.type > abi.BDADDR_LE_RANDOM) throw withErrno('EINVAL');
+	if (address.type > abi.BluetoothAddressType.LeRandom) throw withErrno('EINVAL');
 	if (is_le(address.type) && address.cid && address.cid != abi.L2CAP_CID_ATT) throw withErrno('EINVAL');
 	return address;
 }
@@ -148,9 +148,9 @@ function read_uint16(value: Uint8Array): number {
 }
 
 /** The options from before there was a `SOL_BLUETOOTH`, i.e. `l2cap_sock_getsockopt_old` */
-function getsockopt_old(sk: L2capSock, option: number): Uint8Array {
+function getsockopt_old(sk: L2capSock, option: abi.L2capOption): Uint8Array {
 	switch (option) {
-		case abi.L2CAP_OPTIONS:
+		case abi.L2capOption.Options:
 			if (is_le(sk.source.type) && sk.source.cid != abi.L2CAP_CID_ATT) throw withErrno('EINVAL');
 			return abi.struct_bytes(abi.L2capOptions, {
 				omtu: sk.omtu,
@@ -160,7 +160,7 @@ function getsockopt_old(sk: L2capSock, option: number): Uint8Array {
 				max_tx: DEFAULT_MAX_TX,
 				txwin_size: DEFAULT_TX_WINDOW,
 			});
-		case abi.L2CAP_CONNINFO:
+		case abi.L2capOption.ConnectionInfo:
 			if (sk.state != BtState.CONNECTED) throw withErrno('ENOTCONN');
 			return abi.struct_bytes(abi.L2capConninfo, { hci_handle: sk.connection!.handle });
 		default:
@@ -175,12 +175,12 @@ function getsockopt_old(sk: L2capSock, option: number): Uint8Array {
 function set_security(value: Uint8Array): void {
 	// `mic_len` was added later, so it can be missing
 	const [level, , mic_len = 0] = value;
-	if (value.byteLength < 2 || level != abi.BT_SECURITY_LOW || mic_len > 2) throw withErrno('EINVAL');
+	if (value.byteLength < 2 || (level as abi.BluetoothSecurity) != abi.BluetoothSecurity.Low || mic_len > 2) throw withErrno('EINVAL');
 	if (value.subarray(abi.BtSecurity.size).some(Boolean)) throw withErrno('E2BIG');
 }
 
 export const l2cap_sock_ops: Omit<ProtoOps, 'owner'> = {
-	family: AF_BLUETOOTH,
+	family: AddressFamily.Bluetooth,
 
 	bind(socket, bytes, proc) {
 		const sk = l2cap_sk(socket);
@@ -211,9 +211,9 @@ export const l2cap_sock_ops: Omit<ProtoOps, 'owner'> = {
 		const { type, cid, psm } = destination;
 
 		let source_type = source.type;
-		if (source_type == abi.BDADDR_BREDR && source.address != abi.BDADDR_ANY && is_le(type)) {
+		if (source_type == abi.BluetoothAddressType.BrEdr && source.address != abi.BDADDR_ANY && is_le(type)) {
 			if (source.cid != abi.L2CAP_CID_ATT || cid != abi.L2CAP_CID_ATT) throw withErrno('EINVAL');
-			source_type = abi.BDADDR_LE_PUBLIC;
+			source_type = abi.BluetoothAddressType.LePublic;
 		}
 		if (is_le(source_type) && !is_le(type)) throw withErrno('EINVAL');
 
@@ -277,7 +277,7 @@ export const l2cap_sock_ops: Omit<ProtoOps, 'owner'> = {
 	async sendmsg(socket, { data, control }: Message, flags, proc) {
 		const sk = l2cap_sk(socket);
 		sk.throw_error();
-		if (flags & MSG_OOB) throw withErrno('ENOTSUP');
+		if (flags & MessageFlag.OutOfBand) throw withErrno('ENOTSUP');
 		assert_no_error(sk);
 		if (control?.byteLength) throw withErrno('EINVAL');
 		if (data.byteLength > sk.omtu) throw withErrno('EMSGSIZE');
@@ -286,7 +286,7 @@ export const l2cap_sock_ops: Omit<ProtoOps, 'owner'> = {
 			assert_no_error(sk);
 			return sk.wmem < sk.sndbuf;
 		};
-		if (!(await wait_event_any([sk.wait], has_room, proc, flags & MSG_DONTWAIT ? 0 : sk.sndtimeo))) throw withErrno('EAGAIN');
+		if (!(await wait_event_any([sk.wait], has_room, proc, flags & MessageFlag.DontWait ? 0 : sk.sndtimeo))) throw withErrno('EAGAIN');
 
 		const packet = data.slice();
 		sk.wmem += packet.byteLength;
@@ -300,7 +300,7 @@ export const l2cap_sock_ops: Omit<ProtoOps, 'owner'> = {
 
 	recvmsg(socket, length, flags, proc) {
 		// Nothing is ever put on the error queue
-		if (flags & MSG_ERRQUEUE) throw withErrno('EAGAIN');
+		if (flags & MessageFlag.ErrorQueue) throw withErrno('EAGAIN');
 		return bt_sock_recvmsg(socket, length, flags, proc);
 	},
 
@@ -312,36 +312,36 @@ export const l2cap_sock_ops: Omit<ProtoOps, 'owner'> = {
 		const mask = how + 1;
 		if ((sk.shutdown & mask) == mask) return;
 
-		if (mask & RCV_SHUTDOWN) {
-			sk.shutdown |= RCV_SHUTDOWN;
+		if (mask & ShutdownFlag.Receive) {
+			sk.shutdown |= ShutdownFlag.Receive;
 			sk.wait.wake_up();
 			if ((sk.shutdown & mask) == mask) return;
 		}
 
-		sk.shutdown |= SEND_SHUTDOWN;
+		sk.shutdown |= ShutdownFlag.Send;
 		sk.close();
 	},
 
 	release(socket) {
 		const sk = l2cap_sk(socket);
-		void l2cap_sock_ops.shutdown!(socket, SHUT_RDWR);
+		void l2cap_sock_ops.shutdown!(socket, ShutdownMode.ReadWrite);
 		sk.close();
 	},
 
-	getsockopt(socket, level, option) {
+	getsockopt(socket, level: abi.BluetoothLevel, option: abi.BluetoothOption) {
 		const sk = l2cap_sk(socket);
 
-		if (level == abi.SOL_L2CAP) return getsockopt_old(sk, option);
-		if (level != abi.SOL_BLUETOOTH) throw withErrno('ENOPROTOOPT');
+		if (level == abi.BluetoothLevel.L2cap) return getsockopt_old(sk, option as number);
+		if (level != abi.BluetoothLevel.Bluetooth) throw withErrno('ENOPROTOOPT');
 
 		switch (option) {
-			case abi.BT_SECURITY:
-				return abi.struct_bytes(abi.BtSecurity, { level: abi.BT_SECURITY_LOW });
-			case abi.BT_SNDMTU:
+			case abi.BluetoothOption.Security:
+				return abi.struct_bytes(abi.BtSecurity, { level: abi.BluetoothSecurity.Low });
+			case abi.BluetoothOption.SendMtu:
 				if (!is_le(sk.source.type)) throw withErrno('EINVAL');
 				if (sk.state != BtState.CONNECTED) throw withErrno('ENOTCONN');
 				return uint16_bytes(sk.omtu);
-			case abi.BT_RCVMTU:
+			case abi.BluetoothOption.ReceiveMtu:
 				if (!is_le(sk.source.type)) throw withErrno('EINVAL');
 				return uint16_bytes(sk.imtu);
 			default:
@@ -349,23 +349,24 @@ export const l2cap_sock_ops: Omit<ProtoOps, 'owner'> = {
 		}
 	},
 
-	setsockopt(socket, level, option, value) {
+	setsockopt(socket, level: abi.BluetoothLevel, option: abi.BluetoothOption, value) {
 		const sk = l2cap_sk(socket);
 
 		// The old options can only be changed for BR/EDR
-		if (level == abi.SOL_L2CAP) throw withErrno(option == abi.L2CAP_OPTIONS ? 'EINVAL' : 'ENOPROTOOPT');
-		if (level != abi.SOL_BLUETOOTH) throw withErrno('ENOPROTOOPT');
+		if (level == abi.BluetoothLevel.L2cap)
+			throw withErrno((option as number as abi.L2capOption) == abi.L2capOption.Options ? 'EINVAL' : 'ENOPROTOOPT');
+		if (level != abi.BluetoothLevel.Bluetooth) throw withErrno('ENOPROTOOPT');
 
 		switch (option) {
-			case abi.BT_SECURITY:
+			case abi.BluetoothOption.Security:
 				set_security(value);
 				break;
-			case abi.BT_SNDMTU:
+			case abi.BluetoothOption.SendMtu:
 				if (!is_le(sk.source.type)) throw withErrno('EINVAL');
 				if (sk.state == BtState.CONNECTED) throw withErrno('EISCONN');
 				sk.omtu = read_uint16(value);
 				break;
-			case abi.BT_RCVMTU:
+			case abi.BluetoothOption.ReceiveMtu:
 				if (!is_le(sk.source.type)) throw withErrno('EINVAL');
 				sk.imtu = read_uint16(value);
 				break;
@@ -377,7 +378,7 @@ export const l2cap_sock_ops: Omit<ProtoOps, 'owner'> = {
 
 /** Make an L2CAP socket. LE only has packets, so `SOCK_SEQPACKET` is the only type there is. */
 export function l2cap_sock_create(ops: ProtoOps, socket: Socket, protocol: number): void {
-	if (socket.type != SOCK_SEQPACKET) throw withErrno('ESOCKTNOSUPPORT');
+	if (socket.type != SocketType.SequentialPacket) throw withErrno('ESOCKTNOSUPPORT');
 	socket.ops = ops;
 	socket.sk = new L2capSock(socket, protocol);
 }

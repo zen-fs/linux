@@ -4,7 +4,7 @@ import { ready } from '@zenfs/linux/uapi/base';
 import { write } from '@zenfs/linux/uapi/fs';
 import * as net from '@zenfs/linux/uapi/net';
 import { exit } from '@zenfs/linux/uapi/process';
-import { SO_TYPE, SOCK_SEQPACKET, SOL_SOCKET } from '@zenfs/linux/uapi/socket';
+import { SocketOption, SocketType, SOL_SOCKET } from '@zenfs/linux/uapi/socket';
 import { run } from '@zenfs/linux/uapi/wali';
 import { encodeUTF8 } from 'utilium';
 import { workerData } from 'node:worker_threads';
@@ -14,7 +14,7 @@ await ready;
 if (workerData.wasm) await run(workerData.wasm);
 else {
 	const { address } = workerData as { address: Uint8Array };
-	const fd = net.socket(address[0], SOCK_SEQPACKET);
+	const fd = net.socket(address[0], SocketType.SequentialPacket);
 	net.connect(fd, address);
 	net.sendto(fd, Uint8Array.of(1, 2, 3));
 
@@ -26,7 +26,7 @@ else {
 		first: [first.length, ...first.address],
 		buffer: [...buffer],
 		second: [second.length, second.flags, ...second.data],
-		type: [...net.getsockopt(fd, SOL_SOCKET, SO_TYPE)],
+		type: [...net.getsockopt(fd, SOL_SOCKET, SocketOption.Type)],
 		peer: [...net.getpeername(fd)],
 	};
 	write(1, encodeUTF8(JSON.stringify(results)));

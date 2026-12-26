@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import {
-	USB_DIR_IN,
-	USB_DT_CONFIG,
-	USB_DT_DEVICE,
-	USB_REQ_GET_DESCRIPTOR,
-	UsbConfigDescriptor,
-	UsbDeviceDescriptor,
-	UsbTransferType,
-} from '@zenfs/linux/uapi/usb';
+import { USB_DIR_IN, UsbConfigDescriptor, UsbDescriptorType, UsbDeviceDescriptor, UsbRequest, UsbTransferType } from '@zenfs/linux/uapi/usb';
 import { struct_codec } from '@zenfs/linux/uapi/ioctl';
 import { Errno, withErrno } from 'kerium';
 import { debug } from 'kerium/log';
@@ -186,7 +178,7 @@ export async function usb_control_msg(
 const descriptorTimeout = 5000;
 
 async function get_descriptor(udev: UsbDevice, type: number, index: number, size: number): Promise<Uint8Array> {
-	const setup: UsbControlSetup = { bRequestType: USB_DIR_IN, bRequest: USB_REQ_GET_DESCRIPTOR, wValue: (type << 8) | index, wIndex: 0 };
+	const setup: UsbControlSetup = { bRequestType: USB_DIR_IN, bRequest: UsbRequest.GetDescriptor, wValue: (type << 8) | index, wIndex: 0 };
 	const { data } = await usb_control_msg(udev, setup, size, descriptorTimeout);
 	if (data[1] != type) throw withErrno('EINVAL');
 	return data;
@@ -198,14 +190,14 @@ async function get_descriptor(udev: UsbDevice, type: number, index: number, size
  */
 export async function usb_read_descriptors(udev: UsbDevice): Promise<boolean> {
 	try {
-		const device = await get_descriptor(udev, USB_DT_DEVICE, 0, UsbDeviceDescriptor.size);
+		const device = await get_descriptor(udev, UsbDescriptorType.Device, 0, UsbDeviceDescriptor.size);
 		if (device.byteLength != UsbDeviceDescriptor.size) throw withErrno('EINVAL');
 
 		const raw = [device];
 		for (let index = 0; index < udev.configurations.length; index++) {
-			const start = await get_descriptor(udev, USB_DT_CONFIG, index, UsbConfigDescriptor.size);
+			const start = await get_descriptor(udev, UsbDescriptorType.Configuration, index, UsbConfigDescriptor.size);
 			const { wTotalLength } = struct_codec(UsbConfigDescriptor).decode(start);
-			raw.push(await get_descriptor(udev, USB_DT_CONFIG, index, wTotalLength));
+			raw.push(await get_descriptor(udev, UsbDescriptorType.Configuration, index, wTotalLength));
 		}
 
 		udev.raw_descriptors = raw;

@@ -3,52 +3,22 @@
  * `/dev/input/js*`, the older interface to joysticks and gamepads.
  * @see `<linux>/drivers/input/joydev.c`
  */
-import { BUS_AMIGA } from '@zenfs/linux/uapi/input';
-import {
-	ABS_THROTTLE,
-	ABS_WHEEL,
-	ABS_X,
-	ABS_Y,
-	ABS_Z,
-	ABS_MAX,
-	BTN_DIGI,
-	BTN_GAMEPAD,
-	BTN_JOYSTICK,
-	BTN_LEFT,
-	BTN_MIDDLE,
-	BTN_MISC,
-	BTN_RIGHT,
-	BTN_TOUCH,
-	BTN_TRIGGER_HAPPY,
-	EV_ABS,
-	EV_KEY,
-	EV_MSC,
-	EV_REL,
-	EV_SYN,
-	INPUT_PROP_ACCELEROMETER,
-	KEY_MAX,
-} from '@zenfs/linux/uapi/input-event-codes';
+import { InputBus } from '@zenfs/linux/uapi/input';
+import { ABS_MAX, AbsoluteAxis, Button, EventType, InputProperty, KEY_MAX } from '@zenfs/linux/uapi/input-event-codes';
 import type { JsCorr } from '@zenfs/linux/uapi/joystick';
 import {
-	JS_CORR_BROKEN,
-	JS_CORR_NONE,
+	JoystickIoctl,
 	js_axis_count,
 	js_button_count,
-	JS_EVENT_AXIS,
-	JS_EVENT_BUTTON,
-	JS_EVENT_INIT,
 	JS_VERSION,
+	JsCorrection,
 	JsEvent,
-	JSIOCGAXES,
+	JsEventType,
 	JSIOCGAXMAP,
 	JSIOCGBTNMAP,
-	JSIOCGBUTTONS,
-	JSIOCGCORR,
 	JSIOCGNAME,
-	JSIOCGVERSION,
 	JSIOCSAXMAP,
 	JSIOCSBTNMAP,
-	JSIOCSCORR,
 } from '@zenfs/linux/uapi/joystick';
 import { withErrno } from 'kerium';
 import type { DeviceFile, DeviceIoctl, FileOperations } from '../../fs/devtmpfs.js';
@@ -72,9 +42,9 @@ const buffer_size = 64;
 type JsEventFields = Pick<JsEvent, 'time' | 'value' | 'type' | 'number'>;
 
 function correct(value: number, { type, coef }: JsCorr): number {
-	if (type != JS_CORR_NONE && type != JS_CORR_BROKEN) return 0;
+	if (type != JsCorrection.None && type != JsCorrection.Broken) return 0;
 
-	if (type == JS_CORR_BROKEN) {
+	if (type == JsCorrection.Broken) {
 		if (value <= coef[0]) value = (coef[2] * (value - coef[0])) >> 14;
 		else value = value < coef[1] ? 0 : (coef[3] * (value - coef[1])) >> 14;
 	}
@@ -86,7 +56,7 @@ function correct(value: number, { type, coef }: JsCorr): number {
 function default_correction(dev: InputDev, axis: number): JsCorr {
 	const { minimum, maximum, fuzz, flat } = dev.absinfo![axis];
 	const coef = Array<number>(8).fill(0);
-	if (minimum == maximum) return { type: JS_CORR_NONE, prec: 0, coef };
+	if (minimum == maximum) return { type: JsCorrection.None, prec: 0, coef };
 
 	const center = Math.trunc((maximum + minimum) / 2);
 	coef[0] = center - flat;
@@ -95,7 +65,7 @@ function default_correction(dev: InputDev, axis: number): JsCorr {
 	const reach = Math.trunc((maximum - minimum) / 2) - 2 * flat;
 	if (reach) coef[2] = coef[3] = Math.trunc((1 << 29) / reach);
 
-	return { type: JS_CORR_BROKEN, prec: fuzz, coef };
+	return { type: JsCorrection.Broken, prec: fuzz, coef };
 }
 
 /** An open file, i.e. `struct joydev_client` */
@@ -132,10 +102,10 @@ class JoydevClient {
 		const time = Math.trunc(performance.now());
 
 		if (index < button_count)
-			return { time, type: JS_EVENT_BUTTON | JS_EVENT_INIT, number: index, value: Number(dev.key.test(button_map[index])) };
+			return { time, type: JsEventType.Button | JsEventType.Init, number: index, value: Number(dev.key.test(button_map[index])) };
 
 		const number = index - button_count;
-		return { time, type: JS_EVENT_AXIS | JS_EVENT_INIT, number, value: axis_values[number] };
+		return { time, type: JsEventType.Axis | JsEventType.Init, number, value: axis_values[number] };
 	}
 }
 
@@ -163,8 +133,8 @@ class Joydev extends InputNode {
 		super(dev, joydev_handler, { prefix: 'js', legacy_base: 0, legacy_count: 16, ops: { ...joydev_ops, open: file => this.open_client(file) } });
 
 		const axes = [...dev.absbit];
-		const codes = [...dev.keybit].filter(code => code >= BTN_MISC);
-		const buttons = [...codes.filter(code => code >= BTN_JOYSTICK), ...codes.filter(code => code < BTN_JOYSTICK)];
+		const codes = [...dev.keybit].filter((code: Button) => code >= Button.MISC);
+		const buttons = [...codes.filter((code: Button) => code >= Button.JOYSTICK), ...codes.filter((code: Button) => code < Button.JOYSTICK)];
 
 		this.axis_count = axes.length;
 		this.button_count = buttons.length;
@@ -210,42 +180,42 @@ class Joydev extends InputNode {
 	}
 
 	public set_button_map(codes: Uint16Array): void {
-		if (codes.subarray(0, this.button_count).some(code => code < BTN_MISC || code > KEY_MAX)) throw withErrno('EINVAL');
+		if (codes.subarray(0, this.button_count).some(code => code < (Button.MISC as number) || code > KEY_MAX)) throw withErrno('EINVAL');
 		this.button_map.set(codes.subarray(0, js_button_count));
-		for (let i = 0; i < this.button_count; i++) this.button_numbers[this.button_map[i] - BTN_MISC] = i;
+		for (let i = 0; i < this.button_count; i++) this.button_numbers[this.button_map[i] - Button.MISC] = i;
 	}
 
 	/** @returns nothing when it isn't something a joystick reports */
 	public translate({ type, code, value }: InputValue): JsEventFields | undefined {
 		const time = Math.trunc(performance.now());
 
-		if (type == EV_KEY && code >= BTN_MISC && value != 2) {
-			return { time, type: JS_EVENT_BUTTON, number: this.button_numbers[code - BTN_MISC], value };
+		if (type == EventType.KEY && code >= (Button.MISC as number) && value != 2) {
+			return { time, type: JsEventType.Button, number: this.button_numbers[code - Button.MISC], value };
 		}
 
-		if (type != EV_ABS) return;
+		if (type != EventType.ABS) return;
 
 		const number = this.axis_numbers[code];
 		const corrected = correct(value, this.corrections[number]);
 		if (corrected == this.axis_values[number]) return;
 		this.axis_values[number] = corrected;
-		return { time, type: JS_EVENT_AXIS, number, value: corrected };
+		return { time, type: JsEventType.Axis, number, value: corrected };
 	}
 }
 
 type JoydevIoctl = DeviceIoctl<JoydevClient>;
 
 const joydev_ioctls: Record<number, JoydevIoctl> = {
-	[JSIOCGVERSION]: () => JS_VERSION,
-	[JSIOCGAXES]: ($, { private_data: { joydev } }) => joydev.axis_count,
-	[JSIOCGBUTTONS]: ($, { private_data: { joydev } }) => joydev.button_count,
+	[JoystickIoctl.GetVersion]: () => JS_VERSION,
+	[JoystickIoctl.GetAxisCount]: ($, { private_data: { joydev } }) => joydev.axis_count,
+	[JoystickIoctl.GetButtonCount]: ($, { private_data: { joydev } }) => joydev.button_count,
 	[JSIOCGNAME(0)]: ($, { private_data: { joydev } }) => joydev.dev.name ?? '',
-	[JSIOCSCORR]($, { private_data: { joydev } }, corrections: JsCorr[]) {
+	[JoystickIoctl.SetCorrection]($, { private_data: { joydev } }, corrections: JsCorr[]) {
 		if (corrections.length < joydev.axis_count) throw withErrno('EFAULT');
 		joydev.corrections = structuredClone(corrections.slice(0, joydev.axis_count));
 		joydev.refresh();
 	},
-	[JSIOCGCORR]: ($, { private_data: { joydev } }) => structuredClone(joydev.corrections),
+	[JoystickIoctl.GetCorrection]: ($, { private_data: { joydev } }) => structuredClone(joydev.corrections),
 	[JSIOCSAXMAP(0)]: ($, { private_data: { joydev } }, codes: Uint8Array) => joydev.set_axis_map(codes),
 	[JSIOCGAXMAP(0)]: ($, { private_data: { joydev } }) => joydev.axis_map.slice(),
 	[JSIOCSBTNMAP(0)]: ($, { private_data: { joydev } }, codes: Uint16Array) => joydev.set_button_map(codes),
@@ -285,12 +255,12 @@ const joydev_ops: FileOperations<JoydevClient> = {
 	),
 };
 
-const accelerometer = (vendor: number, product: number): InputDeviceId => ({ vendor, product, propbit: [INPUT_PROP_ACCELEROMETER] });
+const accelerometer = (vendor: number, product: number): InputDeviceId => ({ vendor, product, propbit: [InputProperty.ACCELEROMETER] });
 
 /** Things that look like joysticks, but are something else or part of one */
 const joydev_blacklist: InputDeviceId[] = [
-	{ evbit: [EV_KEY], keybit: [BTN_TOUCH] },
-	{ evbit: [EV_KEY], keybit: [BTN_DIGI] },
+	{ evbit: [EventType.KEY], keybit: [Button.TOUCH] },
+	{ evbit: [EventType.KEY], keybit: [Button.DIGI] },
 	...[0x0268, 0x05c4, 0x09cc, 0x0ba0].map(product => accelerometer(0x054c, product)),
 	accelerometer(0x20d6, 0xcb17),
 	...[0x2006, 0x2007, 0x2009, 0x200e].map(product => accelerometer(0x057e, product)),
@@ -298,20 +268,20 @@ const joydev_blacklist: InputDeviceId[] = [
 
 /** Virtual machines have mice with a position, which would otherwise be taken for a joystick */
 function is_absolute_mouse(dev: InputDev): boolean {
-	const types = [EV_SYN, EV_KEY, EV_ABS];
+	const types = [EventType.SYN, EventType.KEY, EventType.ABS];
 	return (
-		[types, [...types, EV_MSC], [...types, EV_MSC, EV_REL]].some(expected => dev.evbit.equals(expected)) &&
-		dev.absbit.equals([ABS_X, ABS_Y]) &&
-		dev.keybit.equals([BTN_LEFT, BTN_RIGHT, BTN_MIDDLE]) &&
-		dev.id.bustype != BUS_AMIGA
+		[types, [...types, EventType.MSC], [...types, EventType.MSC, EventType.REL]].some(expected => dev.evbit.equals(expected)) &&
+		dev.absbit.equals([AbsoluteAxis.X, AbsoluteAxis.Y]) &&
+		dev.keybit.equals([Button.LEFT, Button.RIGHT, Button.MIDDLE]) &&
+		(dev.id.bustype as InputBus) != InputBus.Amiga
 	);
 }
 
 const joydev_handler: InputHandler<Joydev> = {
 	name: 'joydev',
 	id_table: [
-		...[ABS_X, ABS_Z, ABS_WHEEL, ABS_THROTTLE].map(axis => ({ evbit: [EV_ABS], absbit: [axis] })),
-		...[BTN_JOYSTICK, BTN_GAMEPAD, BTN_TRIGGER_HAPPY].map(button => ({ evbit: [EV_KEY], keybit: [button] })),
+		...[AbsoluteAxis.X, AbsoluteAxis.Z, AbsoluteAxis.WHEEL, AbsoluteAxis.THROTTLE].map(axis => ({ evbit: [EventType.ABS], absbit: [axis] })),
+		...[Button.JOYSTICK, Button.GAMEPAD, Button.TRIGGER_HAPPY].map(button => ({ evbit: [EventType.KEY], keybit: [button] })),
 	],
 	match: dev => !joydev_blacklist.some(id => input_match_device_id(dev, id)) && !is_absolute_mouse(dev),
 	connect: dev => new Joydev(dev).register(),

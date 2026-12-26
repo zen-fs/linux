@@ -96,8 +96,7 @@ export interface FfEnvelope {
 
 /** A force feedback effect */
 export interface FfEffect {
-	/** One of `FF_*` */
-	type: number;
+	type: ForceFeedback;
 	/** -1 to upload a new effect */
 	id: number;
 	/** 0x4000 is 90 degrees, with 0 pointing down */
@@ -111,39 +110,43 @@ export interface FfEffect {
 	periodic?: { waveform: number; period: number; magnitude: number; offset: number; phase: number; envelope?: FfEnvelope };
 }
 
-export const FF_RUMBLE = 0x50,
-	FF_PERIODIC = 0x51,
-	FF_CONSTANT = 0x52,
-	FF_SQUARE = 0x58,
-	FF_TRIANGLE = 0x59,
-	FF_SINE = 0x5a,
-	FF_CUSTOM = 0x5d,
-	FF_GAIN = 0x60,
-	FF_AUTOCENTER = 0x61,
-	FF_MAX = 0x7f;
+/** Force feedback effects and settings */
+export enum ForceFeedback {
+	Rumble = 0x50,
+	Periodic = 0x51,
+	Constant = 0x52,
+	Square = 0x58,
+	Triangle = 0x59,
+	Sine = 0x5a,
+	Custom = 0x5d,
+	Gain = 0x60,
+	AutoCenter = 0x61,
+}
+
+export const FF_MAX = 0x7f;
 
 export const FF_EFFECT_MIN = 0x4f,
 	FF_EFFECT_MAX = 0x57,
-	FF_WAVEFORM_MIN = FF_SQUARE,
-	FF_WAVEFORM_MAX = FF_CUSTOM;
+	FF_WAVEFORM_MIN = ForceFeedback.Square,
+	FF_WAVEFORM_MAX = ForceFeedback.Custom;
 
-export const BUS_USB = 0x03,
-	BUS_BLUETOOTH = 0x05,
-	BUS_VIRTUAL = 0x06,
-	BUS_AMIGA = 0x16,
-	BUS_HOST = 0x19;
+/** What a device is connected with */
+export enum InputBus {
+	Usb = 0x03,
+	Bluetooth = 0x05,
+	Virtual = 0x06,
+	Amiga = 0x16,
+	Host = 0x19,
+}
 
-/** What `EVIOCSCLOCKID` takes */
-export const CLOCK_REALTIME = 0,
-	CLOCK_MONOTONIC = 1,
-	CLOCK_BOOTTIME = 7;
+/** Clocks that events can be timed with */
+export enum ClockId {
+	RealTime = 0,
+	Monotonic = 1,
+	BootTime = 7,
+}
 
 export const EV_VERSION = 0x010001;
-
-export const EVIOCGVERSION = _IOR('E', 0x01, 4);
-export const EVIOCGID = _IOR('E', 0x02, InputId.size);
-export const EVIOCGREP = _IOR('E', 0x03, 8);
-export const EVIOCSREP = _IOW('E', 0x03, 8);
 
 export const EVIOCGNAME = (length: number): number => _IOC(_IOC_READ, 'E', 0x06, length);
 export const EVIOCGPHYS = (length: number): number => _IOC(_IOC_READ, 'E', 0x07, length);
@@ -161,12 +164,19 @@ export const EVIOCSABS = (axis: number, length: number = InputAbsinfo.size): num
 
 /** @param length of the structure, which depends on the size of a pointer */
 export const EVIOCSFF = (length: number = FfEffectAbi.size): number => _IOC(_IOC_WRITE, 'E', 0x80, length);
-export const EVIOCRMFF = _IOW('E', 0x81, 4);
-export const EVIOCGEFFECTS = _IOR('E', 0x84, 4);
 
-export const EVIOCGRAB = _IOW('E', 0x90, 4);
-export const EVIOCREVOKE = _IOW('E', 0x91, 4);
-export const EVIOCSCLOCKID = _IOW('E', 0xa0, 4);
+/** The ioctls of an event device that have a fixed size */
+export enum EvdevIoctl {
+	GetVersion = _IOR('E', 0x01, 4),
+	GetId = _IOR('E', 0x02, InputId.size),
+	GetRepeat = _IOR('E', 0x03, 8),
+	SetRepeat = _IOW('E', 0x03, 8),
+	RemoveEffect = _IOW('E', 0x81, 4),
+	GetEffectCount = _IOR('E', 0x84, 4),
+	Grab = _IOW('E', 0x90, 4),
+	Revoke = _IOW('E', 0x91, 4),
+	SetClock = _IOW('E', 0xa0, 4),
+}
 
 const repeat_codec: IoctlCodec<[delay: number, period: number]> = {
 	size: 8,
@@ -207,9 +217,9 @@ const ff_effect_codec: IoctlCodec<FfEffect> = {
 			replay: { length: replay.length, delay: replay.delay },
 		};
 
-		if (type == FF_RUMBLE) effect.rumble = { strong_magnitude: u.rumble.strong_magnitude, weak_magnitude: u.rumble.weak_magnitude };
+		if (type == ForceFeedback.Rumble) effect.rumble = { strong_magnitude: u.rumble.strong_magnitude, weak_magnitude: u.rumble.weak_magnitude };
 
-		if (type == FF_PERIODIC) {
+		if (type == ForceFeedback.Periodic) {
 			const { waveform, period, magnitude, offset, phase, envelope } = u.periodic;
 			const { attack_length, attack_level, fade_length, fade_level } = envelope;
 			effect.periodic = { waveform, period, magnitude, offset, phase, envelope: { attack_length, attack_level, fade_length, fade_level } };
@@ -224,9 +234,9 @@ const ff_effect_codec: IoctlCodec<FfEffect> = {
 		Object.assign(effect, { type, id, direction });
 		Object.assign(effect.trigger, trigger);
 		Object.assign(effect.replay, replay);
-		if (type == FF_RUMBLE) Object.assign(effect.u.rumble, rumble);
+		if (type == ForceFeedback.Rumble) Object.assign(effect.u.rumble, rumble);
 
-		if (type == FF_PERIODIC) {
+		if (type == ForceFeedback.Periodic) {
 			const { envelope, ...wave } = periodic!;
 			Object.assign(effect.u.periodic, wave);
 			Object.assign(effect.u.periodic.envelope, envelope);
@@ -238,10 +248,10 @@ const ff_effect_codec: IoctlCodec<FfEffect> = {
 
 const returns = (length: number): number => length;
 
-define_ioctl(EVIOCGVERSION, { answer: int32_codec });
-define_ioctl(EVIOCGID, { answer: struct_codec(InputId) });
-define_ioctl(EVIOCGREP, { answer: repeat_codec });
-define_ioctl(EVIOCSREP, { argument: repeat_codec });
+define_ioctl(EvdevIoctl.GetVersion, { answer: int32_codec });
+define_ioctl(EvdevIoctl.GetId, { answer: struct_codec(InputId) });
+define_ioctl(EvdevIoctl.GetRepeat, { answer: repeat_codec });
+define_ioctl(EvdevIoctl.SetRepeat, { argument: repeat_codec });
 
 for (const command of [EVIOCGNAME(0), EVIOCGPHYS(0), EVIOCGUNIQ(0)]) define_ioctl(command, { answer: string_codec, returns });
 for (const command of [EVIOCGPROP(0), EVIOCGKEY(0), EVIOCGLED(0), EVIOCGSND(0), EVIOCGSW(0)]) define_ioctl(command, { answer: bytes_codec, returns });
@@ -253,8 +263,8 @@ for (let axis = 0; axis <= ABS_MAX; axis++) {
 }
 
 define_ioctl(EVIOCSFF(0), { argument: ff_effect_codec, answer: ff_effect_codec });
-define_ioctl(EVIOCRMFF, { argument: 'value' });
-define_ioctl(EVIOCGEFFECTS, { answer: int32_codec });
-define_ioctl(EVIOCGRAB, { argument: 'value' });
-define_ioctl(EVIOCREVOKE, { argument: 'value' });
-define_ioctl(EVIOCSCLOCKID, { argument: int32_codec });
+define_ioctl(EvdevIoctl.RemoveEffect, { argument: 'value' });
+define_ioctl(EvdevIoctl.GetEffectCount, { answer: int32_codec });
+define_ioctl(EvdevIoctl.Grab, { argument: 'value' });
+define_ioctl(EvdevIoctl.Revoke, { argument: 'value' });
+define_ioctl(EvdevIoctl.SetClock, { argument: int32_codec });
