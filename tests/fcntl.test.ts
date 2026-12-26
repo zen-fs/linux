@@ -72,12 +72,16 @@ suite('File status flags', () => {
 		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.SetStatusFlags, O_DIRECT), -Errno.EINVAL);
 	});
 
-	test('of other files can only be set to what they are', async () => {
+	test('of other files', async () => {
 		const proc = make_process();
 		const fd = await open(proc, '/regular', O_RDWR | O_CREAT);
 		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.SetStatusFlags, O_RDWR), 0);
-		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.SetStatusFlags, O_APPEND), -Errno.ENOTSUP);
-		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.GetStatusFlags), O_RDWR);
+		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.SetStatusFlags, O_APPEND), 0);
+		assert.equal(await fcntl(proc, fd, abi.FcntlCommand.GetStatusFlags), O_RDWR | O_APPEND);
+		await syscall(proc, 'write', fd, new Uint8Array(4), -1);
+		await syscall(proc, 'lseek', fd, 0, abi.Whence.Set);
+		await syscall(proc, 'write', fd, new Uint8Array(4), -1);
+		assert.equal(fs.statSync('/regular').size, 8);
 	});
 });
 

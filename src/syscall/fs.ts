@@ -10,7 +10,18 @@ import { ioctl as ioctlAsync } from '@zenfs/core/vfs/ioctl';
 import * as vfs from '@zenfs/core/vfs/sync';
 import * as xattr from '@zenfs/core/vfs/xattr';
 import type { StatFsFields } from '@zenfs/linux/uapi/abi';
-import { capabilityXattr, FcntlCommand, O_CLOEXEC, Stat, StatFs, Whence, write_dirents } from '@zenfs/linux/uapi/abi';
+import {
+	capabilityXattr,
+	FallocateFlag,
+	FcntlCommand,
+	O_CLOEXEC,
+	RenameFlag,
+	ResourceLimit,
+	Stat,
+	StatFs,
+	Whence,
+	write_dirents,
+} from '@zenfs/linux/uapi/abi';
 import { _IOC_SIZE, ioctl_layout, ioctl_size } from '@zenfs/linux/uapi/ioctl';
 import { withErrno } from 'kerium';
 import { encodeUTF8 } from 'utilium';
@@ -272,9 +283,10 @@ define_syscall('dup', (proc, fd) => fcntl(proc, fd, FcntlCommand.Duplicate, 0));
 define_syscall('fcntl', (proc, fd, command, arg) => (typeof arg == 'number' ? fcntl(proc, fd, command, arg) : fcntl_lock(proc, fd, command, arg)));
 
 define_syscall('dup2', async (proc, oldfd, newfd) => {
+	const handle = fget(proc.context, oldfd);
 	if (oldfd == newfd) return newfd;
+	if (newfd < 0 || newfd >= proc.limits[ResourceLimit.OpenFiles].soft) throw withErrno('EBADF');
 
-	const handle = fromFD(proc.context, oldfd);
 	const closing = proc.context.descriptors.has(newfd) ? close_file(proc.context, newfd) : undefined;
 	proc.context.descriptors.set(newfd, handle.ref());
 	proc.set_close_on_exec(newfd, false);

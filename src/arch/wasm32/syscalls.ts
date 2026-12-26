@@ -388,7 +388,8 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 			case FcntlCommand.SetLockWait:
 				return ksys(proc, 'fcntl', fd, command, read_flock(memory_of(proc).range(arg, Flock.size)));
 			default:
-				return ksys(proc, 'fcntl', fd, command, arg);
+				// Everything else takes an `int`, and what is above that can be anything
+				return ksys(proc, 'fcntl', fd, command, Number(BigInt.asIntN(32, BigInt(arg))));
 		}
 	},
 	async SYS_ioctl(proc, fd, request, pointer) {

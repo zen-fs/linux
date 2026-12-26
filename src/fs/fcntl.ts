@@ -43,11 +43,13 @@ export async function fcntl_lock(proc: Process, fd: number, command: abi.FcntlCo
 
 /** Give a file another descriptor, which is the first free one from `lowest` on */
 function dup_fd(proc: Process, handle: Handle, lowest: number, close_on_exec: boolean): number {
-	if (lowest < 0) throw withErrno('EINVAL');
+	const limit = proc.limits[abi.ResourceLimit.OpenFiles].soft;
+	if (lowest < 0 || lowest >= limit) throw withErrno('EINVAL');
 
 	const { descriptors } = proc.context;
 	let fd = lowest;
 	while (descriptors.has(fd)) fd++;
+	if (fd >= limit) throw withErrno('EMFILE');
 
 	descriptors.set(fd, handle.ref());
 	proc.set_close_on_exec(fd, close_on_exec);
@@ -65,9 +67,8 @@ function set_flags(proc: Process, handle: Handle, wanted: number): void {
 	const changed = (wanted & changeable_flags) | (flags & ~changeable_flags);
 	if (changed == flags) return;
 
-	/** @todo Files that aren't devices need core to have a way of changing the flags of a `Handle` */
-	if (!(handle instanceof DeviceHandle)) throw withErrno('ENOTSUP', 'The flags of this file can not be changed');
-	handle.file.flags = changed;
+	if (handle instanceof DeviceHandle) handle.file.flags = changed;
+	else (handle as { flag: number }).flag = changed;
 }
 
 export function fcntl(proc: Process, fd: number, command: abi.FcntlCommand, arg: number): number {
