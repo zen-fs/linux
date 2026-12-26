@@ -241,6 +241,37 @@ suite('Open device files', () => {
 		assert.equal(await reading, -Errno.ENODEV);
 		assert.equal(await syscall(proc, 'poll', [{ fd, events: 0 }], 0), 1);
 	});
+
+	test('a blocked read sleeps again when another reader was first', async () => {
+		const queue = new WaitQueue();
+		const available: number[] = [];
+		const { path } = register_device('contended', {
+			poll: () => (available.length ? EPOLLIN : 0),
+			poll_wait: () => queue,
+			read(file, buffer) {
+				const value = available.shift();
+				if (value === undefined) throw withErrno('EAGAIN');
+				buffer[0] = value;
+				return 1;
+			},
+		});
+		const proc = make_process();
+		const child = make_process();
+		const readings = await Promise.all(
+			[proc, child].map(async reader => {
+				const fd = await syscall(reader, 'open', path, O_RDONLY, 0);
+				return { reading: syscall(reader, 'read', fd, 1, -1) };
+			})
+		);
+
+		for (const value of [1, 2]) {
+			await setImmediate();
+			available.push(value);
+			queue.wake_up();
+		}
+		for (const { reading } of readings) assert.equal(await reading, 1);
+		assert.deepEqual([...region_of(proc), ...region_of(child)], [1, 2]);
+	});
 });
 
 suite('The file the kernel opens', () => {

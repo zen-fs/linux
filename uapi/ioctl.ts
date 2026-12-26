@@ -84,6 +84,8 @@ export interface IoctlPointers {
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export interface IoctlLayout<Argument = any, Answer = any> {
+	/** How many bytes of memory the command covers, when that is not what its number says */
+	size?: number;
 	/** What the argument points at, or `value` when the argument is a number instead of a pointer */
 	argument?: IoctlCodec<Argument, never> | 'value';
 	/** What the ioctl leaves where the argument points */
@@ -186,7 +188,7 @@ export function gather_ioctl(command: number, pointer: number, memory: GuestMemo
 	if (layout?.pointers) return layout.pointers.gather(pointer, memory, command);
 
 	const takes_argument = layout ? !!layout.argument : !!(_IOC_DIR(command) & _IOC_WRITE);
-	return takes_argument ? memory.read(pointer, ioctl_size(command, layout?.argument)) : undefined;
+	return takes_argument ? memory.read(pointer, layout?.size ?? ioctl_size(command, layout?.argument)) : undefined;
 }
 
 /** Put what an ioctl answered with where its pointer says */

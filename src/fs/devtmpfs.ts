@@ -8,6 +8,7 @@ import { withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import type { Device, DevT } from '../device.js';
 import { fromDev, is_block_dev, toDev } from '../device.js';
+import type { Process } from '../process.js';
 import type { WaitQueue } from '../wait.js';
 import * as block_dev from './block_dev.js';
 import * as char_dev from './char_dev.js';
@@ -41,6 +42,8 @@ export interface DeviceIoctlContext extends IoctlContext {
 	readonly command: number;
 	/** Whether the caller can't wait @see FileOperations */
 	readonly nowait: boolean;
+	/** The process making the call, i.e. `current`. There is none when it isn't a syscall. */
+	readonly process?: Process;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

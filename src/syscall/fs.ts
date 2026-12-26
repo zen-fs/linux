@@ -101,7 +101,11 @@ async function wait_ready(proc: Process, { file, flag }: DeviceHandle, events: n
 /** Read from a device, going back to sleep when another reader took what this one was woken for */
 async function read_device(proc: Process, handle: DeviceHandle, interrupted: () => boolean, buffer: Uint8Array, start?: number): Promise<number> {
 	const { file } = handle;
-	const { read_ready } = file.ops;
+	await file.opening;
+
+	const { read, read_ready } = file.ops;
+	if (!read) throw withErrno('EINVAL');
+
 	const can_start = read_ready && ((): boolean => read_ready(file, buffer.byteLength));
 
 	while (true) {
@@ -142,6 +146,8 @@ define_syscall('write', async (proc, fd, data, position) => {
 
 	if (handle instanceof DeviceHandle) {
 		handle.assert_writable();
+		await handle.file.opening;
+		if (!handle.file.ops.write) throw withErrno('EINVAL');
 		await wait_ready(proc, handle, EPOLLOUT);
 		return await handle.write(data, 0, data.byteLength, start);
 	}
@@ -203,17 +209,30 @@ function ioctl_argument(request: Ioctl, argument: IoctlLayout['argument'], arg: 
 	return target;
 }
 
-define_syscall('ioctl', async (proc, fd, request, arg) => {
-	const interrupted = watch_interrupts(proc);
-	const { argument, answer, returns } = ioctl_layout(request) ?? {};
+async function run_ioctl(proc: Process, fd: number, request: number, argument: unknown): Promise<unknown> {
+	const handle = fromFD(proc.context, fd);
+	const file = handle instanceof DeviceHandle ? handle.file : undefined;
+	const op = file?.find_ioctl(request);
+
+	if (file && op) {
+		const { fs, inode, internalPath: path } = handle;
+		return await file.ioctl(op, { fs, inode, path, file: handle, process: proc }, request, [argument]);
+	}
 
 	const ioctl = ioctlAsync as unknown as (this: FSContext, fd: number, command: number, ...args: unknown[]) => Promise<unknown>;
-	const value = await ioctl.call(proc.context, fd, request, ioctl_argument(request, argument, arg));
+	return await ioctl.call(proc.context, fd, request, argument);
+}
+
+define_syscall('ioctl', async (proc, fd, request, arg) => {
+	const interrupted = watch_interrupts(proc);
+	const { argument, answer, returns, pointers, size } = ioctl_layout(request) ?? {};
+	const value = await run_ioctl(proc, fd, request, ioctl_argument(request, argument, arg));
 
 	if (interrupted()) throw withErrno('EINTR');
 
 	if (answer) {
-		const into = thread_of(proc).region.subarray(0, ioctl_size(request, answer));
+		// Where the answer goes is up to `pointers`, so the size of the argument says nothing about it
+		const into = thread_of(proc).region.subarray(0, pointers ? undefined : (size ?? ioctl_size(request, answer)));
 		into.fill(0);
 		const length = answer.encode(value, into);
 		thread_of(proc).filled(length);

@@ -9,6 +9,7 @@ import { find_ioctl } from '@zenfs/linux/uapi/ioctl';
 import { UV, withErrno } from 'kerium';
 import { err } from 'kerium/log';
 import type { DevT } from '../device.js';
+import type { Process } from '../process.js';
 import { finish_nowait } from '../wait.js';
 import type { DeviceFile, DeviceIoctl, FileOperations } from './devtmpfs.js';
 
@@ -115,7 +116,7 @@ export class OpenDeviceFile implements DeviceFile {
 		return finish_nowait<unknown>(op({ ...context, command, nowait: true }, this, ...args));
 	}
 
-	public async ioctl(op: DeviceIoctl, context: IoctlContext, command: number, args: unknown[]): Promise<unknown> {
+	public async ioctl(op: DeviceIoctl, context: IoctlContext & { process?: Process }, command: number, args: unknown[]): Promise<unknown> {
 		await this.opening;
 		return await op({ ...context, command, nowait: false }, this, ...args);
 	}
