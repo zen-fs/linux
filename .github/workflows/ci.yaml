@@ -38,3 +38,12 @@ jobs:
 
             - name: Build
               run: npm run build
+
+            - name: Unit tests
+              run: npm test
+
+            - name: Unit tests (Chrome)
+              run: npm run test:browser google-chrome
+
+            - name: Unit tests (Firefox)
+              run: npm run test:browser firefox
