@@ -22,7 +22,7 @@ import { close_file, open_file } from '../fs/open.js';
 import { create_pipe } from '../fs/pipe.js';
 import type { Process } from '../process.js';
 import { processes } from '../process.js';
-import { wait_event, wait_event_any } from '../wait.js';
+import { wait_event, wait_event_any, watch_interrupts } from '../wait.js';
 import { define_syscall, thread_of } from './table.js';
 
 /** Leave a `struct stat` in the region, which is where `stat` and friends put their answer */
@@ -48,16 +48,6 @@ function give_stat(proc: Process, inode: InodeLike): number {
 	});
 
 	return thread_of(proc).filled(Stat.size);
-}
-
-/**
- * Watch for the process being signaled, stopped, or given another program.
- * After any of those nothing is waiting for the syscall that was running, and the region isn't its to fill.
- */
-function watch_interrupts(proc: Process): () => boolean {
-	const { thread } = proc;
-	const interrupts = thread?.interrupts;
-	return () => proc.thread !== thread || thread?.interrupts !== interrupts;
 }
 
 define_syscall('open', async (proc, path, flags, mode) => {

@@ -45,6 +45,36 @@ export class WaitQueue {
 }
 
 /**
+ * Watch for the process being signaled, stopped, or given another program.
+ * After any of those nothing is waiting for the syscall that was running, and the region isn't its to fill.
+ */
+export function watch_interrupts(proc: Process): () => boolean {
+	const { thread } = proc;
+	const interrupts = thread?.interrupts;
+	return () => proc.thread !== thread || thread?.interrupts !== interrupts;
+}
+
+/**
+ * Wait for something that carries on by itself when a signal arrives.
+ * @throws EINTR when one does
+ */
+export async function interruptible<T>(work: Promise<T>, proc?: Process): Promise<T> {
+	if (!proc) return await work;
+
+	const interrupted = watch_interrupts(proc);
+	const { promise, reject } = Promise.withResolvers<never>();
+	const stop = proc.sigwait.wait_with(() => {
+		if (interrupted()) reject(withErrno('EINTR'));
+	});
+
+	try {
+		return await Promise.race([work, promise]);
+	} finally {
+		stop();
+	}
+}
+
+/**
  * Sleep until `condition` holds, i.e. `wait_event_interruptible`.
  * @throws EINTR when a signal arrives first
  */
