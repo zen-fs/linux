@@ -601,9 +601,9 @@ suite('Web Serial', () => {
 
 	test('calls that can not wait', async () => {
 		assert.throws(() => fs.writeFileSync('/dev/ttyS0', 'x'), { code: 'EAGAIN' });
-		await setTimeout(10);
+		await fs.promises.writeFile('/dev/ttyS0', '');
 		fs.writeFileSync('/dev/ttyS0', 'x');
-		await setTimeout(1);
+		while (!port.sent.length) await setTimeout(1);
 		assert.deepEqual(port.sent, [0x78]);
 
 		const { ioctlSync } = fs as unknown as { ioctlSync(path: string, command: number, argument?: unknown): unknown };
