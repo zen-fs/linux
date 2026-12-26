@@ -617,7 +617,7 @@ export class RawMidi implements SoundDevice {
 			[SndRawmidiIoctl.ProtocolVersion]: () => SNDRV_RAWMIDI_VERSION,
 			[SndRawmidiIoctl.Info]($, { private_data: { input, output } }, { stream }: SndRawmidiInfo) {
 				const substream = [output, input][stream];
-				if (stream != 0 && stream != 1) throw withErrno('EINVAL');
+				if (stream != SndRawmidiStream.Output && stream != SndRawmidiStream.Input) throw withErrno('EINVAL');
 				if (!substream) throw withErrno('ENODEV');
 				return substream.info();
 			},
@@ -675,9 +675,9 @@ snd_ctl_register_ioctl({
 	[SndControlIoctl.RawmidiInfo]({ card }: ControlFile, { device, stream, subdevice }: SndRawmidiInfo) {
 		const rawmidi = snd_rawmidi_search(card, device);
 		if (!rawmidi) throw withErrno('ENXIO');
-		if (stream != 0 && stream != 1) throw withErrno('EINVAL');
+		if (stream != SndRawmidiStream.Output && stream != SndRawmidiStream.Input) throw withErrno('EINVAL');
 
-		const substreams = rawmidi.streams[stream as SndRawmidiStream];
+		const substreams = rawmidi.streams[stream];
 		if (!substreams.length) throw withErrno('ENOENT');
 		if (!substreams[subdevice]) throw withErrno('ENXIO');
 		return substreams[subdevice].info();

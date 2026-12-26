@@ -5,6 +5,7 @@
  */
 import { withErrno } from 'kerium';
 import { struct, types as t } from 'memium';
+import type { InputBus } from './input.js';
 import type { IoctlCodec } from './ioctl.js';
 import { _IOC, _IOC_READ, _IOC_WRITE, _IOR, _IOW, bytes_codec, define_ioctl, string_codec, struct_codec, uint32_codec } from './ioctl.js';
 
@@ -37,7 +38,7 @@ export class HidrawReportDescriptor extends struct('hidraw_report_descriptor', {
 
 /** `struct hidraw_devinfo` */
 export class HidrawDevinfo extends struct('hidraw_devinfo', {
-	bustype: t.uint32,
+	bustype: t.uint32.$type<InputBus>(),
 	vendor: t.int16,
 	product: t.int16,
 }) {}

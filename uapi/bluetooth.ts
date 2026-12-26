@@ -92,14 +92,14 @@ export function str2ba(address: string): number[] {
 		.reverse();
 }
 
-export class BtSecurity extends struct('bt_security', { level: t.uint8, key_size: t.uint8, mic_len: t.uint8 }) {}
+export class BtSecurity extends struct('bt_security', { level: t.uint8.$type<BluetoothSecurity>(), key_size: t.uint8, mic_len: t.uint8 }) {}
 
 export class SockaddrL2 extends struct('sockaddr_l2', {
-	family: t.uint16,
+	family: t.uint16.$type<AddressFamily>(),
 	psm: t.uint16,
 	bdaddr: t.uint8(6).align(1),
 	cid: t.uint16,
-	bdaddr_type: t.uint8,
+	bdaddr_type: t.uint8.$type<BluetoothAddressType>(),
 }) {}
 
 export class L2capOptions extends struct('l2cap_options', {
@@ -117,7 +117,11 @@ export class L2capConninfo extends struct('l2cap_conninfo', {
 	dev_class: t.uint8(3).align(1),
 }) {}
 
-export class SockaddrHci extends struct('sockaddr_hci', { hci_family: t.uint16, hci_dev: t.uint16, hci_channel: t.uint16 }) {}
+export class SockaddrHci extends struct('sockaddr_hci', {
+	hci_family: t.uint16.$type<AddressFamily>(),
+	hci_dev: t.uint16,
+	hci_channel: t.uint16.$type<HciChannel>(),
+}) {}
 
 /** The bytes of a structure with some of its fields set. The rest are 0. */
 export function struct_bytes<T extends object>(

@@ -127,7 +127,7 @@ export const hci_sock_ops: Omit<ProtoOps, 'owner'> = {
 		copy.set(bytes.subarray(0, copy.byteLength));
 		const { hci_family, hci_dev, hci_channel } = new abi.SockaddrHci(copy.buffer);
 
-		if ((hci_family as AddressFamily) != AddressFamily.Bluetooth) throw withErrno('EINVAL');
+		if (hci_family != AddressFamily.Bluetooth) throw withErrno('EINVAL');
 		if (sk.state == BtState.BOUND) throw withErrno('EALREADY');
 		if (!mgmt_channels.has(hci_channel) || hci_dev != abi.HCI_DEV_NONE) throw withErrno('EINVAL');
 

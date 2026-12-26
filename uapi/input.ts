@@ -7,6 +7,7 @@ import { withErrno } from 'kerium';
 import { struct, types as t, union } from 'memium';
 import { long } from './abi.js';
 import { ABS_MAX, EV_MAX } from './input-event-codes.js';
+import type { EventType } from './input-event-codes.js';
 import type { IoctlCodec } from './ioctl.js';
 import {
 	_IOC,
@@ -26,14 +27,14 @@ import {
 export class InputEvent extends struct('input_event', {
 	sec: long,
 	usec: long,
-	type: t.uint16,
+	type: t.uint16.$type<EventType>(),
 	code: t.uint16,
 	value: t.int32,
 }) {}
 
 /** `struct input_id` */
 export class InputId extends struct('input_id', {
-	bustype: t.uint16,
+	bustype: t.uint16.$type<InputBus>(),
 	vendor: t.uint16,
 	product: t.uint16,
 	version: t.uint16,
@@ -59,7 +60,7 @@ const ff_envelope = struct('ff_envelope', { attack_length: t.uint16, attack_leve
 const ff_rumble_effect = struct('ff_rumble_effect', { strong_magnitude: t.uint16, weak_magnitude: t.uint16 });
 
 const ff_periodic_effect = struct('ff_periodic_effect', {
-	waveform: t.uint16,
+	waveform: t.uint16.$type<ForceFeedback>(),
 	period: t.uint16,
 	magnitude: t.int16,
 	offset: t.int16,
@@ -74,7 +75,7 @@ const ff_periodic_effect = struct('ff_periodic_effect', {
  * The pointer is the last thing in it, so it only makes the structure bigger on 64-bit platforms.
  */
 export class FfEffectAbi extends struct('ff_effect', {
-	type: t.uint16,
+	type: t.uint16.$type<ForceFeedback>(),
 	id: t.int16,
 	direction: t.uint16,
 	trigger: ff_trigger,

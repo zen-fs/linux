@@ -172,8 +172,7 @@ function read_ext_controller_info(sk: HciSock, hdev: HciDev): void {
 }
 
 function disconnect(sk: HciSock, hdev: HciDev, data: Uint8Array): void {
-	const { bdaddr, type: address_type } = new abi.MgmtAddress(data.slice().buffer);
-	const type: BluetoothAddressType = address_type;
+	const { bdaddr, type } = new abi.MgmtAddress(data.slice().buffer);
 	const answer = (status: number): void => mgmt_cmd_complete(sk, hdev.id, abi.MgmtOpcode.Disconnect, data, status);
 
 	if (type > BluetoothAddressType.LeRandom) return answer(abi.MgmtStatus.InvalidParams);

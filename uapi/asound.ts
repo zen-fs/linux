@@ -55,7 +55,7 @@ export enum SndRawmidiInfoFlag {
 export class SndRawmidiInfo extends struct('snd_rawmidi_info', {
 	device: t.uint32,
 	subdevice: t.uint32,
-	stream: t.int32,
+	stream: t.int32.$type<SndRawmidiStream>(),
 	card: t.int32,
 	flags: t.uint32,
 	id: cstring(64),
@@ -99,7 +99,7 @@ export class SndRawmidiFramingTstamp extends struct('snd_rawmidi_framing_tstamp'
 
 /** `struct snd_rawmidi_params` */
 export class SndRawmidiParams extends struct('snd_rawmidi_params', {
-	stream: t.int32,
+	stream: t.int32.$type<SndRawmidiStream>(),
 	buffer_size: t.uint32,
 	avail_min: t.uint32,
 	/** A bit field, of which only the lowest bit is used */
@@ -110,7 +110,7 @@ export class SndRawmidiParams extends struct('snd_rawmidi_params', {
 
 /** `struct snd_rawmidi_status` */
 export class SndRawmidiStatus extends struct('snd_rawmidi_status', {
-	stream: t.int32,
+	stream: t.int32.$type<SndRawmidiStream>(),
 	pad1: t.uint32,
 	tstamp_sec: long,
 	tstamp_nsec: long,

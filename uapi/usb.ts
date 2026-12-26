@@ -85,9 +85,9 @@ export class UsbDeviceDescriptor extends struct(
 	'usb_device_descriptor',
 	{
 		bLength: t.uint8,
-		bDescriptorType: t.uint8,
+		bDescriptorType: t.uint8.$type<UsbDescriptorType>(),
 		bcdUSB: t.uint16,
-		bDeviceClass: t.uint8,
+		bDeviceClass: t.uint8.$type<UsbClass>(),
 		bDeviceSubClass: t.uint8,
 		bDeviceProtocol: t.uint8,
 		bMaxPacketSize0: t.uint8,
@@ -107,7 +107,7 @@ export class UsbConfigDescriptor extends struct(
 	'usb_config_descriptor',
 	{
 		bLength: t.uint8,
-		bDescriptorType: t.uint8,
+		bDescriptorType: t.uint8.$type<UsbDescriptorType>(),
 		wTotalLength: t.uint16,
 		bNumInterfaces: t.uint8,
 		bConfigurationValue: t.uint8,
@@ -123,11 +123,11 @@ export class UsbInterfaceDescriptor extends struct(
 	'usb_interface_descriptor',
 	{
 		bLength: t.uint8,
-		bDescriptorType: t.uint8,
+		bDescriptorType: t.uint8.$type<UsbDescriptorType>(),
 		bInterfaceNumber: t.uint8,
 		bAlternateSetting: t.uint8,
 		bNumEndpoints: t.uint8,
-		bInterfaceClass: t.uint8,
+		bInterfaceClass: t.uint8.$type<UsbClass>(),
 		bInterfaceSubClass: t.uint8,
 		bInterfaceProtocol: t.uint8,
 		iInterface: t.uint8,
@@ -140,7 +140,7 @@ export class UsbEndpointDescriptor extends struct(
 	'usb_endpoint_descriptor',
 	{
 		bLength: t.uint8,
-		bDescriptorType: t.uint8,
+		bDescriptorType: t.uint8.$type<UsbDescriptorType>(),
 		bEndpointAddress: t.uint8,
 		bmAttributes: t.uint8,
 		wMaxPacketSize: t.uint16,

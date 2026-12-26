@@ -89,7 +89,7 @@ export class InputDev {
 	public phys?: string;
 	/** Something that identifies the device, like a serial number */
 	public uniq?: string;
-	public readonly id: InputIdFields = { bustype: 0, vendor: 0, product: 0, version: 0 };
+	public readonly id: InputIdFields = { bustype: 0 as number, vendor: 0, product: 0, version: 0 };
 
 	public readonly propbit = new Bitmap(INPUT_PROP_MAX + 1);
 	public readonly evbit = new Bitmap(EV_MAX + 1);

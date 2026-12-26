@@ -273,7 +273,7 @@ function is_absolute_mouse(dev: InputDev): boolean {
 		[types, [...types, EventType.MSC], [...types, EventType.MSC, EventType.REL]].some(expected => dev.evbit.equals(expected)) &&
 		dev.absbit.equals([AbsoluteAxis.X, AbsoluteAxis.Y]) &&
 		dev.keybit.equals([Button.LEFT, Button.RIGHT, Button.MIDDLE]) &&
-		(dev.id.bustype as InputBus) != InputBus.Amiga
+		dev.id.bustype != InputBus.Amiga
 	);
 }
 

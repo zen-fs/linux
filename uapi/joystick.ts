@@ -37,7 +37,7 @@ export enum JsCorrection {
 export class JsCorrAbi extends struct('js_corr', {
 	coef: t.int32(8),
 	prec: t.int16,
-	type: t.uint16,
+	type: t.uint16.$type<JsCorrection>(),
 }) {}
 
 /** How the value of an axis is corrected */

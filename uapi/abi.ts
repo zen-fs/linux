@@ -671,8 +671,8 @@ export enum LockType {
 
 /** `struct flock` */
 export class Flock extends struct('flock', {
-	type: t.int16,
-	whence: t.int16,
+	type: t.int16.$type<LockType>(),
+	whence: t.int16.$type<Whence>(),
 	start: long,
 	length: long,
 	pid: t.int32,

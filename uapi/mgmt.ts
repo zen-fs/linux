@@ -5,6 +5,7 @@
  * @see `<linux>/include/net/bluetooth/mgmt.h`
  */
 import { packed, struct, types as t } from 'memium';
+import type { BluetoothAddressType } from './bluetooth.js';
 
 export const MGMT_INDEX_NONE = 0xffff;
 
@@ -92,12 +93,20 @@ export const HCI_MAX_NAME_LENGTH = 248,
 export class MgmtHeader extends struct('mgmt_hdr', { opcode: t.uint16, index: t.uint16, len: t.uint16 }, packed) {}
 
 /** Followed by what the command answers with */
-export class MgmtCommandComplete extends struct('mgmt_ev_cmd_complete', { opcode: t.uint16, status: t.uint8 }, packed) {}
+export class MgmtCommandComplete extends struct(
+	'mgmt_ev_cmd_complete',
+	{ opcode: t.uint16.$type<MgmtOpcode>(), status: t.uint8.$type<MgmtStatus>() },
+	packed
+) {}
 
-export class MgmtCommandStatus extends struct('mgmt_ev_cmd_status', { opcode: t.uint16, status: t.uint8 }, packed) {}
+export class MgmtCommandStatus extends struct(
+	'mgmt_ev_cmd_status',
+	{ opcode: t.uint16.$type<MgmtOpcode>(), status: t.uint8.$type<MgmtStatus>() },
+	packed
+) {}
 
 /** The device a command or event is about, i.e. `struct mgmt_addr_info` */
-export class MgmtAddress extends struct('mgmt_addr_info', { bdaddr: t.uint8(6), type: t.uint8 }, packed) {}
+export class MgmtAddress extends struct('mgmt_addr_info', { bdaddr: t.uint8(6), type: t.uint8.$type<BluetoothAddressType>() }, packed) {}
 
 export class MgmtVersion extends struct('mgmt_rp_read_version', { version: t.uint8, revision: t.uint16 }, packed) {}
 
@@ -150,9 +159,17 @@ export class MgmtDeviceConnected extends struct(
 	packed
 ) {}
 
-export class MgmtDeviceDisconnected extends struct('mgmt_ev_device_disconnected', { bdaddr: t.uint8(6), type: t.uint8, reason: t.uint8 }, packed) {}
+export class MgmtDeviceDisconnected extends struct(
+	'mgmt_ev_device_disconnected',
+	{ bdaddr: t.uint8(6), type: t.uint8.$type<BluetoothAddressType>(), reason: t.uint8.$type<MgmtDisconnectReason>() },
+	packed
+) {}
 
-export class MgmtConnectFailed extends struct('mgmt_ev_connect_failed', { bdaddr: t.uint8(6), type: t.uint8, status: t.uint8 }, packed) {}
+export class MgmtConnectFailed extends struct(
+	'mgmt_ev_connect_failed',
+	{ bdaddr: t.uint8(6), type: t.uint8.$type<BluetoothAddressType>(), status: t.uint8.$type<MgmtStatus>() },
+	packed
+) {}
 
 /** Followed by EIR data */
 export class MgmtDeviceFound extends struct(
@@ -161,4 +178,4 @@ export class MgmtDeviceFound extends struct(
 	packed
 ) {}
 
-export class MgmtDiscovering extends struct('mgmt_ev_discovering', { type: t.uint8, discovering: t.uint8 }, packed) {}
+export class MgmtDiscovering extends struct('mgmt_ev_discovering', { type: t.uint8.$type<DiscoveryType>(), discovering: t.uint8 }, packed) {}
