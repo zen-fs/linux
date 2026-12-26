@@ -108,6 +108,16 @@ export class DeviceKObject extends KObject {
 		}
 		type?.uevent?.(this.device, env);
 	}
+
+	/** The variables uevents for the device have, i.e. `uevent_show` */
+	show_uevent(): string {
+		const env: UEventEnv = {};
+		this.uevent(env);
+		delete env.SUBSYSTEM;
+		return Object.entries(env)
+			.map(([name, value]) => `${name}=${value}\n`)
+			.join('');
+	}
 }
 
 export interface DeviceInit extends Partial<
@@ -152,6 +162,9 @@ export class Device<TData = unknown> {
 	public kobject?: DeviceKObject;
 
 	public attrs: Record<string, DeviceAttribute> = {};
+
+	/** Attributes that go in a directory under the device, by the name of the directory */
+	public groups: Record<string, Record<string, DeviceAttribute>> = {};
 
 	public power: Partial<DevicePowerInfo> = {};
 
@@ -376,10 +389,15 @@ export class Device<TData = unknown> {
 
 		const kobj = new DeviceKObject(this, parent);
 		this.kobject = kobj;
-		kobj.add_uevent_attr();
+		kobj.add_uevent_attr(() => kobj.show_uevent());
 
 		const attrs = { ...this.bus?.dev_attrs, ...this.class?.dev_attrs, ...this.type?.dev_attrs, ...this.attrs };
 		for (const [name, attr] of Object.entries(attrs)) kobj.children.set(name, { ...attr, name });
+
+		for (const [group_name, group] of Object.entries(this.groups)) {
+			const directory = new KObject(group_name, kobj);
+			for (const [name, attr] of Object.entries(group)) directory.children.set(name, { ...attr, name });
+		}
 
 		const devt = this.dev_t;
 		if (devt) {

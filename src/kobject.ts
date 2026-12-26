@@ -114,10 +114,11 @@ export class KObject {
 		this.notify_uevent(action, env);
 	}
 
-	add_uevent_attr() {
+	add_uevent_attr(show?: () => string) {
 		this.children.set('uevent', {
 			name: 'uevent',
-			mode: S_IWUSR,
+			mode: show ? 0o644 : S_IWUSR,
+			show,
 			store: value => this.send_uevent(value),
 		} satisfies Attribute);
 	}
