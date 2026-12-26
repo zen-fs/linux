@@ -58,7 +58,7 @@ import { do_prlimit } from '../../rlimit.js';
 import { getpriority, setpriority } from '../../sched.js';
 import type { PendingSignal, SignalDisposition, SignalSet } from '../../signal.js';
 import { SIG_DFL, Signal, signal_of, sigset_of } from '../../signal.js';
-import { ksys_getdents, ksys_read } from '../../syscall/fs.js';
+import { chown_file, ksys_getdents, ksys_read, utimes_file } from '../../syscall/fs.js';
 import type { SyscallHandler, SyscallTable } from '../../syscall/table.js';
 import { ksys, thread_of } from '../../syscall/table.js';
 import { memory_usage, uptime } from '../../sysinfo.js';
@@ -285,8 +285,7 @@ async function do_statx(proc: Process, dirfd: number, path: number, flags: numbe
 function do_utimes(proc: Process, dirfd: number, path: number, times: (number | undefined)[], flags: number): ReturnType<SyscallHandler<never>> {
 	const [atime, mtime] = times;
 	if (is_descriptor(proc, dirfd, path, flags)) {
-		const handle = fget_raw(proc.context, dirfd);
-		handle.utimesSync(atime ?? handle.inode.atimeMs, mtime ?? handle.inode.mtimeMs);
+		utimes_file(fget_raw(proc.context, dirfd), atime, mtime);
 		return 0;
 	}
 	if (!path && dirfd != AT_FDCWD) return ksys(proc, 'futimes', dirfd, atime, mtime);
@@ -884,6 +883,10 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_epoll_pwait2: (proc, fd, pointer, count, timeout, mask, size) =>
 		with_sigmask(proc, mask, size, () => do_epoll_wait(proc, fd, pointer, count, timeout_of(proc, Timespec, timeout))),
 
+	SYS_inotify_init: proc => ksys(proc, 'inotify_init', 0),
+	SYS_inotify_init1: (proc, flags) => ksys(proc, 'inotify_init', flags),
+	SYS_inotify_add_watch: (proc, fd, path, mask) => ksys(proc, 'inotify_add_watch', fd, path_of(proc, path), mask >>> 0),
+	SYS_inotify_rm_watch: (proc, fd, wd) => ksys(proc, 'inotify_rm_watch', fd, wd),
 	SYS_signalfd: (proc, fd, mask, size) => ksys(proc, 'signalfd', fd, get_sigset(memory_of(proc), mask, size), 0),
 	SYS_signalfd4: (proc, fd, mask, size, flags) => ksys(proc, 'signalfd', fd, get_sigset(memory_of(proc), mask, size), flags),
 
@@ -913,7 +916,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_lchown: (proc, path, uid, gid) => ksys(proc, 'chown', path_of(proc, path), uid, gid, true),
 	SYS_fchownat(proc, dirfd, path, uid, gid, flags) {
 		if (is_descriptor(proc, dirfd, path, flags)) {
-			fget_raw(proc.context, dirfd).chownSync(uid, gid);
+			chown_file(fget_raw(proc.context, dirfd), uid, gid);
 			return 0;
 		}
 		return ksys(proc, 'chown', path_or_empty(proc, dirfd, path, flags), uid, gid, !!(flags & AtFlag.NoFollow));

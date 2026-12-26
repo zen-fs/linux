@@ -12,7 +12,8 @@ import { copy_capabilities, initial_capabilities } from './capability.js';
 import { console_tty } from './console.js';
 import type { TTY } from './drivers/tty/tty.js';
 import { DeviceHandle } from './fs/file.js';
-import { remove_file_locks, remove_locks } from './fs/locks.js';
+import { finish_close } from './fs/file_table.js';
+import { remove_locks } from './fs/locks.js';
 import { open_file } from './fs/open.js';
 import type { Limits } from './rlimit.js';
 import { initial_limits } from './rlimit.js';
@@ -537,7 +538,7 @@ export class Process {
 			} catch {
 				// A descriptor that is already gone is not worth failing an exit over
 			}
-			remove_file_locks(handle);
+			finish_close(handle);
 			if (handle instanceof DeviceHandle && handle.released) released.push(handle.released);
 		}
 

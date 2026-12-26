@@ -8,6 +8,7 @@ import {
 	O_NOFOLLOW,
 	O_NONBLOCK,
 	O_RDWR,
+	O_TRUNC,
 	O_WRONLY,
 	S_IFBLK,
 	S_IFCHR,
@@ -43,6 +44,7 @@ import {
 	write_dirents,
 } from '@zenfs/linux/uapi/abi';
 import { _IOC_SIZE, ioctl_layout, ioctl_size } from '@zenfs/linux/uapi/ioctl';
+import { Mask } from '@zenfs/linux/uapi/inotify';
 import { withErrno } from 'kerium';
 import { encodeUTF8 } from 'utilium';
 import { Cap, require_capable } from '../capability.js';
@@ -55,6 +57,7 @@ import { DeviceHandle, fget, fget_raw } from '../fs/file.js';
 import { AnsweredError } from '../fs/ioctl.js';
 import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
+import { creating, moving, notify_both, notify_entry, notify_file, notify_inode, notify_path, removing } from '../fs/notify.js';
 import { memfd_create } from '../fs/memfd.js';
 import { resolve_scoped } from '../fs/namei.js';
 import { close_file, linked_handle, open_file, open_path, path_flags } from '../fs/open.js';
@@ -102,7 +105,9 @@ async function do_open(proc: Process, path: string, flags: number, mode: number)
 		if (stats && isSymbolicLink(stats)) throw withErrno('ELOOP');
 	}
 
+	const created = flags & O_CREAT ? vfs.resolve(proc.context, path) : undefined;
 	const { handle, opening } = open_file(proc.context, path, { flag: flags, mode, allowDirectory });
+	if (created && !created.stats) notify_entry(created.fs, created.path, Mask.Create);
 
 	try {
 		if (opening) await interruptible(opening, proc);
@@ -112,7 +117,10 @@ async function do_open(proc: Process, path: string, flags: number, mode: number)
 		throw error;
 	}
 
-	return fd_install(proc, handle, !!(flags & O_CLOEXEC));
+	const fd = fd_install(proc, handle, !!(flags & O_CLOEXEC));
+	notify_file(handle, Mask.Open);
+	if (flags & O_TRUNC && (!created || created.stats)) notify_file(handle, Mask.Modify);
+	return fd;
 }
 
 define_syscall('open', do_open);
@@ -238,8 +246,7 @@ async function read_shown(
 	return data;
 }
 
-/** Read from a descriptor, which is what every way of reading ends up doing @returns how many bytes were read */
-export async function ksys_read(proc: Process, fd: number, into: Uint8Array, position: number): Promise<number> {
+async function do_read(proc: Process, fd: number, into: Uint8Array, position: number): Promise<number> {
 	const handle = fget(proc.context, fd);
 	const length = into.byteLength;
 	const start = position < 0 ? undefined : position;
@@ -273,13 +280,20 @@ export async function ksys_read(proc: Process, fd: number, into: Uint8Array, pos
 	return give(buffer.subarray(0, got));
 }
 
+/** Read from a descriptor, which is what every way of reading ends up doing @returns how many bytes were read */
+export async function ksys_read(proc: Process, fd: number, into: Uint8Array, position: number): Promise<number> {
+	const handle = fget(proc.context, fd);
+	const length = await do_read(proc, fd, into, position);
+	if (length) notify_file(handle, Mask.Access);
+	return length;
+}
+
 define_syscall('read', async (proc, fd, count, position) => {
 	const thread = thread_of(proc);
 	return thread.filled(await ksys_read(proc, fd, thread.region.subarray(0, count), position));
 });
 
-define_syscall('write', async (proc, fd, data, position) => {
-	const handle = fget(proc.context, fd);
+async function do_write(proc: Process, handle: Handle, data: Uint8Array, position: number): Promise<number> {
 	const start = position < 0 ? undefined : position;
 	if (start !== undefined) assert_seekable(handle);
 
@@ -314,6 +328,13 @@ define_syscall('write', async (proc, fd, data, position) => {
 	if (handle.fs instanceof KernelFS) return await handle.write(data, 0, data.byteLength, start);
 
 	return handle.writeSync(data, 0, data.byteLength, start);
+}
+
+define_syscall('write', async (proc, fd, data, position) => {
+	const handle = fget(proc.context, fd);
+	const length = await do_write(proc, handle, data, position);
+	if (length) notify_file(handle, Mask.Modify);
+	return length;
 });
 
 define_syscall('lseek', (proc, fd, offset, whence) => {
@@ -338,7 +359,11 @@ define_syscall('lseek', (proc, fd, offset, whence) => {
 	return handle.position;
 });
 
-define_syscall('ftruncate', (proc, fd, length) => fget(proc.context, fd).truncateSync(length));
+define_syscall('ftruncate', (proc, fd, length) => {
+	const handle = fget(proc.context, fd);
+	handle.truncateSync(length);
+	notify_file(handle, Mask.Modify);
+});
 
 function fsync(proc: Process, fd: number): void | Promise<void> {
 	const handle = fget(proc.context, fd);
@@ -507,14 +532,15 @@ export function ksys_getdents(proc: Process, fd: number, into: Uint8Array): numb
 	const { length, position } = write_dirents(into, entries, handle.position);
 	if (!length && position < entries.length) throw withErrno('EINVAL');
 	handle.position = position;
+	notify_file(handle, Mask.Access);
 	return length;
 }
 
 define_syscall('getdents', (proc, fd) => thread_of(proc).filled(ksys_getdents(proc, fd, thread_of(proc).region)));
 
-define_syscall('mkdir', (proc, path, mode) => void vfs.mkdir.call(proc.context, path, { mode }));
-define_syscall('rmdir', (proc, path) => fs.rmdirSync.call(proc.context, path));
-define_syscall('unlink', (proc, path) => fs.unlinkSync.call(proc.context, path));
+define_syscall('mkdir', (proc, path, mode) => void creating(proc.context, path, () => vfs.mkdir.call(proc.context, path, { mode }), Mask.Directory));
+define_syscall('rmdir', (proc, path) => removing(proc.context, path, () => fs.rmdirSync.call(proc.context, path)));
+define_syscall('unlink', (proc, path) => removing(proc.context, path, () => fs.unlinkSync.call(proc.context, path)));
 
 /** Make a file that isn't a directory, i.e. `do_mknodat` */
 define_syscall('mknod', (proc, path, mode, dev) => {
@@ -525,7 +551,9 @@ define_syscall('mknod', (proc, path, mode, dev) => {
 	const is_device = type == S_IFCHR || type == S_IFBLK;
 	if (is_device) require_capable(proc, Cap.MKNOD);
 
-	using handle = vfs.open(proc.context, path, { flag: O_CREAT | O_EXCL | O_WRONLY, mode: mode & 0o7777, preserveSymlinks: true });
+	using handle = creating(proc.context, path, () =>
+		vfs.open(proc.context, path, { flag: O_CREAT | O_EXCL | O_WRONLY, mode: mode & 0o7777, preserveSymlinks: true })
+	);
 	if (type == S_IFREG) return;
 	handle._setType(type);
 	if (is_device) handle.inode.rdev = toDev(decode_dev(dev));
@@ -534,30 +562,67 @@ define_syscall('mknod', (proc, path, mode, dev) => {
 define_syscall('rename', (proc, from, to, flags = 0) => {
 	if (flags & ~RenameFlag.NoReplace) throw withErrno('EINVAL');
 	if (flags && vfs.resolve(proc.context, to, true).stats) throw withErrno('EEXIST');
-	vfs.rename.call(proc.context, from, to);
+	moving(proc.context, from, to, () => vfs.rename.call(proc.context, from, to));
 });
 
-define_syscall('link', (proc, target, path, follow) =>
-	vfs.link.call(proc.context, follow ? vfs.resolve(proc.context, target).fullPath : target, path)
-);
-define_syscall('symlink', (proc, target, path) => fs.symlinkSync.call(proc.context, target, path));
+define_syscall('link', (proc, target, path, follow) => {
+	const { fs, stats, fullPath } = vfs.resolve(proc.context, target, !follow);
+	creating(proc.context, path, () => {
+		vfs.link.call(proc.context, follow ? fullPath : target, path);
+		notify_inode(fs, stats!, Mask.Attributes);
+	});
+});
+define_syscall('symlink', (proc, target, path) => creating(proc.context, path, () => fs.symlinkSync.call(proc.context, target, path)));
 define_syscall('readlink', (proc, path) => thread_of(proc).put(encodeUTF8(vfs.readlink.call(proc.context, path))));
 define_syscall('realpath', (proc, path) => thread_of(proc).put(encodeUTF8(fs.realpathSync.call(proc.context, path) as string)));
 
-define_syscall('truncate', (proc, path, length) => fs.truncateSync.call(proc.context, path, length));
-define_syscall('chmod', (proc, path, mode) => fs.chmodSync.call(proc.context, path, mode));
-define_syscall('fchmod', (proc, fd, mode) => fget(proc.context, fd).chmodSync(mode));
-define_syscall('chown', (proc, path, uid, gid, noFollow) => vfs.chown.call(proc.context, path, uid, gid, noFollow));
-define_syscall('fchown', (proc, fd, uid, gid) => fget(proc.context, fd).chownSync(uid, gid));
+define_syscall('truncate', (proc, path, length) => {
+	fs.truncateSync.call(proc.context, path, length);
+	notify_path(proc.context, path, Mask.Modify);
+});
+define_syscall('chmod', (proc, path, mode) => {
+	fs.chmodSync.call(proc.context, path, mode);
+	notify_path(proc.context, path, Mask.Attributes);
+});
+define_syscall('fchmod', (proc, fd, mode) => {
+	const handle = fget(proc.context, fd);
+	handle.chmodSync(mode);
+	notify_file(handle, Mask.Attributes);
+});
+define_syscall('chown', (proc, path, uid, gid, noFollow) => {
+	vfs.chown.call(proc.context, path, uid, gid, noFollow);
+	if (uid != -1 || gid != -1) notify_path(proc.context, path, Mask.Attributes, noFollow);
+});
+
+/** Change who a file belongs to, including one that is only open for its path */
+export function chown_file(handle: Handle, uid: number, gid: number): void {
+	handle.chownSync(uid, gid);
+	const { fs, vnode, inode } = handle;
+	if (uid != -1 || gid != -1) notify_both(fs, vnode.path, inode, Mask.Attributes);
+}
+
+define_syscall('fchown', (proc, fd, uid, gid) => chown_file(fget(proc.context, fd), uid, gid));
+
+/** What changing the times of a file is, i.e. `fsnotify_change` */
+function times_mask(atime?: number, mtime?: number): number {
+	if (atime !== undefined && mtime !== undefined) return Mask.Attributes;
+	return atime !== undefined ? Mask.Access : mtime !== undefined ? Mask.Modify : 0;
+}
+
+/** Change the times of a file, including one that is only open for its path */
+export function utimes_file(handle: Handle, atime?: number, mtime?: number): void {
+	const { fs, vnode, inode } = handle;
+	handle.utimesSync(atime ?? inode.atimeMs, mtime ?? inode.mtimeMs);
+	notify_both(fs, vnode.path, inode, times_mask(atime, mtime));
+}
+
 define_syscall('utimes', (proc, path, atime, mtime, noFollow) => {
 	const { fullPath } = vfs.resolve(proc.context, path, noFollow);
 	const inode = vfs.stat.call(proc.context, fullPath, true);
 	vfs.utimes.call(proc.context, fullPath, (atime ?? inode.atimeMs) / 1000, (mtime ?? inode.mtimeMs) / 1000, true);
+	notify_path(proc.context, fullPath, times_mask(atime, mtime), true);
 });
-define_syscall('futimes', (proc, fd, atime, mtime) => {
-	const handle = fget(proc.context, fd);
-	handle.utimesSync(atime ?? handle.inode.atimeMs, mtime ?? handle.inode.mtimeMs);
-});
+define_syscall('futimes', (proc, fd, atime, mtime) => utimes_file(fget(proc.context, fd), atime, mtime));
 define_syscall('access', (proc, path, mode) => {
 	if (!linked_handle(proc.context, path)) fs.accessSync.call(proc.context, path, mode);
 });
@@ -574,14 +639,14 @@ define_syscall('fallocate', (proc, fd, mode, offset, length) => {
 
 	if (!mode) {
 		if (end > inode.size) handle.truncateSync(end);
+		notify_file(handle, Mask.Modify);
 		return;
 	}
 
 	if (mode & ~(FallocateFlag.KeepSize | FallocateFlag.PunchHole) || !(mode & FallocateFlag.KeepSize)) throw withErrno('ENOTSUP');
-	if (!(mode & FallocateFlag.PunchHole)) return;
-
-	const hole = Math.min(end, inode.size) - offset;
+	const hole = mode & FallocateFlag.PunchHole ? Math.min(end, inode.size) - offset : 0;
 	if (hole > 0) handle.writeSync(new Uint8Array(hole), 0, hole, offset);
+	notify_file(handle, Mask.Modify);
 });
 
 define_syscall('sync', async proc => {
@@ -601,11 +666,13 @@ function may_write_xattr(proc: Process, name: string): void {
 define_syscall('setxattr', (proc, path, name, value, noFollow) => {
 	may_write_xattr(proc, name);
 	xattr.setSync.call(proc.context, path, name as xattr.Name, value, { noFollow });
+	notify_path(proc.context, path, Mask.Attributes, noFollow);
 });
 
 define_syscall('removexattr', (proc, path, name) => {
 	may_write_xattr(proc, name);
 	xattr.removeSync.call(proc.context, path, name as xattr.Name);
+	notify_path(proc.context, path, Mask.Attributes);
 });
 
 define_syscall('listxattr', (proc, path) => thread_of(proc).put(encodeUTF8(xattr.listSync.call(proc.context, path).join('\0'))));

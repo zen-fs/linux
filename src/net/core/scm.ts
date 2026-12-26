@@ -7,7 +7,7 @@ import { Errno, withErrno } from 'kerium';
 import { Cap, capable } from '../../capability.js';
 import { fd_install } from '../../fs/fcntl.js';
 import { fget_raw } from '../../fs/file.js';
-import { fput } from '../../fs/locks.js';
+import { fput } from '../../fs/file_table.js';
 import { pidfd_create } from '../../fs/pidfs.js';
 import type { Process } from '../../process.js';
 import { processes } from '../../process.js';

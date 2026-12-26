@@ -12,7 +12,7 @@ import type { GrowableMemory, Section } from 'memium/memory';
 import { WebAssemblyMemory } from 'memium/memory';
 import { decodeUTF8 } from 'utilium';
 import { DeviceHandle } from '../fs/file.js';
-import { fput } from '../fs/locks.js';
+import { fput } from '../fs/file_table.js';
 import { KernelFS } from '../fs/kernfs.js';
 
 /** In bytes. This is what programs are compiled for, and isn't the size of a WebAssembly page. */

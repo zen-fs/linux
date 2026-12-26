@@ -1085,6 +1085,11 @@ export interface Syscalls {
 	// Events
 	/** @param flags some of `EventFdFlag` */
 	eventfd(count: number, flags: number): number;
+	/** @param flags some of `InitFlag` in `./inotify.js` */
+	inotify_init(flags: number): number;
+	/** @param mask some of `Mask` and `WatchFlag` in `./inotify.js` */
+	inotify_add_watch(fd: number, path: string, mask: number): number;
+	inotify_rm_watch(fd: number, wd: number): number;
 	/** @param flags some of `TimerFdFlag` */
 	timerfd_create(clock: Clock, flags: number): number;
 	/**

@@ -15,7 +15,8 @@ import { withErrno } from 'kerium';
 import { DevTmpFS } from './devtmpfs.js';
 import { DeviceHandle, fget_raw } from './file.js';
 import { KernelFS } from './kernfs.js';
-import { remove_file_locks, remove_locks } from './locks.js';
+import { finish_close } from './file_table.js';
+import { remove_locks } from './locks.js';
 import { MemFdHandle } from './memfd.js';
 import { max_links } from './namei.js';
 import { open_fifo, reopen_pipe } from './pipe.js';
@@ -118,7 +119,7 @@ export async function close_file($: FSContext, fd: number): Promise<void> {
 	try {
 		fs.closeSync.call($, fd);
 	} finally {
-		remove_file_locks(handle);
+		finish_close(handle);
 	}
 	if (handle instanceof DeviceHandle) await handle.released;
 }

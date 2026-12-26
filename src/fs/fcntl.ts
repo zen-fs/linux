@@ -8,7 +8,8 @@ import { Cap, require_capable } from '../capability.js';
 import type { Process } from '../process.js';
 import { thread_of } from '../syscall/table.js';
 import { DeviceHandle, fget, fget_raw } from './file.js';
-import { fput, get_lock, set_lock } from './locks.js';
+import { fput } from './file_table.js';
+import { get_lock, set_lock } from './locks.js';
 import { memfd_add_seals, memfd_get_seals } from './memfd.js';
 
 /** The flags `F_SETFL` can change, i.e. `SETFL_MASK` */

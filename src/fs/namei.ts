@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** @see `<linux>/fs/namei.c` */
-import type { FSContext } from '@zenfs/core';
+import type { FileSystem, FSContext } from '@zenfs/core';
 import { isDirectory, isSymbolicLink } from '@zenfs/core/internal/inode';
 import { dirname, isAbsolute, join } from '@zenfs/core/path';
 import * as vfs from '@zenfs/core/vfs/sync';
@@ -31,9 +31,9 @@ export function resolve_scoped($: FSContext, base: string, path: string, flags: 
 		real = in_root ? scope : '/';
 	};
 
-	const start = vfs.resolve($, isAbsolute(path) && !in_root ? '/' : real).fs;
-	const assert_same_mount = (fs: unknown): void => {
-		if (flags & ResolveFlag.NoCrossDevice && fs !== start) throw withErrno('EXDEV');
+	const start = vfs.resolve($, isAbsolute(path) && !in_root ? '/' : real).fs.uuid;
+	const assert_same_mount = ({ uuid }: FileSystem): void => {
+		if (flags & ResolveFlag.NoCrossDevice && uuid != start) throw withErrno('EXDEV');
 	};
 
 	if (isAbsolute(path)) jump_to_root();

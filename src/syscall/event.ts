@@ -3,6 +3,7 @@
 import { EpollEvent } from '@zenfs/linux/uapi/event';
 import { eventfd } from '../fs/eventfd.js';
 import { epoll_create, epoll_ctl, epoll_wait } from '../fs/eventpoll.js';
+import { inotify_add_watch, inotify_init, inotify_rm_watch } from '../fs/inotify.js';
 import { signalfd } from '../fs/signalfd.js';
 import { timerfd_create, timerfd_gettime, timerfd_settime } from '../fs/timerfd.js';
 import type { Process } from '../process.js';
@@ -18,6 +19,9 @@ export function give_setting(proc: Process, { value, interval }: TimerSetting): 
 }
 
 define_syscall('eventfd', eventfd);
+define_syscall('inotify_init', inotify_init);
+define_syscall('inotify_add_watch', inotify_add_watch);
+define_syscall('inotify_rm_watch', inotify_rm_watch);
 define_syscall('signalfd', signalfd);
 
 define_syscall('timerfd_create', timerfd_create);

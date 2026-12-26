@@ -4,6 +4,7 @@ import { InMemoryStore, InodeFlags, isBlockDevice, isCharacterDevice, StoreFS } 
 import { S_IFBLK, S_IFCHR, S_IFDIR } from '@zenfs/core/constants';
 import type { IoctlContext } from '@zenfs/core/internal/ioctl';
 import { dirname } from '@zenfs/core/path';
+import { Mask } from '@zenfs/linux/uapi/inotify';
 import { withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import type { Device, DevT } from '../device.js';
@@ -13,6 +14,7 @@ import type { WaitQueue } from '../wait.js';
 import * as block_dev from './block_dev.js';
 import * as char_dev from './char_dev.js';
 import { DeviceHandle, OpenDeviceFile, SharedDeviceFile } from './file.js';
+import { notify_entry, notify_removed } from './notify.js';
 
 /**
  * An open file a device driver is operating on, i.e. `struct file`.
@@ -243,6 +245,7 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 
 		this._create_path(dirname(path));
 		this.mknodSync(path, (mode || 0o600) | (is_block_dev(device) ? S_IFBLK : S_IFCHR), toDev(device.dev_t));
+		notify_entry(this, path, Mask.Create);
 	}
 
 	/**
@@ -267,6 +270,8 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 		if (inode.rdev != toDev(device.dev_t)) return;
 
 		this.unlinkSync(path);
+		notify_removed(this, inode);
+		notify_entry(this, path, Mask.Delete);
 		if (path.lastIndexOf('/') > 0) this._delete_path(dirname(path));
 	}
 

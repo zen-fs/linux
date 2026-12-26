@@ -246,23 +246,13 @@ export async function flock(proc: Process, fd: number, operation: number): Promi
 	return 0;
 }
 
-/** Let go of the locks of an open file if nothing refers to it anymore, i.e. `locks_remove_file` */
+/** Let go of the locks of an open file, i.e. `locks_remove_file` */
 export function remove_file_locks(handle: Handle): void {
-	if (!handle.isClosed) return;
 	const locks = locked_files.get(handle.vnode);
 	if (!locks) return;
 	locks.held = locks.held.filter(({ owner }) => owner !== handle);
 	locks.whole = locks.whole.filter(({ owner }) => owner !== handle);
 	locks.released.wake_up();
-}
-
-/** Let go of a reference to an open file, i.e. `fput` */
-export function fput(handle: Handle): void {
-	try {
-		handle.closeSync();
-	} finally {
-		remove_file_locks(handle);
-	}
 }
 
 /** Let go of the locks a process has on a file. Closing any of its descriptors for the file does this, i.e. `locks_remove_posix`. */

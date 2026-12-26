@@ -97,6 +97,7 @@ suite('openat2', () => {
 		assert.equal(await open(magic, 0), 'file');
 		assert.equal(await open(magic, NoMagicLinks), -Errno.ELOOP);
 		assert.equal(await open(magic, NoCrossDevice), -Errno.EXDEV);
+		assert.equal(await open('link/../file', NoCrossDevice), 'file');
 		assert.equal(await syscall(proc, 'openat2', AT_FDCWD, 'proc/mounts', 0, 0, NoCrossDevice), -Errno.EXDEV);
 	});
 
