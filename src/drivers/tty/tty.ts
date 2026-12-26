@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { IoctlContext, IoctlOps } from '@zenfs/core/internal/ioctl';
-import type { Termios } from '@zenfs/linux/uapi/abi';
-import { iflags, lflags, oflags, tcflush } from '@zenfs/linux/uapi/abi';
+import type { Termios, Termios2 } from '@zenfs/linux/uapi/abi';
+import { cflags, iflags, lflags, oflags, tcflush } from '@zenfs/linux/uapi/abi';
+import type { SerialCounts, SerialInfo } from '@zenfs/linux/uapi/serial';
+import { modem_lines } from '@zenfs/linux/uapi/serial';
 import { withErrno } from 'kerium';
 import { encodeUTF8 } from 'utilium';
 import { Device, type DevNode } from '../../device.js';
 import * as char_dev from '../../fs/char_dev.js';
 import { CharDevice } from '../../fs/char_dev.js';
 import type { DeviceFile, DeviceIoctlContext, FileOperations } from '../../fs/devtmpfs.js';
-import { EPOLLIN, EPOLLOUT } from '../../fs/devtmpfs.js';
+import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../../fs/devtmpfs.js';
 import type { Module } from '../../module.js';
 import type { Process } from '../../process.js';
 import { Signal } from '../../signal.js';
-import { WaitQueue } from '../../wait.js';
+import { interruptible, wait_event, wait_event_any, WaitQueue } from '../../wait.js';
 import { Class } from '../base/class.js';
 import { LineDiscipline } from './n_tty.js';
-import { default_termios } from './termios.js';
+import { default_termios, termios_baud_rate, termios_copy_hw, termios_input_baud_rate } from './termios.js';
 
 /** What a tty is driving, i.e. `enum tty_driver_type` */
 export type TTYDriverType = 'system' | 'console' | 'serial' | 'pty';
@@ -47,8 +49,25 @@ export interface TTYOperations {
 	open?(tty: TTY): void | Promise<void>;
 	/** Called for every `open` that worked. `tty.count` is 0 for the last. */
 	close?(tty: TTY): void | Promise<void>;
-	/** Called after the line settings change, e.g. when something turns off echo. They are changed back if this fails. */
-	set_termios?(tty: TTY, old: Termios, nowait: boolean): void | Promise<void>;
+	/**
+	 * Called after the line settings change, e.g. when something turns off echo. They are changed back if this fails.
+	 * Settings the hardware can't do have to be corrected in `tty.termios`. Without this none of its settings can change.
+	 */
+	set_termios?(tty: TTY, old: Termios2, nowait: boolean): void | Promise<void>;
+	/** How many bytes were written but not sent. Without this output is never held back. */
+	chars_in_buffer?(tty: TTY): number;
+	/** Wait for everything written to be sent */
+	wait_until_sent?(tty: TTY, nowait: boolean): void | Promise<void>;
+	/** Throw away everything written but not sent */
+	flush_buffer?(tty: TTY, nowait: boolean): void | Promise<void>;
+	/** Start or stop sending a break */
+	break_ctl?(tty: TTY, active: boolean, nowait: boolean): void | Promise<void>;
+	/** @returns the modem lines that are raised, as `modem_lines` */
+	tiocmget?(tty: TTY, nowait: boolean): number | Promise<number>;
+	/** Raise and lower modem lines */
+	tiocmset?(tty: TTY, set: number, clear: number, nowait: boolean): void | Promise<void>;
+	get_serial?(tty: TTY): SerialInfo;
+	get_icount?(tty: TTY): SerialCounts;
 	winsize?(tty: TTY): WinSize | undefined;
 	/**
 	 * The terminal this one's output ends up on, which is only interesting for a tty that
@@ -71,7 +90,7 @@ export class TTY {
 	/** The line discipline, i.e. `tty->ldisc`. Only N_TTY exists. */
 	public readonly ldisc: LineDiscipline;
 
-	public termios: Termios;
+	public termios: Termios2;
 
 	/** The device in sysfs, only set while the tty is registered */
 	public device?: Device;
@@ -118,7 +137,7 @@ export class TTY {
 		return this.ldisc.available;
 	}
 
-	/** Whatever is waiting for input to arrive, i.e. `tty->read_wait` */
+	/** Whatever is waiting for input to arrive or output to be sent, i.e. `tty->read_wait` and `tty->write_wait` */
 	public readonly read_wait = new WaitQueue();
 
 	/** Whether a read would come back with something, i.e. `input_available_p` */
@@ -140,6 +159,52 @@ export class TTY {
 	 * The line discipline is what decides when that is, since only it knows whether a line is finished.
 	 */
 	public wake_read(): void {
+		this.read_wait.wake_up();
+	}
+
+	/** Let whatever is waiting know there is room for output, i.e. `tty_wakeup` */
+	public wake_write(): void {
+		this.read_wait.wake_up();
+	}
+
+	/** What a driver that is holding off input waits on */
+	protected readonly unthrottle_wait = new WaitQueue();
+
+	/** @internal */
+	public wake_unthrottle(): void {
+		this.unthrottle_wait.wake_up();
+	}
+
+	/**
+	 * Hold off while there is too much input nobody has read, i.e. `tty_throttle`.
+	 * @param keep_waiting checked every time something is read, or `wake_unthrottle` is called
+	 */
+	public async throttle(keep_waiting: () => boolean): Promise<void> {
+		if (!this.ldisc.full) return;
+		await wait_event(this.unthrottle_wait, () => this.available <= unthrottle_threshold || !keep_waiting());
+	}
+
+	/** Whether the terminal went away while it was open. Files that have it open are of no more use. */
+	public hung_up: boolean = false;
+
+	/** Whatever is waiting for a break to be over, unless the terminal hangs up first */
+	protected readonly break_wait = new WaitQueue();
+
+	/**
+	 * Cut off everything that has the terminal open, i.e. `tty_hangup`.
+	 * Whoever drives the terminal has to stop on its own.
+	 */
+	public hangup(): void {
+		if (this.hung_up) return;
+		this.hung_up = true;
+
+		const { foreground } = this;
+		foreground?.kill(Signal.HUP);
+		foreground?.kill(Signal.CONT);
+		this.foreground = undefined;
+
+		this.ldisc.flush();
+		this.break_wait.wake_up();
 		this.read_wait.wake_up();
 	}
 
@@ -180,6 +245,7 @@ export class TTY {
 	/** Stop using the terminal */
 	public close(): void | Promise<void> {
 		this.count--;
+		if (this.hung_up) return;
 
 		const closing = this.driver.ops.close?.(this);
 		if (!(closing instanceof Promise)) return;
@@ -205,18 +271,70 @@ export class TTY {
 
 	/** Send bytes to the terminal, after output processing */
 	public write(data: Uint8Array, nowait: boolean = false): void | Promise<void> {
-		return this.driver.ops.write(this, this.ldisc.process_output(data), nowait);
+		return this.write_raw(this.ldisc.process_output(data), nowait);
 	}
 
 	/** Send bytes to the terminal without output processing, e.g. for echoing */
 	public write_raw(data: Uint8Array, nowait: boolean = false): void | Promise<void> {
+		if (this.hung_up) throw withErrno('EIO');
+		if (this.breaking) {
+			if (nowait) throw withErrno('ENOTSUP');
+			return this.breaking.then(() => this.write_raw(data));
+		}
+
 		return this.driver.ops.write(this, data, nowait);
 	}
 
-	/** Change the line settings, i.e. `TCSETS` */
-	public set_termios(termios: Partial<Termios>, nowait: boolean = false): void | Promise<void> {
+	/** How many bytes were written but not sent, i.e. `tty_chars_in_buffer` */
+	public get chars_in_buffer(): number {
+		return this.driver.ops.chars_in_buffer?.(this) ?? 0;
+	}
+
+	/** Wait for everything written to be sent, i.e. `tty_wait_until_sent` */
+	public wait_until_sent(nowait: boolean = false): void | Promise<void> {
+		return this.driver.ops.wait_until_sent?.(this, nowait);
+	}
+
+	/** Set while a break is being sent, which nothing can be written during */
+	protected breaking?: Promise<void>;
+
+	/**
+	 * Send a break, once everything written is sent. A signal for `proc` cuts either short.
+	 * @param duration in milliseconds
+	 */
+	public async send_break(duration: number, proc?: Process): Promise<void> {
+		await interruptible(Promise.resolve(this.wait_until_sent()), proc);
+		while (this.breaking) await this.breaking;
+		if (this.hung_up) throw withErrno('EIO');
+
+		const { ops } = this.driver;
+		if (!ops.break_ctl) return;
+
+		const { promise, resolve } = Promise.withResolvers<void>();
+		this.breaking = promise;
+
+		try {
+			await ops.break_ctl(this, true, false);
+
+			try {
+				await wait_event_any([this.break_wait], () => this.hung_up, proc, duration);
+			} finally {
+				if (!this.hung_up) await ops.break_ctl(this, false, false);
+			}
+
+			if (this.hung_up) throw withErrno('EIO');
+		} finally {
+			this.breaking = undefined;
+			resolve();
+		}
+	}
+
+	/** Change the line settings, i.e. `TCSETS`. The speeds follow what `cflag` says, unless that is `BOTHER`. */
+	public set_termios(termios: Partial<Termios2>, nowait: boolean = false): void | Promise<void> {
 		const old = this.termios;
 		const changed = { ...old, ...termios };
+		[changed.ispeed, changed.ospeed] = [termios_input_baud_rate(changed), termios_baud_rate(changed)];
+		if (!this.driver.ops.set_termios) termios_copy_hw(changed, old);
 		this.termios = changed;
 
 		const restore = (error: unknown): never => {
@@ -248,11 +366,12 @@ export class TTY {
 	/**
 	 * Add the tty to sysfs and `/dev`, i.e. `tty_register_device`.
 	 * @param name Overrides the name worked out from the driver, which is how `/dev/tty` and `/dev/console` get theirs
+	 * @param parent The device the terminal is part of
 	 */
-	public register(name: string = this.name): void {
+	public register(name: string = this.name, parent?: Device): void {
 		if (this.device) throw withErrno('EEXIST');
 
-		this.device = new Device({ name, class: tty_class, dev_t: this.dev_t });
+		this.device = new Device({ name, class: tty_class, dev_t: this.dev_t, parent });
 		this.device.attrs = this.attrs();
 		this.device.register();
 	}
@@ -268,6 +387,7 @@ export enum TtyIoctl {
 	SetTermios = 0x5402,
 	SetTermiosDrain = 0x5403,
 	SetTermiosFlush = 0x5404,
+	SendBreak = 0x5409,
 	Flush = 0x540b,
 	GetPgrp = 0x540f,
 	SetPgrp = 0x5410,
@@ -275,8 +395,31 @@ export enum TtyIoctl {
 	SendInput = 0x5412,
 	GetWinsize = 0x5413,
 	SetWinsize = 0x5414,
+	GetModemLines = 0x5415,
+	RaiseModemLines = 0x5416,
+	LowerModemLines = 0x5417,
+	SetModemLines = 0x5418,
 	InputQueue = 0x541b,
+	GetSerial = 0x541e,
+	SendLongBreak = 0x5425,
+	StartBreak = 0x5427,
+	StopBreak = 0x5428,
+	WaitModemLines = 0x545c,
+	GetSerialCounts = 0x545d,
+	GetTermios2 = 0x802c542a,
+	SetTermios2 = 0x402c542b,
+	SetTermios2Drain = 0x402c542c,
+	SetTermios2Flush = 0x402c542d,
 }
+
+/** How long a break lasts when nothing says otherwise, in milliseconds */
+const break_duration = 250;
+
+/** How much input can be left when a terminal stops holding off, i.e. `TTY_THRESHOLD_UNTHROTTLE` */
+const unthrottle_threshold = 128;
+
+/** How much output can be waiting before a write has to, i.e. `WAKEUP_CHARS` */
+const wakeup_chars = 256;
 
 /**
  * What a terminal answers, for
@@ -295,6 +438,64 @@ export interface TTYIoctlOps extends IoctlOps {
 	[TtyIoctl.GetWinsize](): WinSize;
 	[TtyIoctl.SetWinsize]($: IoctlContext, size: WinSize): void;
 	[TtyIoctl.InputQueue](): number;
+	/** Without a break when the argument isn't 0, which is what `tcdrain` does */
+	[TtyIoctl.SendBreak]($: IoctlContext, only_drain?: number): void;
+	/** @param duration in tenths of a second */
+	[TtyIoctl.SendLongBreak]($: IoctlContext, duration?: number): void;
+	[TtyIoctl.StartBreak](): void;
+	[TtyIoctl.StopBreak](): void;
+	[TtyIoctl.GetModemLines](): number;
+	[TtyIoctl.RaiseModemLines]($: IoctlContext, lines: number): void;
+	[TtyIoctl.LowerModemLines]($: IoctlContext, lines: number): void;
+	[TtyIoctl.SetModemLines]($: IoctlContext, lines: number): void;
+	/** Wait for one of the lines to change */
+	[TtyIoctl.WaitModemLines]($: IoctlContext, lines: number): void;
+	[TtyIoctl.GetSerial](): SerialInfo;
+	[TtyIoctl.GetSerialCounts](): SerialCounts;
+	[TtyIoctl.GetTermios2](): Termios2;
+	[TtyIoctl.SetTermios2]($: IoctlContext, termios: Partial<Termios2>): void;
+	[TtyIoctl.SetTermios2Drain]($: IoctlContext, termios: Partial<Termios2>): void;
+	[TtyIoctl.SetTermios2Flush]($: IoctlContext, termios: Partial<Termios2>): void;
+}
+
+function get_termios($: DeviceIoctlContext, tty: TTY): Termios2 {
+	return { ...tty.termios, cc: [...tty.termios.cc] };
+}
+
+function set_termios({ nowait }: DeviceIoctlContext, tty: TTY, termios: Partial<Termios2>): void | Promise<void> {
+	return tty.set_termios(termios, nowait);
+}
+
+/** Wait for everything written to be sent, unless a signal arrives */
+function drain({ nowait, process }: DeviceIoctlContext, tty: TTY): void | Promise<void> {
+	const sending = tty.wait_until_sent(nowait);
+	return sending instanceof Promise ? interruptible(sending, process) : sending;
+}
+
+function set_termios_drain(context: DeviceIoctlContext, tty: TTY, termios: Partial<Termios2>): void | Promise<void> {
+	const { nowait } = context;
+	const sending = drain(context, tty);
+	return sending instanceof Promise ? sending.then(() => tty.set_termios(termios)) : tty.set_termios(termios, nowait);
+}
+
+function set_termios_flush(context: DeviceIoctlContext, tty: TTY, termios: Partial<Termios2>): void | Promise<void> {
+	const setting = set_termios_drain(context, tty, termios);
+	if (setting instanceof Promise) return setting.then(() => tty.ldisc.flush());
+	tty.ldisc.flush();
+}
+
+/** The modem lines a program can change */
+const output_lines = modem_lines.DTR | modem_lines.RTS;
+
+function send_break(context: DeviceIoctlContext, tty: TTY, duration: number): void | Promise<void> {
+	if (!tty.driver.ops.break_ctl) return drain(context, tty);
+	if (context.nowait) throw withErrno('ENOTSUP');
+	return tty.send_break(duration, context.process);
+}
+
+function set_modem_lines({ nowait }: DeviceIoctlContext, tty: TTY, set: number, clear: number): void | Promise<void> {
+	if (!tty.driver.ops.tiocmset) throw withErrno('ENOTTY');
+	return tty.driver.ops.tiocmset(tty, set & output_lines, clear & output_lines, nowait);
 }
 
 /**
@@ -303,18 +504,18 @@ export interface TTYIoctlOps extends IoctlOps {
  */
 export const tty_ioctls: Record<number, TTYIoctl> = {
 	// A copy, so changing the settings has to go through `set_termios` and the driver hears about it
-	[TtyIoctl.GetTermios]: ($, tty): Termios => ({ ...tty.termios, cc: [...tty.termios.cc] }),
-	// Writes go straight to the terminal, so there is never any output to drain
-	[TtyIoctl.SetTermios]: ({ nowait }, tty, termios: Partial<Termios>) => tty.set_termios(termios, nowait),
-	[TtyIoctl.SetTermiosDrain]: ({ nowait }, tty, termios: Partial<Termios>) => tty.set_termios(termios, nowait),
-	[TtyIoctl.SetTermiosFlush]: ({ nowait }, tty, termios: Partial<Termios>) => {
-		const setting = tty.set_termios(termios, nowait);
-		tty.ldisc.flush();
-		return setting;
-	},
-	[TtyIoctl.Flush]: ($, tty, queue: number = tcflush.TCIFLUSH): void => {
-		// There is no output queue, so `TCOFLUSH` has nothing to throw away
+	[TtyIoctl.GetTermios]: get_termios,
+	[TtyIoctl.SetTermios]: set_termios,
+	[TtyIoctl.SetTermiosDrain]: set_termios_drain,
+	[TtyIoctl.SetTermiosFlush]: set_termios_flush,
+	[TtyIoctl.GetTermios2]: get_termios,
+	[TtyIoctl.SetTermios2]: set_termios,
+	[TtyIoctl.SetTermios2Drain]: set_termios_drain,
+	[TtyIoctl.SetTermios2Flush]: set_termios_flush,
+	[TtyIoctl.Flush]: ({ nowait }, tty, queue: number = tcflush.TCIFLUSH): void | Promise<void> => {
+		const flushing = queue == tcflush.TCOFLUSH || queue == tcflush.TCIOFLUSH ? tty.driver.ops.flush_buffer?.(tty, nowait) : undefined;
 		if (queue == tcflush.TCIFLUSH || queue == tcflush.TCIOFLUSH) tty.ldisc.flush();
+		return flushing;
 	},
 	[TtyIoctl.GetPgrp]: ($, tty): number => {
 		if (!tty.foreground) throw withErrno('ENOTTY');
@@ -323,7 +524,7 @@ export const tty_ioctls: Record<number, TTYIoctl> = {
 	[TtyIoctl.SetPgrp]: ($, tty, proc: Process): void => {
 		tty.foreground = proc;
 	},
-	[TtyIoctl.OutputQueue]: (): number => 0,
+	[TtyIoctl.OutputQueue]: ($, tty): number => tty.chars_in_buffer,
 	[TtyIoctl.SendInput]: ($, tty, text: string): void => tty.ldisc.push(text),
 	[TtyIoctl.InputQueue]: ($, tty): number => tty.available,
 	[TtyIoctl.GetWinsize]: ($, tty): WinSize => tty.winsize,
@@ -334,16 +535,49 @@ export const tty_ioctls: Record<number, TTYIoctl> = {
 		tty.winsize = size;
 		if (size.rows != rows || size.cols != cols) tty.signal(Signal.WINCH);
 	},
+	[TtyIoctl.SendBreak]: ($, tty, only_drain?: number) => (only_drain ? drain($, tty) : send_break($, tty, break_duration)),
+	[TtyIoctl.SendLongBreak]: ($, tty, duration?: number) => send_break($, tty, duration ? duration * 100 : break_duration),
+	[TtyIoctl.StartBreak]: ($, tty): void | Promise<void> => {
+		const sending = drain($, tty);
+		if (sending instanceof Promise) return sending.then(() => tty.driver.ops.break_ctl?.(tty, true, false));
+		return tty.driver.ops.break_ctl?.(tty, true, $.nowait);
+	},
+	[TtyIoctl.StopBreak]: ({ nowait }, tty): void | Promise<void> => tty.driver.ops.break_ctl?.(tty, false, nowait),
+	[TtyIoctl.GetModemLines]: ({ nowait }, tty): number | Promise<number> => {
+		if (!tty.driver.ops.tiocmget) throw withErrno('ENOTTY');
+		return tty.driver.ops.tiocmget(tty, nowait);
+	},
+	[TtyIoctl.RaiseModemLines]: ($, tty, lines: number) => set_modem_lines($, tty, lines, 0),
+	[TtyIoctl.LowerModemLines]: ($, tty, lines: number) => set_modem_lines($, tty, 0, lines),
+	[TtyIoctl.SetModemLines]: ($, tty, lines: number) => set_modem_lines($, tty, lines, ~lines),
+	[TtyIoctl.GetSerial]: ($, tty): SerialInfo => {
+		if (!tty.driver.ops.get_serial) throw withErrno('ENOTTY');
+		return tty.driver.ops.get_serial(tty);
+	},
+	[TtyIoctl.GetSerialCounts]: ($, tty): SerialCounts => {
+		if (!tty.driver.ops.get_icount) throw withErrno('ENOTTY');
+		return tty.driver.ops.get_icount(tty);
+	},
 };
 
 /** The line settings, in the shape `stty -a` prints them */
-function show_termios(termios: Termios): string {
+function show_termios(termios: Termios2): string {
 	const on = (flags: number, all: Record<string, number>) =>
 		Object.entries(all)
 			.map(([name, bit]) => (flags & bit ? name.toLowerCase() : '-' + name.toLowerCase()))
 			.join(' ');
 
-	return `iflag:\t${on(termios.iflag, iflags)}\noflag:\t${on(termios.oflag, oflags)}\nlflag:\t${on(termios.lflag, lflags)}\n`;
+	const { CSTOPB, CREAD, PARENB, PARODD, HUPCL, CLOCAL, CRTSCTS } = cflags;
+	const size = 'cs' + (5 + ((termios.cflag & cflags.CSIZE) >> 4));
+	const control = `${size} ${on(termios.cflag, { CSTOPB, CREAD, PARENB, PARODD, HUPCL, CLOCAL, CRTSCTS })}`;
+
+	return [
+		`iflag:\t${on(termios.iflag, iflags)}`,
+		`oflag:\t${on(termios.oflag, oflags)}`,
+		`cflag:\t${control}`,
+		`lflag:\t${on(termios.lflag, lflags)}`,
+		`speed:\t${termios.ospeed}\n`,
+	].join('\n');
 }
 
 export interface TTYDriverInit extends Partial<
@@ -377,7 +611,7 @@ export class TTYDriver {
 
 	public readonly subtype?: string;
 
-	public readonly init_termios: Termios = default_termios;
+	public readonly init_termios: Termios2 = default_termios;
 
 	public owner?: Module;
 
@@ -396,18 +630,31 @@ export class TTYDriver {
 
 		this.fops.ioctl = {};
 		for (const [command, op] of Object.entries({ ...this.ops.ioctl, ...tty_ioctls }))
-			this.fops.ioctl[+command] = ($, file, ...args) => op($, this.tty_of(file), ...args);
+			this.fops.ioctl[+command] = ($, file, ...args) => {
+				const tty = this.tty_of(file);
+				if (tty.hung_up) throw withErrno($.command == (TtyIoctl.SetPgrp as number) ? 'ENOTTY' : 'EIO');
+				return op($, tty, ...args);
+			};
 	}
 
 	/**
 	 * The tty a device file refers to, worked out from its minor.
 	 * A driver that stands in for another terminal gets to say which one that is.
+	 * A file stays with a terminal that hung up, since the line can belong to a new one.
 	 */
-	protected tty_of(file: DeviceFile): TTY {
-		const index = file.devt.minor - this.minor_start;
-		const tty = this.ttys.get(index);
+	protected tty_of(file: Pick<DeviceFile<TTY | undefined>, 'devt' | 'private_data'>): TTY {
+		const tty = this.ttys.get(file.devt.minor - this.minor_start);
+		const redirected = tty && this.ops.redirect?.(tty);
+		if (redirected) return redirected;
+		if (file.private_data?.hung_up) return file.private_data;
 		if (!tty) throw withErrno('ENXIO');
-		return this.ops.redirect?.(tty) ?? tty;
+		return tty;
+	}
+
+	/** What a terminal is ready for, i.e. `n_tty_poll` */
+	protected poll(tty: TTY): number {
+		if (tty.hung_up) return EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP;
+		return (tty.readable ? EPOLLIN : 0) | (tty.chars_in_buffer < wakeup_chars ? EPOLLOUT : 0);
 	}
 
 	/** What the character device layer sees. Reads drain the line discipline, writes go to the terminal. */
@@ -415,9 +662,14 @@ export class TTYDriver {
 		// What a file refers to can change while it is open, but it has to close the terminal it opened
 		open: file => (file.private_data = this.tty_of(file)).open(),
 		release: file => file.private_data.close(),
-		read: (file, buffer, start, end) => this.tty_of(file).ldisc.read(buffer.subarray(0, Math.max(end - start, 0))),
+		read: (file, buffer, start, end) => {
+			const tty = this.tty_of(file);
+			const count = Math.max(end - start, 0);
+			if (count && !tty.hung_up && !tty.readable) throw withErrno('EAGAIN');
+			return tty.ldisc.read(buffer.subarray(0, count));
+		},
 		write: (file, buffer, offset, nowait) => this.tty_of(file).write(buffer, nowait),
-		poll: file => (this.tty_of(file).readable ? EPOLLIN : 0) | EPOLLOUT,
+		poll: file => this.poll(this.tty_of(file)),
 		poll_wait: file => this.tty_of(file).read_wait,
 		ioctl: {},
 	};

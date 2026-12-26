@@ -407,6 +407,10 @@ export const enum Ioctl {
 	TIOCGWINSZ = 0x5413,
 	TIOCSWINSZ = 0x5414,
 	FIONREAD = 0x541b,
+	TCGETS2 = 0x802c542a,
+	TCSETS2 = 0x402c542b,
+	TCSETSW2 = 0x402c542c,
+	TCSETSF2 = 0x402c542d,
 	FSGETXATTR = 0x801c581f,
 	FSSETXATTR = 0x401c5820,
 	GETFSSYSFSPATH = 0x80811501,
@@ -476,7 +480,7 @@ export class Winsize extends struct('winsize', {
 
 /**
  * `struct termios`. Linux keeps `c_cc` at `NCCS` bytes whatever a driver uses of it, so this does
- * too; the fields past `c_lflag` that no terminal here has (`c_cflag`, `c_line`) are still in place.
+ * too; `c_line` is in place even though there is only one line discipline.
  */
 export class TermiosAbi extends struct('termios', {
 	iflag: t.uint32,
@@ -487,10 +491,32 @@ export class TermiosAbi extends struct('termios', {
 	cc: t.uint8(19).align(1),
 }) {}
 
-// The terminal flags, from `<asm-generic/termbits.h>`. Only what means anything without hardware.
+/** `struct termios2`, which has speeds that don't need a `B*` constant */
+export class Termios2Abi extends struct('termios2', {
+	iflag: t.uint32,
+	oflag: t.uint32,
+	cflag: t.uint32,
+	lflag: t.uint32,
+	line: t.uint8,
+	cc: t.uint8(19).align(1),
+	ispeed: t.uint32,
+	ospeed: t.uint32,
+}) {}
+
+// The terminal flags, from `<asm-generic/termbits.h>`. Only what means anything here.
 
 /** Input flags, i.e. `c_iflag` */
 export const iflags = {
+	/** Ignore breaks */
+	IGNBRK: 0x0001,
+	/** Turn a break into an interrupt */
+	BRKINT: 0x0002,
+	/** Ignore bytes with parity and framing errors */
+	IGNPAR: 0x0004,
+	/** Put 0xff and 0 in front of bytes with errors, and double any other 0xff */
+	PARMRK: 0x0008,
+	/** Check input for parity errors at all */
+	INPCK: 0x0010,
 	/** Strip the eighth bit off every input byte */
 	ISTRIP: 0x0020,
 	/** Map NL to CR on input */
@@ -513,6 +539,45 @@ export const oflags = {
 	ONLRET: 0x0020,
 } as const;
 
+/** Control flags, i.e. `c_cflag` */
+export const cflags = {
+	/** The bits that hold the speed, which are one of {@link baud_bits} or `BOTHER` */
+	CBAUD: 0x100f,
+	/** The speed is in `ospeed` instead */
+	BOTHER: 0x1000,
+	/** The bits that hold the number of data bits, which are one of `CS5` to `CS8` */
+	CSIZE: 0x0030,
+	CS5: 0x0000,
+	CS6: 0x0010,
+	CS7: 0x0020,
+	CS8: 0x0030,
+	/** Two stop bits rather than one */
+	CSTOPB: 0x0040,
+	/** Take input at all */
+	CREAD: 0x0080,
+	PARENB: 0x0100,
+	/** Odd parity rather than even */
+	PARODD: 0x0200,
+	/** Lower DTR and RTS on the last close */
+	HUPCL: 0x0400,
+	/** Ignore the carrier */
+	CLOCAL: 0x0800,
+	/** `CBAUD` for the input speed, for when it isn't the same */
+	CIBAUD: 0x100f0000,
+	/** Parity that is always 1 or always 0 */
+	CMSPAR: 0x40000000,
+	/** Hardware flow control */
+	CRTSCTS: 0x80000000,
+} as const;
+
+/** The speeds in baud that have a `B*` constant, along with it */
+export const baud_bits: ReadonlyMap<number, number> = new Map([
+	...[0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400].map((speed, i): [number, number] => [speed, i]),
+	...[57600, 115200, 230400, 460800, 500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000, 2500000, 3000000, 3500000, 4000000].map(
+		(speed, i): [number, number] => [speed, 0x1001 + i]
+	),
+]);
+
 /** Local flags, i.e. `c_lflag` */
 export const lflags = {
 	/** Turn the interrupt, quit and suspend characters into signals */
@@ -534,7 +599,7 @@ export const cc = {
 	VERASE: 2,
 	VKILL: 3,
 	VEOF: 4,
-	VSUSP: 5,
+	VSUSP: 10,
 } as const;
 
 /** What `tcflush` and `TCFLSH` throw away */
@@ -551,8 +616,15 @@ export const tcflush = {
 export interface Termios {
 	iflag: number;
 	oflag: number;
+	cflag: number;
 	lflag: number;
 	cc: ArrayLike<number> & Iterable<number>;
+}
+
+/** The line settings along with the speeds in baud, which only count when `cflag` says `BOTHER` */
+export interface Termios2 extends Termios {
+	ispeed: number;
+	ospeed: number;
 }
 
 /** `SEEK_*` */

@@ -6,7 +6,7 @@
  */
 import { withErrno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
-import { FsSysfsPath, Fsxattr, Ioctl, TermiosAbi, Winsize } from './abi.js';
+import { FsSysfsPath, Fsxattr, Ioctl, Termios2Abi, TermiosAbi, Winsize } from './abi.js';
 
 export const _IOC_NONE = 0,
 	/** Userspace is writing and the kernel is reading */
@@ -221,6 +221,10 @@ define_ioctl(Ioctl.TCGETS, { answer: struct_codec(TermiosAbi) });
 define_ioctl(Ioctl.TCSETS, { argument: struct_codec(TermiosAbi) });
 define_ioctl(Ioctl.TCSETSW, { argument: struct_codec(TermiosAbi) });
 define_ioctl(Ioctl.TCSETSF, { argument: struct_codec(TermiosAbi) });
+define_ioctl(Ioctl.TCGETS2, { answer: struct_codec(Termios2Abi) });
+define_ioctl(Ioctl.TCSETS2, { argument: struct_codec(Termios2Abi) });
+define_ioctl(Ioctl.TCSETSW2, { argument: struct_codec(Termios2Abi) });
+define_ioctl(Ioctl.TCSETSF2, { argument: struct_codec(Termios2Abi) });
 define_ioctl(Ioctl.TCFLSH, { argument: 'value' });
 define_ioctl(Ioctl.TIOCGPGRP, { answer: int32_codec });
 define_ioctl(Ioctl.TIOCSPGRP, { argument: int32_codec });

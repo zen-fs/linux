@@ -10,6 +10,7 @@ import './input.js';
 import type { GuestMemory } from './ioctl.js';
 import { gather_ioctl, scatter_ioctl } from './ioctl.js';
 import './joystick.js';
+import './serial.js';
 import { environ, argv as get_argv, getpid } from './process.js';
 import './usb.js';
 

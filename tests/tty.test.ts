@@ -4,6 +4,7 @@ import { O_RDWR } from '@zenfs/core/constants';
 import type { TTYOperations } from '@zenfs/linux';
 import { char_dev, node_driver, TTYDriver, tty, TtyIoctl, xterm_driver } from '@zenfs/linux';
 
+import { cflags } from '@zenfs/linux/uapi/abi';
 import { Errno, withErrno } from 'kerium';
 import assert from 'node:assert/strict';
 import { before, suite, test } from 'node:test';
@@ -62,6 +63,24 @@ suite('Terminals', () => {
 		await closing;
 		assert.deepEqual(counts, ['open 1', 'open 2', 'close 1', 'close 0', 'open 1']);
 		assert.equal(driver.line().count, 1);
+	});
+
+	test('terminals without a line', async () => {
+		const driver = register_tty('plain', { write() {} });
+		const proc = make_process();
+		const fd = await syscall(proc, 'open', '/dev/plain0', O_RDWR, 0);
+		const { cflag } = driver.line().termios;
+
+		assert.equal(await syscall(proc, 'ioctl', fd, TtyIoctl.SetTermios, { cflag: 0, lflag: 0 }), 0);
+		assert.equal(driver.line().termios.cflag, cflag & ~(cflags.CREAD | cflags.HUPCL));
+		assert.equal(driver.line().termios.ospeed, 38400);
+
+		assert.equal(await syscall(proc, 'ioctl', fd, TtyIoctl.SendBreak, 0), 0);
+		assert.equal(await syscall(proc, 'ioctl', fd, TtyIoctl.OutputQueue, undefined), 0);
+		assert.equal(await syscall(proc, 'ioctl', fd, TtyIoctl.GetModemLines, undefined), -Errno.ENOTTY);
+
+		driver.line().receive(new Uint8Array([0]));
+		assert.equal(await syscall(proc, 'read', fd, 10, -1), 1);
 	});
 
 	test('settings that fail are changed back', async () => {
