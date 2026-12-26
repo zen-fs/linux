@@ -72,6 +72,11 @@ export interface FileOperations<PrivateData = any> {
 	 * A device with one is a device a read can block on.
 	 */
 	poll_wait?: (file: DeviceFile<PrivateData>) => WaitQueue | undefined;
+	/**
+	 * Whether a read of `count` bytes can go ahead, for devices where that isn't the same as `EPOLLIN`.
+	 * This takes care of `O_NONBLOCK` itself.
+	 */
+	read_ready?: (file: DeviceFile<PrivateData>, count: number) => boolean;
 	/** By command. One with a size of 0 handles every size of it, see `_IOC` in `uapi/ioctl`. */
 	ioctl?: Record<number, DeviceIoctl<PrivateData>>;
 }

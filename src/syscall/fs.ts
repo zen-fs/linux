@@ -86,15 +86,35 @@ function poll(file: OpenDeviceFile | undefined): number {
 }
 
 /** Sleep until a device is ready for one of `events`, the way `n_tty_read` waits on `read_wait` */
-async function wait_ready(proc: Process, { file, flag }: DeviceHandle, events: number): Promise<void> {
+async function wait_ready(proc: Process, { file, flag }: DeviceHandle, events: number, can_start?: () => boolean): Promise<void> {
 	await file.opening;
 
 	const queue = file.ops.poll_wait?.(file);
-	const ready = (): boolean => !!(poll(file) & (events | EPOLLERR | EPOLLHUP));
+	const ready = (): boolean =>
+		can_start ? can_start() || !!(poll(file) & (EPOLLERR | EPOLLHUP)) : !!(poll(file) & (events | EPOLLERR | EPOLLHUP));
 
 	if (!queue || ready()) return;
 	if (flag & O_NONBLOCK) throw withErrno('EAGAIN');
 	await wait_event(queue, ready, proc);
+}
+
+/** Read from a device, going back to sleep when another reader took what this one was woken for */
+async function read_device(proc: Process, handle: DeviceHandle, interrupted: () => boolean, buffer: Uint8Array, start?: number): Promise<number> {
+	const { file } = handle;
+	const { read_ready } = file.ops;
+	const can_start = read_ready && ((): boolean => read_ready(file, buffer.byteLength));
+
+	while (true) {
+		await wait_ready(proc, handle, EPOLLIN, can_start);
+
+		try {
+			return await handle.read(buffer, 0, buffer.byteLength, start);
+		} catch (error) {
+			if ((error as { code?: string }).code != 'EAGAIN' || handle.flag & O_NONBLOCK || !file.ops.poll_wait?.(file)) throw error;
+		}
+
+		if (interrupted()) throw withErrno('EINTR');
+	}
 }
 
 define_syscall('read', async (proc, fd, count, position) => {
@@ -107,11 +127,10 @@ define_syscall('read', async (proc, fd, count, position) => {
 
 	handle.assert_readable();
 	const interrupted = watch_interrupts(proc);
-	await wait_ready(proc, handle, EPOLLIN);
 
 	// The region is shared memory, which most web APIs refuse to fill
 	const buffer = new Uint8Array(length);
-	const got = await handle.read(buffer, 0, length, start);
+	const got = await read_device(proc, handle, interrupted, buffer, start);
 	if (interrupted()) throw withErrno('EINTR');
 
 	return thread_of(proc).put(buffer.subarray(0, got));
