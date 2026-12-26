@@ -14,6 +14,7 @@ import { web_battery } from './drivers/power/supply/index.js';
 import { console_tty } from './drivers/tty/console.js';
 import { tty } from './drivers/tty/index.js';
 import { usbcore, web_usb } from './drivers/usb/index.js';
+import { web_serial } from './drivers/tty/serial/index.js';
 import { web_storage } from './drivers/webstorage/index.js';
 import { ConfigFS } from './fs/configfs.js';
 import { DebugFS } from './fs/debugfs.js';
@@ -264,6 +265,7 @@ export async function init(options: InitOptions = {}): Promise<Process> {
 	await hid.init();
 	await hid_generic.init();
 	await webhid.init();
+	await web_serial.init();
 
 	await wait_for_device_probe();
 	flush_kernel_log();

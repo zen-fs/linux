@@ -35,6 +35,7 @@ export * from './drivers/iio/index.js';
 export * from './drivers/power/supply/index.js';
 export * from './drivers/tty/index.js';
 export * from './drivers/usb/index.js';
+export * from './drivers/tty/serial/index.js';
 export * from './drivers/webstorage/index.js';
 
 export * from './sound/index.js';
