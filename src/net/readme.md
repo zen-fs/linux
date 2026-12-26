@@ -7,13 +7,20 @@ Anything a protocol leaves out fails with `EOPNOTSUPP`.
 Addresses, options and control data are the bytes of the structures Linux has for them.
 On the calling side, `uapi/net` has the calls and `uapi/socket` has the constants.
 
-| Family         | Protocol        | Types            |
-| -------------- | --------------- | ---------------- |
-| `AF_BLUETOOTH` | `BTPROTO_L2CAP` | `SOCK_SEQPACKET` |
+| Family         | Protocol        | Types                                         |
+| -------------- | --------------- | --------------------------------------------- |
+| `AF_UNIX`      |                 | `SOCK_STREAM`, `SOCK_DGRAM`, `SOCK_SEQPACKET` |
+| `AF_BLUETOOTH` | `BTPROTO_L2CAP` | `SOCK_SEQPACKET`                              |
 
 ## Limitations
 
-There is no `socketpair`, `sendmmsg` or `recvmmsg`.
+There is no `sendmmsg` or `recvmmsg`.
+
+## Unix
+
+Sockets can be bound to files or abstract names, and pass descriptors (`SCM_RIGHTS`) and credentials (`SCM_CREDENTIALS`) to each other.
+Two sockets that are only in messages to each other are never closed, since nothing looks for them.
+There is no `MSG_OOB`.
 
 ## Bluetooth
 

@@ -15,6 +15,7 @@ import { webcam } from './drivers/media/webcam/index.js';
 import { web_battery } from './drivers/power/supply/index.js';
 import { console_tty } from './drivers/tty/console.js';
 import { tty } from './drivers/tty/index.js';
+import { unix } from './net/unix/index.js';
 import { usbcore, web_usb } from './drivers/usb/index.js';
 import { web_serial } from './drivers/tty/serial/index.js';
 import { web_storage } from './drivers/webstorage/index.js';
@@ -252,6 +253,7 @@ export async function init(options: InitOptions = {}): Promise<Process> {
 	of_platform_populate();
 
 	// Built-in modules
+	await unix.init();
 	await tty.init();
 	flush_kernel_log();
 	await web_storage.init();

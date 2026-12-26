@@ -6,7 +6,7 @@ import type { IoctlContext } from '@zenfs/core/internal/ioctl';
 import type { Handle } from '@zenfs/core/vfs/file';
 import { toFD } from '@zenfs/core/vfs/file';
 import { cacheOf } from '@zenfs/core/vfs/vcache';
-import type { Message, ReceivedMessage } from '@zenfs/linux/uapi/socket';
+import type { Message, ReceivedMessage as ReceivedData } from '@zenfs/linux/uapi/socket';
 import { AF_MAX, maxAddressSize, MessageFlag, ShutdownMode, SOCK_MAX, SocketFlag, SocketType, SOL_SOCKET } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
 import type { DeviceIoctl, FileOperations } from '../fs/devtmpfs.js';
@@ -14,8 +14,15 @@ import { DeviceHandle, OpenDeviceFile } from '../fs/file.js';
 import type { Module } from '../module.js';
 import type { Process } from '../process.js';
 import { WaitQueue } from '../wait.js';
+import type { ControlData } from './core/scm.js';
+import { scm_destroy } from './core/scm.js';
 import type { Sock } from './core/sock.js';
 import { sk_getsockopt, sk_setsockopt } from './core/sock.js';
+
+export interface ReceivedMessage extends ReceivedData {
+	/** What becomes control data once there is a process to give it to. Anything in it has to be used or destroyed. */
+	scm?: ControlData;
+}
 
 /**
  * What a protocol does for its sockets, i.e. `struct proto_ops`.
@@ -39,11 +46,13 @@ export interface ProtoOps {
 	accept?(socket: Socket, accepted: Socket, flags: number, proc?: Process): void | Promise<void>;
 	/** @param peer whether to get the address of the other end instead */
 	getname?(socket: Socket, peer: boolean): Uint8Array;
-	/** The `EPOLL*` mask. What changes it has to wake up the socket's `wait`. */
-	poll?(socket: Socket): number;
+	/** Connect two sockets to each other */
+	socketpair?(first: Socket, second: Socket, proc?: Process): void;
+	/** The `EPOLL*` mask. What changes it has to wake up the `wait` of the socket's `sk`. */
+	poll?(socket: Socket, events: number): number;
 	/** By command. The socket is the file's `private_data`. */
 	readonly ioctl?: Record<number, DeviceIoctl<Socket>>;
-	listen?(socket: Socket, backlog: number): void;
+	listen?(socket: Socket, backlog: number, proc?: Process): void;
 	shutdown?(socket: Socket, how: number): void | Promise<void>;
 	setsockopt?(socket: Socket, level: number, option: number, value: Uint8Array): void | Promise<void>;
 	/** @returns the whole value, no matter how much room there is for it */
@@ -77,6 +86,9 @@ export class Socket {
 
 	public constructor(public readonly type: SocketType) {}
 }
+
+/** The most connections that can wait to be accepted, i.e. `SOMAXCONN` */
+const max_connections = 4096;
 
 const net_families = new Map<number, NetProtoFamily>();
 
@@ -148,8 +160,23 @@ export async function sock_connect(socket: Socket, address: Uint8Array, proc?: P
 	await operation(socket, 'connect')(socket, address, is_nonblocking(socket) ? O_NONBLOCK : 0, proc);
 }
 
-export function sock_listen(socket: Socket, backlog: number): void {
-	operation(socket, 'listen')(socket, backlog);
+export function sock_listen(socket: Socket, backlog: number, proc?: Process): void {
+	operation(socket, 'listen')(socket, Math.min(backlog >>> 0, max_connections), proc);
+}
+
+/** Make two sockets that are connected to each other, i.e. `__sys_socketpair`. Both have to be released. */
+export async function sock_create_pair(family: number, type: number, protocol: number, proc?: Process): Promise<[Socket, Socket]> {
+	const first = sock_create(family, type, protocol, proc);
+	let second: Socket | undefined;
+	try {
+		second = sock_create(family, type, protocol, proc);
+		operation(first, 'socketpair')(first, second, proc);
+		return [first, second];
+	} catch (error) {
+		await sock_release(first);
+		if (second) await sock_release(second);
+		throw error;
+	}
 }
 
 /** Wait for a connection, i.e. `do_accept`. The socket this makes has to be released. */
@@ -179,8 +206,8 @@ export function sock_getsockopt(socket: Socket, level: number, option: number, l
 	return value.subarray(0, length);
 }
 
-export async function sock_setsockopt(socket: Socket, level: number, option: number, value: Uint8Array): Promise<void> {
-	if (level == SOL_SOCKET) sk_setsockopt(socket.sk, option, value);
+export async function sock_setsockopt(socket: Socket, level: number, option: number, value: Uint8Array, proc?: Process): Promise<void> {
+	if (level == SOL_SOCKET) sk_setsockopt(socket.sk, option, value, proc);
 	else await operation(socket, 'setsockopt')(socket, level, option, value);
 }
 
@@ -196,7 +223,8 @@ export async function sock_recvmsg(socket: Socket, length: number, flags: number
 /** What `read` does on a socket, i.e. `sock_read_iter` */
 export async function sock_read(socket: Socket, length: number, proc?: Process): Promise<Uint8Array> {
 	if (!length) return new Uint8Array();
-	const { data } = await sock_recvmsg(socket, length, 0, proc);
+	const { data, scm } = await sock_recvmsg(socket, length, 0, proc);
+	if (scm) scm_destroy(scm);
 	return data;
 }
 
@@ -222,8 +250,8 @@ const socket_file_ops: FileOperations<Socket> = {
 		assert_can_wait(nowait);
 		return await sock_write(socket, buffer);
 	},
-	poll: ({ private_data: socket }) => socket.ops.poll?.(socket) ?? 0,
-	poll_wait: ({ private_data: socket }) => socket.wait,
+	poll: ({ private_data: socket }, events) => socket.ops.poll?.(socket, events) ?? 0,
+	poll_wait: ({ private_data: socket }) => socket.sk.wait,
 	async release({ path, private_data: socket }) {
 		sockfs.unlinkSync(path);
 		await sock_release(socket);

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { maxAddressSize, MessageFlag, ReceivedHeader, SOCK_TYPE_MASK, SocketFlag, write_received } from '@zenfs/linux/uapi/socket';
+import { maxAddressSize, MessageFlag, MSG_CMSG_CLOEXEC, ReceivedHeader, SOCK_TYPE_MASK, SocketFlag, write_received } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
 import { fget } from '../fs/file.js';
+import { scm_destroy, scm_recv } from '../net/core/scm.js';
 import type { Socket } from '../net/socket.js';
 import {
 	sock_accept,
 	sock_bind,
 	sock_connect,
 	sock_create,
+	sock_create_pair,
 	sock_from_file,
 	sock_getname,
 	sock_getsockopt,
@@ -49,9 +51,17 @@ define_syscall('socket', (proc, family, type, protocol) => {
 	return give_descriptor(proc, sock_create(family, type & SOCK_TYPE_MASK, protocol, proc), flags);
 });
 
+define_syscall('socketpair', async (proc, family, type, protocol) => {
+	const flags = type & ~SOCK_TYPE_MASK;
+	assert_socket_flags(flags);
+	const sockets = await sock_create_pair(family, type & SOCK_TYPE_MASK, protocol, proc);
+	thread_of(proc).put(new Uint8Array(new Int32Array(sockets.map(socket => give_descriptor(proc, socket, flags))).buffer));
+	return 0;
+});
+
 define_syscall('bind', (proc, fd, address) => sock_bind(socket_of(proc, fd), address, proc));
 define_syscall('connect', (proc, fd, address) => sock_connect(socket_of(proc, fd), address, proc));
-define_syscall('listen', (proc, fd, backlog) => sock_listen(socket_of(proc, fd), backlog));
+define_syscall('listen', (proc, fd, backlog) => sock_listen(socket_of(proc, fd), backlog, proc));
 
 define_syscall('accept', async (proc, fd, flags) => {
 	const replaced = watch_thread(proc);
@@ -81,7 +91,16 @@ define_syscall('recvmsg', async (proc, fd, length, controllen, flags) => {
 	if (length < 0 || controllen < 0 || room < 0) throw withErrno('EINVAL');
 
 	const message = await sock_recvmsg(socket_of(proc, fd), Math.min(length, room), flags, proc);
-	if (replaced()) throw withErrno('EINTR');
+	if (replaced()) {
+		if (message.scm) scm_destroy(message.scm);
+		throw withErrno('EINTR');
+	}
+
+	if (message.scm) {
+		const { control, truncated } = scm_recv(proc, message.scm, controllen, !!(flags & MSG_CMSG_CLOEXEC));
+		message.control = control;
+		if (truncated) message.flags |= MessageFlag.ControlTruncated;
+	}
 
 	if (message.control && message.control.byteLength > controllen) {
 		message.control = message.control.subarray(0, controllen);
@@ -99,7 +118,7 @@ define_syscall('getsockopt', (proc, fd, level, option, length) => {
 	return 0;
 });
 
-define_syscall('setsockopt', (proc, fd, level, option, value) => sock_setsockopt(socket_of(proc, fd), level, option, value));
+define_syscall('setsockopt', (proc, fd, level, option, value) => sock_setsockopt(socket_of(proc, fd), level, option, value, proc));
 
 define_syscall('getsockname', (proc, fd) => {
 	thread_of(proc).put(sock_getname(socket_of(proc, fd), false));

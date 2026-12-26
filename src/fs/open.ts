@@ -58,6 +58,7 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
 
 	try {
 		if (isFIFO(opened.inode)) return open_fifo($, opened);
+		if (isSocket(opened.inode)) throw withErrno('ENXIO');
 		if (!(opened.fs instanceof DevTmpFS)) return { handle: opened };
 
 		const file = opened.fs._open_device(opened.internalPath, opened.inode, opened.flag);

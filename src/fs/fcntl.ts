@@ -41,18 +41,26 @@ export async function fcntl_lock(proc: Process, fd: number, command: abi.FcntlCo
 	}
 }
 
-/** Give a file another descriptor, which is the first free one from `lowest` on */
-function dup_fd(proc: Process, handle: Handle, lowest: number, close_on_exec: boolean): number {
+/**
+ * Give an open file a descriptor, which is the first free one from `lowest` on.
+ * This takes over the reference to the file.
+ */
+export function fd_install(proc: Process, handle: Handle, close_on_exec: boolean, lowest: number = 0): number {
 	const limit = proc.limits[abi.ResourceLimit.OpenFiles].soft;
-	if (lowest < 0 || lowest >= limit) throw withErrno('EINVAL');
-
 	const { descriptors } = proc.context;
 	let fd = lowest;
 	while (descriptors.has(fd)) fd++;
 	if (fd >= limit) throw withErrno('EMFILE');
 
-	descriptors.set(fd, handle.ref());
+	descriptors.set(fd, handle);
 	proc.set_close_on_exec(fd, close_on_exec);
+	return fd;
+}
+
+function dup_fd(proc: Process, handle: Handle, lowest: number, close_on_exec: boolean): number {
+	if (lowest < 0 || lowest >= proc.limits[abi.ResourceLimit.OpenFiles].soft) throw withErrno('EINVAL');
+	const fd = fd_install(proc, handle, close_on_exec, lowest);
+	handle.ref();
 	return fd;
 }
 

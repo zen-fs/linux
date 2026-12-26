@@ -46,6 +46,7 @@ export * from './drivers/bluetooth/index.js';
 export * from './net/socket.js';
 export * from './net/core/sock.js';
 export * from './net/bluetooth/index.js';
+export * from './net/unix/index.js';
 
 export * from './sound/index.js';
 export * from './sound/webmidi/index.js';

@@ -134,6 +134,9 @@ export const EPOLLERR = 0x008;
 /** The device is gone, i.e. `EPOLLHUP`. This is always polled for. */
 export const EPOLLHUP = 0x010;
 
+/** The other end won't send anything else, i.e. `EPOLLRDHUP` */
+export const EPOLLRDHUP = 0x2000;
+
 /** The files direct file system calls go through, by device number */
 const kernel_files = { char: new Map<number, SharedDeviceFile>(), block: new Map<number, SharedDeviceFile>() };
 

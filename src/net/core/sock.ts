@@ -2,10 +2,13 @@
 import * as abi from '@zenfs/linux/uapi/socket';
 import type { Exception } from 'kerium';
 import { withErrno } from 'kerium';
+import { Cap, capable } from '../../capability.js';
 import type { Process } from '../../process.js';
 import type { WaitQueue } from '../../wait.js';
 import { wait_event_any } from '../../wait.js';
 import type { Socket } from '../socket.js';
+import type { SocketCredentials } from './scm.js';
+import { no_credentials } from './scm.js';
 
 /** Which ways a socket has been shut down, i.e. `RCV_SHUTDOWN` and `SEND_SHUTDOWN` */
 export enum ShutdownFlag {
@@ -24,7 +27,7 @@ const minSendBuffer = 4608,
 
 /** The part of a socket that doesn't depend on its protocol, i.e. `struct sock` */
 export abstract class Sock {
-	public readonly type: number;
+	public readonly type: abi.SocketType;
 
 	public readonly wait: WaitQueue;
 
@@ -41,6 +44,17 @@ export abstract class Sock {
 	public shutdown: number = 0;
 
 	public reuse: boolean = false;
+
+	/** Whether to say who sent something, i.e. `SO_PASSCRED` */
+	public pass_credentials: boolean = false;
+
+	/** Whether to say when something was sent, i.e. `SO_TIMESTAMP` */
+	public timestamps: boolean = false;
+
+	/** Who connected the other end, or is listening there */
+	public peer_credentials: SocketCredentials = no_credentials;
+
+	public peer_groups: readonly number[] = [];
 
 	public sndbuf: number = bufferMax;
 	public rcvbuf: number = bufferMax;
@@ -60,6 +74,11 @@ export abstract class Sock {
 
 	/** Whether there is anyone to receive from */
 	public abstract get connected(): boolean;
+
+	/** Whether the socket is listening */
+	public get accepts_connections(): boolean {
+		return false;
+	}
 
 	/** How many bytes are waiting to be received, i.e. `sk_rmem_alloc` */
 	public get rmem(): number {
@@ -110,6 +129,11 @@ export async function skb_recv_datagram(sk: Sock, flags: number, proc?: Process)
 	throw withErrno('EAGAIN');
 }
 
+/** @param size how big the buffer is, which counts twice to make up for overhead */
+function buffer_size(size: number, least: number, most: number): number {
+	return Math.max(Math.min(size >>> 0, most) * 2, least);
+}
+
 function int_bytes(value: number): Uint8Array {
 	return new Uint8Array(new Int32Array([value]).buffer);
 }
@@ -140,6 +164,17 @@ export function sk_getsockopt(sk: Sock, option: abi.SocketOption): Uint8Array {
 			return int_bytes(sk.protocol);
 		case abi.SocketOption.Domain:
 			return int_bytes(sk.family);
+		case abi.SocketOption.PassCredentials:
+			return int_bytes(Number(sk.pass_credentials));
+		case abi.SocketOption.PeerCredentials:
+			return abi.credentials_bytes(sk.peer_credentials);
+		case abi.SocketOption.PeerGroups:
+			if (sk.peer_credentials === no_credentials) throw withErrno('ENODATA');
+			return new Uint8Array(new Uint32Array(sk.peer_groups).buffer);
+		case abi.SocketOption.TimestampOld:
+			return int_bytes(Number(sk.timestamps));
+		case abi.SocketOption.AcceptsConnections:
+			return int_bytes(Number(sk.accepts_connections));
 		case abi.SocketOption.Error: {
 			const errno = sk.error?.errno ?? 0;
 			sk.error = undefined;
@@ -161,7 +196,7 @@ export function sk_getsockopt(sk: Sock, option: abi.SocketOption): Uint8Array {
 }
 
 /** Set an option at the `SOL_SOCKET` level */
-export function sk_setsockopt(sk: Sock, option: abi.SocketOption, value: Uint8Array): void {
+export function sk_setsockopt(sk: Sock, option: abi.SocketOption, value: Uint8Array, proc?: Process): void {
 	if (value.byteLength < 4) throw withErrno('EINVAL');
 	const [int] = new Int32Array(value.slice(0, 4).buffer);
 
@@ -169,13 +204,28 @@ export function sk_setsockopt(sk: Sock, option: abi.SocketOption, value: Uint8Ar
 		case abi.SocketOption.ReuseAddress:
 			sk.reuse = !!int;
 			break;
-		// The size counts twice to make up for overhead, and one that is negative is as big as it can be
+		case abi.SocketOption.PassCredentials:
+			sk.pass_credentials = !!int;
+			break;
+		case abi.SocketOption.TimestampOld:
+			sk.timestamps = !!int;
+			break;
+		// A size that is negative is as big as it can be
 		case abi.SocketOption.SendBuffer:
-			sk.sndbuf = Math.max(Math.min(int >>> 0, bufferMax) * 2, minSendBuffer);
+			sk.sndbuf = buffer_size(int, minSendBuffer, bufferMax);
 			sk.wait.wake_up();
 			break;
 		case abi.SocketOption.ReceiveBuffer:
-			sk.rcvbuf = Math.max(Math.min(int >>> 0, bufferMax) * 2, minReceiveBuffer);
+			sk.rcvbuf = buffer_size(int, minReceiveBuffer, bufferMax);
+			break;
+		case abi.SocketOption.SendBufferForce:
+			if (!proc || !capable(proc, Cap.NET_ADMIN)) throw withErrno('EPERM');
+			sk.sndbuf = buffer_size(Math.max(int, 0), minSendBuffer, 2 ** 30 - 1);
+			sk.wait.wake_up();
+			break;
+		case abi.SocketOption.ReceiveBufferForce:
+			if (!proc || !capable(proc, Cap.NET_ADMIN)) throw withErrno('EPERM');
+			sk.rcvbuf = buffer_size(Math.max(int, 0), minReceiveBuffer, 2 ** 30 - 1);
 			break;
 		case abi.SocketOption.SendTimeoutOld:
 		case abi.SocketOption.SendTimeoutNew:

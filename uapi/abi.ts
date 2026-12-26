@@ -991,6 +991,8 @@ export interface Syscalls {
 	// Sockets. An address is the bytes of a `sockaddr`.
 	/** @param type can have `SOCK_NONBLOCK` and `SOCK_CLOEXEC` in it */
 	socket(family: number, type: number, protocol: number): number;
+	/** Leaves the two descriptors in the region, like `pipe` */
+	socketpair(family: number, type: number, protocol: number): number;
 	bind(fd: number, address: Uint8Array): number;
 	connect(fd: number, address: Uint8Array): number;
 	listen(fd: number, backlog: number): number;

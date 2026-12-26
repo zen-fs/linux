@@ -953,6 +953,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 
 	// Sockets
 	SYS_socket: (proc, family, type, protocol) => ksys(proc, 'socket', family, type, protocol),
+	SYS_socketpair: (proc, family, type, protocol, pointer) => fill(proc, pointer, 'socketpair', family, type, protocol),
 	SYS_bind: (proc, fd, address, length) => ksys(proc, 'bind', fd, memory_of(proc).read(address, length)),
 	SYS_connect: (proc, fd, address, length) => ksys(proc, 'connect', fd, memory_of(proc).read(address, length)),
 	SYS_listen: (proc, fd, backlog) => ksys(proc, 'listen', fd, backlog),

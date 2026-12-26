@@ -4,7 +4,9 @@
  * Like the rest of the ABI, both the kernel and userspace import this.
  * @see `<linux>/include/linux/socket.h` and `<linux>/include/uapi/asm-generic/socket.h`
  */
+import { withErrno } from 'kerium';
 import { struct, types as t } from 'memium';
+import { encodeUTF8 } from 'utilium';
 import { long } from './abi.js';
 
 /** Address families */
@@ -63,6 +65,9 @@ export enum MessageFlag {
 
 export const SOL_SOCKET = 1;
 
+/** Descriptors that are received get closed by `execve` */
+export const MSG_CMSG_CLOEXEC = 0x40000000;
+
 /** Options at `SOL_SOCKET` */
 export enum SocketOption {
 	ReuseAddress = 2,
@@ -70,10 +75,17 @@ export enum SocketOption {
 	Error = 4,
 	SendBuffer = 7,
 	ReceiveBuffer = 8,
+	PassCredentials = 16,
+	PeerCredentials = 17,
 	ReceiveTimeoutOld = 20,
 	SendTimeoutOld = 21,
+	TimestampOld = 29,
+	AcceptsConnections = 30,
+	SendBufferForce = 32,
+	ReceiveBufferForce = 33,
 	Protocol = 38,
 	Domain = 39,
+	PeerGroups = 59,
 	ReceiveTimeoutNew = 66,
 	SendTimeoutNew = 67,
 }
@@ -83,6 +95,87 @@ export const maxAddressSize = 128;
 
 /** `struct timeval`, which the timeout options take */
 export class Timeval extends struct('timeval', { sec: long, usec: long }) {}
+
+/** @param time in milliseconds */
+export function timeval_bytes(time: number): Uint8Array {
+	const value = new Timeval(new ArrayBuffer(Timeval.size));
+	const sec = Math.floor(time / 1000);
+	Object.assign(value, { sec, usec: Math.floor((time - sec * 1000) * 1000) });
+	return new Uint8Array(value.buffer);
+}
+
+/** `struct ucred` */
+export class UserCredentials extends struct('ucred', { pid: t.int32, uid: t.uint32, gid: t.uint32 }) {}
+
+export function credentials_bytes(credentials: { pid: number; uid: number; gid: number }): Uint8Array {
+	const ucred = new UserCredentials(new ArrayBuffer(UserCredentials.size));
+	Object.assign(ucred, credentials);
+	return new Uint8Array(ucred.buffer);
+}
+
+/** Control messages at `SOL_SOCKET`, i.e. `SCM_*` */
+export enum ControlType {
+	/** Descriptors */
+	Rights = 1,
+	/** Who sent the data, as `UserCredentials` */
+	Credentials = 2,
+	/** When the data was sent, as a `Timeval` */
+	Timestamp = 29,
+}
+
+/** `struct cmsghdr`, with the padding that musl has in place of the other half of a 64-bit `size_t` */
+export class ControlHeader extends struct('cmsghdr', { len: t.uint32, __pad: t.uint32, level: t.int32, type: t.int32 }) {}
+
+export interface ControlMessage {
+	level: number;
+	type: number;
+	data: Uint8Array;
+}
+
+/** `CMSG_ALIGN`, for a 32-bit `size_t` */
+function control_align(length: number): number {
+	return (length + 3) & ~3;
+}
+
+/** @throws EINVAL when one of the messages doesn't fit in the rest of the control data */
+export function read_control(bytes: Uint8Array): ControlMessage[] {
+	const messages: ControlMessage[] = [];
+
+	for (let offset = 0; offset + ControlHeader.size <= bytes.byteLength;) {
+		const { len, level, type } = new ControlHeader(bytes.slice(offset, offset + ControlHeader.size).buffer);
+		if (len < ControlHeader.size || offset + len > bytes.byteLength) throw withErrno('EINVAL');
+		messages.push({ level, type, data: bytes.slice(offset + ControlHeader.size, offset + len) });
+		offset += control_align(len);
+	}
+
+	return messages;
+}
+
+export function write_control(messages: readonly ControlMessage[]): Uint8Array {
+	const bytes = new Uint8Array(messages.reduce((total, { data }) => total + control_align(ControlHeader.size + data.byteLength), 0));
+	let offset = 0;
+
+	for (const { level, type, data } of messages) {
+		const len = ControlHeader.size + data.byteLength;
+		Object.assign(new ControlHeader(bytes.buffer, offset), { len, level, type });
+		bytes.set(data, offset + ControlHeader.size);
+		offset += control_align(len);
+	}
+
+	return bytes;
+}
+
+/** The most that can come before a NUL in the path of a Unix socket, in bytes */
+export const maxUnixPath = 108;
+
+/** The address of a Unix socket, i.e. `struct sockaddr_un`. One that starts with a NUL isn't a file. */
+export function sockaddr_un(path: string): Uint8Array {
+	const name = encodeUTF8(path.startsWith('\0') ? path : path + '\0');
+	const address = new Uint8Array(2 + name.byteLength);
+	address[0] = AddressFamily.Unix;
+	address.set(name, 2);
+	return address;
+}
 
 /** A message to send, i.e. what a `struct msghdr` points at */
 export interface Message {
