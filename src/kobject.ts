@@ -82,6 +82,8 @@ export class KObject {
 	 * Notify listeners that something happened to `kobj`.
 	 */
 	notify_uevent(action: UEventAction, env: UEventEnv = {}): void {
+		if (this.uevent_suppress) return;
+
 		const event: UEvent = {
 			action,
 			kobject: this,
@@ -89,9 +91,10 @@ export class KObject {
 			env: { ACTION: action, DEVPATH: this.path, ...env },
 		};
 
-		const ancestors: KObject[] = [];
-		for (let current: KObject | null | undefined = this; current; current = current.parent) ancestors.unshift(current);
-		for (const ancestor of ancestors) ancestor.uevent?.(event.env);
+		let source: KObject | null | undefined = this;
+		while (source && !source.uevent) source = source.parent;
+		source?.uevent?.(event.env);
+
 		for (const listener of uevent_listeners) listener(event);
 	}
 
@@ -124,10 +127,13 @@ export class KObject {
 	}
 
 	/**
-	 * Add variables to the environment of uevents sent for this kobject and its descendants.
+	 * Add variables to the environment of uevents sent for this kobject, and for descendants that don't have one of these closer to them.
 	 * @see notify_uevent
 	 */
 	uevent?(env: UEventEnv): void;
+
+	/** Don't tell anyone about events for this kobject, i.e. `dev_set_uevent_suppress` */
+	public uevent_suppress: boolean = false;
 
 	/**
 	 * @param mode Defaults based on which of `show` and `store` were passed.
@@ -166,7 +172,9 @@ export interface Attribute {
 	name?: string;
 	/** @default 0o444 */
 	mode: number;
-	show?(): string;
+	/** The most there can be to read in bytes, for binary attributes that can be bigger than a page */
+	readonly size?: number;
+	show?(): string | Uint8Array;
 	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
 	store?(value: string, nowait: boolean): void | Promise<void>;
 }

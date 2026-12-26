@@ -155,3 +155,22 @@ suite('Asynchronous probes', () => {
 		assert.equal(device.driver, next);
 	});
 });
+
+suite('uevents', () => {
+	test('come from the device and its bus, and can be read', () => {
+		const bus = make_bus('uevents');
+		bus.dev_uevent = (device, env) => void (env.BUS_SAYS = device.name);
+		register_driver(bus, 'parental', {});
+		const parent = new Device({ name: 'parent0', bus });
+		const child = new Device({ name: 'child0', parent });
+		const events: UEvent[] = [];
+		uevent_listeners.add(event => void events.push(event));
+		parent.register();
+		child.register();
+
+		assert.equal(events.at(-2)!.env.BUS_SAYS, 'parent0');
+		assert.deepEqual(events.at(-1)!.env, { ACTION: 'add', DEVPATH: '/devices/parent0/child0' });
+		assert.equal(fs.readFileSync('/sys/devices/parent0/uevent', 'utf8'), 'DRIVER=parental\nBUS_SAYS=parent0\n');
+		assert.equal(fs.readFileSync('/sys/devices/parent0/child0/uevent', 'utf8'), '');
+	});
+});

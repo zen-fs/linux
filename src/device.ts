@@ -25,7 +25,8 @@ export interface SubsystemInterface {
 }
 
 export interface DeviceType {
-	readonly name: string;
+	/** What uevents have as the `DEVTYPE`, if anything */
+	readonly name?: string;
 	readonly dev_attrs: Record<string, DeviceAttribute>;
 
 	/** The name and mode devices of this type get under `/dev` @see Device.dev_node */
@@ -97,7 +98,7 @@ export class DeviceKObject extends KObject {
 
 		if (bus) env.SUBSYSTEM = bus.name;
 		if (cls) env.SUBSYSTEM = cls.name;
-		if (type) env.DEVTYPE = type.name;
+		if (type?.name) env.DEVTYPE = type.name;
 		if (driver) env.DRIVER = driver.name;
 		if (dev_t) {
 			env.MAJOR = String(dev_t.major);
@@ -106,6 +107,7 @@ export class DeviceKObject extends KObject {
 			env.DEVNAME = node.name;
 			if (node.mode) env.DEVMODE = '0' + (node.mode & 0o777).toString(8);
 		}
+		bus?.dev_uevent?.(this.device, env);
 		type?.uevent?.(this.device, env);
 	}
 
@@ -284,8 +286,10 @@ export class Device<TData = unknown> {
 		}
 
 		if (accepted instanceof Promise) {
-			this._pending = { cancelled: false, waiting: new Set() };
-			track_bind(this.finish_probe(drv, accepted, this._pending));
+			const pending: PendingBind = { cancelled: false, waiting: new Set() };
+			this._pending = pending;
+			pending.done = this.finish_probe(drv, accepted, pending);
+			track_bind(pending.done);
 			return false;
 		}
 
@@ -367,11 +371,10 @@ export class Device<TData = unknown> {
 		if (removing instanceof Promise) {
 			const pending: PendingBind = { cancelled: false, waiting: new Set() };
 			this._pending = pending;
-			track_bind(
-				removing
-					.catch(e => err(`${this.name}: driver ${name} failed to let go of the device: ${String(e)}`))
-					.then(() => this.finish_pending(pending))
-			);
+			pending.done = removing
+				.catch(e => err(`${this.name}: driver ${name} failed to let go of the device: ${String(e)}`))
+				.then(() => this.finish_pending(pending));
+			track_bind(pending.done);
 		}
 
 		this.kobject?.notify_uevent('unbind');

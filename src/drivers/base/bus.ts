@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { DeviceAttribute } from '../../device.js';
 import { Device } from '../../device.js';
-import { KObject, type Attribute } from '../../kobject.js';
+import { KObject, type Attribute, type UEventEnv } from '../../kobject.js';
 import { system_kobj } from './base.js';
 import type { DeviceDriver, DriverAttribute } from './driver.js';
 
@@ -65,6 +65,9 @@ export class BusType<TDevice extends Device = Device, TDriver extends DeviceDriv
 	 * @throws When it can't be determined that the driver supports the device.
 	 */
 	match?(device: TDevice, driver: Readonly<TDriver>): boolean;
+
+	/** Add variables to the environment of uevents for devices on this bus */
+	dev_uevent?(device: TDevice, env: UEventEnv): void;
 
 	remove?(device: TDevice): void | Promise<void>;
 

@@ -16,6 +16,8 @@ export interface KFSDir<File extends KFSFile = KFSFile, Link extends KFSLink = K
 
 export interface KFSFile {
 	readonly mode: number;
+	/** How big the file says it is, in bytes. The default is a page. */
+	readonly size?: number;
 	show?(): string | Uint8Array;
 	/** @param nowait whether the caller can't wait, so this has to finish right away or throw `ENOTSUP` before it has done anything */
 	store?(value: string, nowait: boolean): void | Promise<void>;
@@ -115,7 +117,7 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 		if (this.is_dir(node)) return inode;
 
 		if (this.is_link(node)) inode.size = node.contents.length;
-		else inode.size = this.enableFileSize ? (node.show?.().length ?? 0) : attributeSize;
+		else inode.size = this.enableFileSize ? (node.show?.().length ?? 0) : (node.size ?? attributeSize);
 		return inode;
 	}
 
