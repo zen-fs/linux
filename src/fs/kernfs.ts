@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { CreationOptions, InodeLike } from '@zenfs/core';
-import { FileSystem, Inode, Sync } from '@zenfs/core';
+import { FileSystem, Inode, InodeFlags, Sync } from '@zenfs/core';
 import { S_IFDIR, S_IFLNK, S_IFREG } from '@zenfs/core/constants';
 import { withErrno } from 'kerium';
 import { _throw, decodeUTF8, encodeUTF8 } from 'utilium';
@@ -23,6 +23,9 @@ export interface KFSLink {
 	readonly mode: number;
 	readonly contents: string;
 }
+
+/** How big a file says it is when nobody has worked out how big it is, i.e. `PAGE_SIZE` */
+const attributeSize = 4096;
 
 /** What every one of the kernel's pseudo file systems does the same way. */
 export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSFile, Link extends KFSLink> extends Sync(FileSystem) {
@@ -90,6 +93,8 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 			birthtimeMs: this.initTime,
 			size: 0,
 			nlink: 1,
+			// There is no page cache here: every read is a `show`, and every write is a `store` that can fail
+			flags: InodeFlags.DAX,
 			mode: (this.is_dir(node) ? S_IFDIR : this.is_link(node) ? S_IFLNK : S_IFREG) | node.mode,
 		});
 
@@ -105,7 +110,10 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 	public statSync(path: string): InodeLike {
 		const node = this._lookup(path);
 		const inode = this._getInode(path, node);
-		if (!this.is_dir(node) && this.enableFileSize) inode.size = this.is_link(node) ? node.contents.length : (node.show?.().length ?? 0);
+		if (this.is_dir(node)) return inode;
+
+		if (this.is_link(node)) inode.size = node.contents.length;
+		else inode.size = this.enableFileSize ? (node.show?.().length ?? 0) : attributeSize;
 		return inode;
 	}
 

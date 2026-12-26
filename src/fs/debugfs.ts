@@ -281,7 +281,7 @@ export interface DebugFSOptions {
  */
 export class DebugFS extends KernelFS<DebugDir, DebugFile, DebugLink> {
 	public constructor(options: DebugFSOptions = {}) {
-		super(0x64626720, 'debugfs');
+		super(0x64626720, 'debugfs', true);
 		if (options.mode !== undefined) debugfsRoot.mode = options.mode;
 	}
 

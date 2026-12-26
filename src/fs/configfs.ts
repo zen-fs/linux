@@ -270,7 +270,7 @@ export class ConfigFS extends KernelFS<ConfigItem, ConfigAttribute, ConfigLink> 
 	}
 
 	protected override store(entry: ConfigEntry, value: string): void {
-		if (!this.is_link(entry)) {
+		if (!(entry instanceof ConfigLink)) {
 			super.store(entry, value);
 			return;
 		}
