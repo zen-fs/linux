@@ -89,11 +89,8 @@ export function off_signal(signal: number, handler?: SignalHandler): void {
 
 let _nextId = 1;
 
-/**
- * Make a syscall and block until it is done.
- * @returns what the kernel returned, with a negative value being `-errno` the way a Linux syscall returns
- */
-export function syscall_raw<K extends keyof Syscalls>(name: K, ...args: Parameters<Syscalls[K]>): number {
+/** Enter the kernel and block until it is done, i.e. the `syscall` instruction */
+export function trap(name: string, args: unknown[]): bigint {
 	if (!control) throw UV('ENOSYS', { syscall: name });
 
 	const id = _nextId++;
@@ -117,7 +114,15 @@ export function syscall_raw<K extends keyof Syscalls>(name: K, ...args: Paramete
 		deliver(pending);
 	}
 
-	return Number(value);
+	return value;
+}
+
+/**
+ * Make a syscall and block until it is done.
+ * @returns what the kernel returned, with a negative value being `-errno` the way a Linux syscall returns
+ */
+export function syscall_raw<K extends keyof Syscalls>(name: K, ...args: Parameters<Syscalls[K]>): number {
+	return Number(trap(name, args));
 }
 
 /**
@@ -152,11 +157,6 @@ export async function syscall_async<K extends keyof Syscalls>(name: K, ...args: 
 	const value = await waiter.promise;
 	if (value < 0) throw UV(errno_name(-value), { syscall: name });
 	return value;
-}
-
-/** The signals raised on this thread that have not been delivered yet, as `1 << sig`.. */
-export function pending(): number {
-	return control?.signals ?? 0;
 }
 
 export function copyOut<const T>(struct: new (buffer: ArrayBuffer, byteOffset: number) => T): T {

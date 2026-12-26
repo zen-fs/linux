@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Usage: node tests/browser/run.ts <command of a Chromium-based browser or Firefox> [test file...]
+import { wasm_entry } from '@zenfs/linux/arch/wasm32/entry';
 import { build } from 'esbuild';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -9,6 +10,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { text } from 'node:stream/consumers';
 import { setTimeout } from 'node:timers/promises';
 import type { FileResult } from './page.ts';
@@ -28,7 +30,10 @@ const files = (only.length ? only.map(path => relative(tests, path)) : all).map(
 
 const { outputFiles } = await build({
 	absWorkingDir: tests,
-	entryPoints: [...files.map(file => file + '.ts'), 'browser/page.ts', 'browser/test.ts', 'guest/main.ts', 'guest/net.ts'],
+	entryPoints: [
+		...[...files, 'browser/page', 'browser/test', 'guest/main', 'guest/net'].map(file => ({ in: file + '.ts', out: file })),
+		{ in: fileURLToPath(wasm_entry), out: 'wasm_entry' },
+	],
 	outdir: '/',
 	outbase: '.',
 	write: false,

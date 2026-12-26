@@ -59,6 +59,20 @@ That file is released once it hasn't been used for 5 seconds, and the next call 
 Everything the driver keeps with an open file is gone then: input that wasn't read is lost, claimed USB interfaces are given up, and a serial port is closed.
 A device that only one file can have open is busy for processes until that happens. An operation that takes longer than 5 seconds isn't cut off.
 
+## Programs
+
+`execve` and `spawn` run three kinds of programs, each on a thread of its own:
+
+- Scripts with a `#!` line
+- WebAssembly programs for the [WebAssembly Linux Interface](https://github.com/Wasm-Thin-Kernel-Interfaces/WALI), which don't need an interpreter
+- JavaScript, using `/bin/node`
+
+WebAssembly programs have to use shared memory, which browsers only allow on pages that are [cross-origin isolated](https://developer.mozilla.org/docs/Web/API/Window/crossOriginIsolated).
+Memory can be mapped with `mmap`, but only anonymously or as a private copy of a file.
+
+Threads for these programs are started with a script of their own.
+If you use a bundler that doesn't handle `new URL('./wasm_entry.js', import.meta.url)`, add `@zenfs/linux/arch/wasm32/wasm_entry` as an entry point and put the result next to the script that has `@zenfs/linux` in it, as `wasm_entry.js`.
+
 ## License
 
 [@zenfs/linux](https://github.com/zen-fs/linux) is licensed under the [LGPL 3.0 or later](https://www.gnu.org/licenses/lgpl-3.0.html) and [COPYING.md](https://github.com/zen-fs/linux/blob/main/COPYING.md).

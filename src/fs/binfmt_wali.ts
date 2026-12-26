@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/**
+ * Programs for the WebAssembly Linux Interface, which the kernel runs without an interpreter.
+ * @see https://github.com/Wasm-Thin-Kernel-Interfaces/WALI
+ */
+import { fs, type FSContext } from '@zenfs/core';
+import { withErrno } from 'kerium';
+import { warn } from 'kerium/log';
+import { decodeASCII, encodeUTF8 } from 'utilium';
+import { memory_of, wasm32_syscalls } from '../arch/wasm32/syscalls.js';
+import { wasm_entry } from '../arch/wasm32/entry.js';
+import type { Process } from '../process.js';
+import type { SyscallTable } from '../syscall/table.js';
+import type { ThreadImage } from '../thread.js';
+import type { BinFmt, BinPrm } from './exec.js';
+
+const nothing = (): number => 0;
+
+/** What programs import that isn't a syscall */
+const host: Record<string, (proc: Process, ...args: number[]) => number | void> = {
+	__init: nothing,
+	__deinit: nothing,
+	__call_ctors: nothing,
+	__call_dtors: nothing,
+	__proc_exit: (proc, code) => proc.exit(code),
+
+	__cl_get_argc: proc => proc.argv.length,
+	__cl_get_argv_len: (proc, index) => encodeUTF8(proc.argv[index] ?? '').byteLength,
+	__cl_copy_argv(proc, pointer, index) {
+		memory_of(proc).write(pointer, encodeUTF8((proc.argv[index] ?? '') + '\0'));
+		return 0;
+	},
+
+	/** The C library reads the environment from a file, so this makes one and leaves its path at `pointer` */
+	__get_init_envfile(proc, pointer, size) {
+		const path = `/tmp/wali_env.${proc.pid}`;
+		const encoded = encodeUTF8(path + '\0');
+		if (encoded.byteLength > size) return 0;
+
+		const lines = Object.entries(proc.env).map(([name, value]) => `${name}=${value}\n`);
+		try {
+			fs.writeFileSync.call<FSContext, [string, string, object], void>(proc.context, path, lines.join(''), { mode: 0o600 });
+		} catch (error) {
+			warn(`${proc.comm}: starting without an environment: ${String(error)}`);
+			return 0;
+		}
+
+		memory_of(proc).write(pointer, encoded);
+		return 1;
+	},
+
+	/*
+	 * The stack of a WebAssembly program can't be saved or restored.
+	 * The reference implementation of WALI does the same thing as these.
+	 */
+	setjmp: nothing,
+	sigsetjmp: nothing,
+	longjmp(proc) {
+		warn(`${proc.comm}: longjmp is not supported`);
+		proc.exit(1);
+	},
+};
+
+const wali_syscalls: SyscallTable = new Map([...wasm32_syscalls, ...Object.entries(host)]);
+
+export const binfmt_wali = {
+	name: 'wali',
+	matches({ buf }: BinPrm): boolean {
+		return decodeASCII(buf.subarray(0, 4)) === '\0asm';
+	},
+	async load({ proc, filename }: BinPrm): Promise<ThreadImage> {
+		const data = fs.readFileSync.call<FSContext, [string], Uint8Array<ArrayBuffer>>(proc.context, filename);
+
+		const module = await WebAssembly.compile(data).catch(error => {
+			throw withErrno('ENOEXEC', `${filename}: ${String(error)}`);
+		});
+
+		const can_link = WebAssembly.Module.imports(module).every(({ module, kind }) => module == 'wali' && kind == 'function');
+		const exported = new Set(WebAssembly.Module.exports(module).map(({ kind, name }) => `${kind} ${name}`));
+		if (!can_link || !exported.has('memory memory') || !exported.has('function _start')) {
+			throw withErrno('ENOEXEC', `${filename} is not a WALI program`);
+		}
+
+		return {
+			script: wasm_entry,
+			exe: filename,
+			interpreter: filename,
+			module,
+			syscalls: wali_syscalls,
+		};
+	},
+} satisfies BinFmt;

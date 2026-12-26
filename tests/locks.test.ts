@@ -9,9 +9,8 @@ import { encodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
 import { before, suite, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { Worker } from 'node:worker_threads';
 import { boot, make_process, region_of, register_device, syscall } from './common.ts';
-import { assemble } from './guest/wasm.ts';
+import { assemble, run_program } from './guest/wasm.ts';
 
 before(boot);
 
@@ -192,8 +191,6 @@ test('from WASM', async () => {
 	const [{ proc, fd, path }] = await share(1);
 	await lock(proc, fd, LockType.Write, 10, 5);
 
-	const output: number[] = [];
-	const { path: console } = register_device('lock-guest', { write: (file, buffer) => void output.push(...buffer) });
 	const data = new Uint8Array(256);
 	data.set(encodeUTF8(path), 64);
 	data.set(flock_bytes(range(LockType.Write, 0, 0)), 128);
@@ -210,24 +207,7 @@ test('from WASM', async () => {
 		256
 	);
 
-	set_thread_factory(() => {
-		const worker = new Worker(new URL('./guest/main.ts', import.meta.url), { workerData: { wasm } });
-		return {
-			post: message => worker.postMessage(message),
-			terminate: () => void worker.terminate(),
-			onMessage: handler => void worker.on('message', handler),
-			onExit: handler => void worker.on('exit', handler),
-			onError: handler => void worker.on('error', handler),
-		};
-	});
-
-	fs.mkdirSync('/bin', { recursive: true });
-	for (const file of ['/bin/node', '/bin/guest']) fs.writeFileSync(file, 'guest', { mode: 0o755 });
-	const guest = new Process({ console });
-	await execve(guest, '/bin/guest');
-	assert.equal(await guest.exited, 0);
-
-	const memory = new Uint8Array(output);
+	const memory = await run_program(wasm);
 	assert.deepEqual([...new BigInt64Array(memory.buffer, 0, 4)], [3n, -BigInt(Errno.EAGAIN), 0n, 0n]);
 	assert.deepEqual(read_flock(memory.subarray(128, 160)), { type: LockType.Write, whence: SEEK_SET, start: 10, length: 5, pid: proc.pid });
 	assert.equal(await conflict(proc, fd, 0, 0), undefined);

@@ -96,7 +96,7 @@ export const defaultRegionSize = 1024 * 1024;
 
 /**
  * `struct stat`, the layout of what `stat` and friends leave in the region.
- * The fields and their order are x86-64's, so a WALI adapter can write the same thing at a pointer.
+ * The fields and their order are x86-64's, which is also what WebAssembly programs expect.
  */
 export class Stat extends struct('stat', {
 	dev: ulong,
@@ -662,6 +662,13 @@ export enum MremapFlag {
 	Fixed = 2,
 }
 
+/** Commands of `futex`, and the flag they can have */
+export enum FutexCommand {
+	Wait = 0,
+	Wake = 1,
+	PrivateFlag = 128,
+}
+
 /** Commands of `fcntl` */
 export enum FcntlCommand {
 	Duplicate = 0,
@@ -854,16 +861,19 @@ export interface InitMessage {
 	argv: string[];
 	env: Record<string, string>;
 	cwd: string;
-	/** The program to run, which the thread loads itself */
 	exe: string;
+	/** What the thread runs, which loads the program itself unless there is a `module` */
 	interpreter: string;
+	/** The program, when the kernel is what loaded it */
+	module?: WebAssembly.Module;
 }
 
 /** A syscall on its way to the kernel */
 export interface SyscallMessage {
 	$: 'syscall';
 	id: number;
-	name: keyof Syscalls;
+	/** One of {@link Syscalls}, or what the program imports if it is a WebAssembly module */
+	name: string;
 	args: unknown[];
 	/** Whether the caller is blocked on the shared page rather than waiting for a reply */
 	sync: boolean;
@@ -882,10 +892,17 @@ export interface ReturnMessage {
 	region?: Uint8Array;
 }
 
-/** What a thread says once it is up and has loaded its program */
-export interface ReadyMessage {
-	$: 'ready';
+/** What a thread with a WebAssembly module says before starting it */
+export interface MemoryMessage {
+	$: 'memory';
+	memory: WebAssembly.Memory;
+}
+
+/** What a thread says when its program did something it can't continue from */
+export interface FaultMessage {
+	$: 'fault';
+	reason: string;
 }
 
 export type ToThread = InitMessage | ReturnMessage;
-export type FromThread = SyscallMessage | ReadyMessage;
+export type FromThread = SyscallMessage | MemoryMessage | FaultMessage;

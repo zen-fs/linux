@@ -132,7 +132,7 @@ async function read_shown(
 	filesystem: Pick<KernelFS<KFSDir, KFSFile, KFSLink>, 'show'>,
 	length: number,
 	position?: number
-): Promise<number> {
+): Promise<Uint8Array> {
 	if (handle.flag & O_WRONLY) throw withErrno('EBADF');
 
 	const start = position ?? handle.position;
@@ -148,17 +148,22 @@ async function read_shown(
 	if (position === undefined) handle.position = start + data.byteLength;
 	handle.inode.atimeMs = Date.now();
 	handle.vnode.metadataDirty = true;
-	return thread_of(proc).put(data);
+	return data;
 }
 
-define_syscall('read', async (proc, fd, count, position) => {
+/** Read from a descriptor, which is what every way of reading ends up doing @returns how many bytes were read */
+export async function ksys_read(proc: Process, fd: number, into: Uint8Array, position: number): Promise<number> {
 	const handle = fromFD(proc.context, fd);
-	const { region } = thread_of(proc);
-	const length = Math.min(count, region.byteLength);
+	const length = into.byteLength;
 	const start = position < 0 ? undefined : position;
 
-	if (handle.fs instanceof KernelFS) return await read_shown(proc, handle, handle.fs, length, start);
-	if (!(handle instanceof DeviceHandle)) return thread_of(proc).filled(handle.readSync(region, 0, length, start));
+	const give = (data: Uint8Array): number => {
+		into.set(data);
+		return data.byteLength;
+	};
+
+	if (handle.fs instanceof KernelFS) return give(await read_shown(proc, handle, handle.fs, length, start));
+	if (!(handle instanceof DeviceHandle)) return handle.readSync(into, 0, length, start);
 
 	handle.assert_readable();
 	const interrupted = watch_interrupts(proc);
@@ -167,15 +172,20 @@ define_syscall('read', async (proc, fd, count, position) => {
 	if (socket) {
 		const data = await sock_read(socket, length, proc);
 		if (interrupted()) throw withErrno('EINTR');
-		return thread_of(proc).put(data);
+		return give(data);
 	}
 
-	// The region is shared memory, which most web APIs refuse to fill
+	// The memory of processes is shared, which most web APIs refuse to fill
 	const buffer = new Uint8Array(length);
 	const got = await read_device(proc, handle, interrupted, buffer, start);
 	if (interrupted()) throw withErrno('EINTR');
 
-	return thread_of(proc).put(buffer.subarray(0, got));
+	return give(buffer.subarray(0, got));
+}
+
+define_syscall('read', async (proc, fd, count, position) => {
+	const thread = thread_of(proc);
+	return thread.filled(await ksys_read(proc, fd, thread.region.subarray(0, count), position));
 });
 
 define_syscall('write', async (proc, fd, data, position) => {

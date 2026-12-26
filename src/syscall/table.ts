@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { Syscalls } from '@zenfs/linux/uapi/abi';
 import { Errno, withErrno } from 'kerium';
-import { err } from 'kerium/log';
+import { debug, err } from 'kerium/log';
 import type { Process } from '../process.js';
 import { set_current } from '../process.js';
 import type { Thread } from '../thread.js';
@@ -24,6 +24,9 @@ export type SyscallHandler<K extends keyof Syscalls> = (
 	...args: Parameters<Syscalls[K]>
 ) => number | bigint | void | Promise<number | bigint | void>;
 
+/** What each syscall of an ABI does, by name */
+export type SyscallTable = ReadonlyMap<string, SyscallHandler<never>>;
+
 /** Every syscall the kernel knows, by the name userspace calls it. */
 export const syscalls = new Map<keyof Syscalls, SyscallHandler<never>>();
 
@@ -31,6 +34,11 @@ export const syscalls = new Map<keyof Syscalls, SyscallHandler<never>>();
 export function define_syscall<K extends keyof Syscalls>(name: K, handler: SyscallHandler<K>): void {
 	if (syscalls.has(name)) throw withErrno('EEXIST', `Syscall '${name}' is already defined`);
 	syscalls.set(name, handler);
+}
+
+/** Make a syscall from inside of the kernel, which throws if it fails */
+export function ksys<K extends keyof Syscalls>(proc: Process, name: K, ...args: Parameters<Syscalls[K]>): ReturnType<SyscallHandler<K>> {
+	return (syscalls.get(name) as SyscallHandler<K>)(proc, ...args);
 }
 
 const stackLine = /(?:([^@]*)@|([^\s]+)\s+at\s+)https?:\/\/[\w\d.]+(?::\d{1,5})?\/\w+\.js:(\d+):(\d+)/im;
@@ -56,9 +64,12 @@ function formatSyscallBug(err: unknown) {
  * Run a syscall on behalf of a process.
  * @returns what it returned, with a negative value being `-errno` the way a Linux syscall returns
  */
-export async function dispatch(proc: Process, name: keyof Syscalls, args: unknown[]): Promise<number> {
-	const handler = syscalls.get(name);
-	if (!handler) return -Errno.ENOSYS;
+export async function dispatch(proc: Process, name: string, args: unknown[], table: SyscallTable = syscalls): Promise<number> {
+	const handler = table.get(name);
+	if (!handler) {
+		debug(`${proc.comm}: ${name} is not implemented`);
+		return -Errno.ENOSYS;
+	}
 
 	const previous = set_current(proc);
 

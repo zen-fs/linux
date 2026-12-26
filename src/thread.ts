@@ -2,9 +2,11 @@
 import type { FromThread, SyscallMessage, ToThread } from '@zenfs/linux/uapi/abi';
 import { defaultRegionSize, regionOffset, SyscallData, SyscallStatus } from '@zenfs/linux/uapi/abi';
 import { Errno, withErrno } from 'kerium';
-import { err } from 'kerium/log';
+import { err, warn } from 'kerium/log';
+import { ProcessMemory } from './mm/nommu.js';
 import type { Process } from './process.js';
-import type { Signal } from './signal.js';
+import { Signal } from './signal.js';
+import type { SyscallTable } from './syscall/table.js';
 import { dispatch } from './syscall/table.js';
 
 /** Whatever the host runs a thread on: a web worker, or one of Node's. */
@@ -16,7 +18,19 @@ export interface HostThread {
 	onError(handler: (error: unknown) => void): void;
 }
 
-export type ThreadFactory = (interpreter: Uint8Array) => HostThread | Promise<HostThread>;
+/** @param script the script that the thread runs, or where it is */
+export type ThreadFactory = (script: Uint8Array | URL) => HostThread | Promise<HostThread>;
+
+/** What a thread runs, i.e. what a binary format makes of a program */
+export interface ThreadImage {
+	script: Uint8Array | URL;
+	exe: string;
+	interpreter: string;
+	/** The program, for a script that doesn't load it */
+	module?: WebAssembly.Module;
+	/** The syscalls that the program can make, when they aren't the usual ones */
+	syscalls?: SyscallTable;
+}
 
 /** The parts of a web worker this uses, so the kernel does not need the DOM to be typed */
 interface WebWorker {
@@ -72,8 +86,8 @@ function base64(data: Uint8Array): string {
 	return btoa(text);
 }
 
-async function host_thread(interpreter: Uint8Array): Promise<HostThread> {
-	const entry = entry_for(interpreter);
+async function host_thread(script: Uint8Array | URL): Promise<HostThread> {
+	const entry = script instanceof URL ? script : entry_for(script);
 
 	if (WebWorker) {
 		const worker = new WebWorker(entry, { type: 'module' });
@@ -123,6 +137,8 @@ export class Thread {
 
 	protected host?: HostThread;
 
+	protected syscalls?: SyscallTable;
+
 	/** The syscall the thread is blocked on, so a result that arrives after it gave up can be dropped */
 	protected blockedOn?: number;
 
@@ -163,17 +179,23 @@ export class Thread {
 
 	/**
 	 * Start the thread.
-	 *
-	 * The kernel loads the interpreter and nothing else: the thread runs that, and the interpreter
-	 * goes and gets the program itself. When a program needs no interpreter it is its own.
-	 *
-	 * @param source the interpreter's bytes, read out of the file system
 	 */
-	public async start(exe: string, interpreter: string, source: Uint8Array): Promise<void> {
-		const host = (this.host = await create_thread(source));
+	public async start({ script, exe, interpreter, module, syscalls }: ThreadImage): Promise<void> {
+		this.syscalls = syscalls;
+		const host = (this.host = await create_thread(script));
 
 		host.onMessage(message => {
-			if (message.$ == 'syscall') void this.syscall(message);
+			switch (message.$) {
+				case 'syscall':
+					void this.syscall(message);
+					break;
+				case 'memory':
+					this.proc.mm = new ProcessMemory(message.memory);
+					break;
+				case 'fault':
+					this.fault(message.reason);
+					break;
+			}
 		});
 		host.onError(error => err(`pid ${this.proc.pid}: ${String(error)}`));
 		host.onExit(code => this._exited.resolve(this.proc.code ?? code));
@@ -187,7 +209,20 @@ export class Thread {
 			cwd: this.proc.cwd,
 			exe,
 			interpreter,
+			module,
 		});
+	}
+
+	/** Stop the process for something that it can't handle, i.e. `force_sig` */
+	protected fault(reason: string): void {
+		warn(`${this.proc.comm}[${this.proc.pid}]: ${reason}`);
+		this.proc.killed_by = Signal.SEGV;
+		this.proc.exit(128 + Signal.SEGV);
+	}
+
+	/** What the last syscall left in the region */
+	public get answer(): Uint8Array {
+		return this.region.subarray(0, this.control.length);
 	}
 
 	/**
@@ -211,7 +246,7 @@ export class Thread {
 		if (sync) this.blockedOn = id;
 		this.control.length = 0;
 
-		const value = await dispatch(this.proc, name, args);
+		const value = await dispatch(this.proc, name, args, this.syscalls);
 
 		// Nothing can return to a thread that exited or was replaced
 		if (!this.host) return;

@@ -11,7 +11,9 @@ import { decodeASCII } from 'utilium';
 import { capabilities_on_exec } from '../capability.js';
 import type { ProcessInit } from '../process.js';
 import { Process } from '../process.js';
+import type { ThreadImage } from '../thread.js';
 import { Thread } from '../thread.js';
+import { binfmt_wali } from './binfmt_wali.js';
 import { close_file } from './open.js';
 
 export const binPrmBufSize = 256;
@@ -33,10 +35,11 @@ export interface BinPrm {
 export interface BinFmt {
 	name: string;
 	matches(prm: BinPrm): boolean;
-	/** What runs a program of this format, or nothing when the program runs itself */
-	interpreter?: string;
-	/** Rewrite what is being loaded, the way a `#!` line does. The search then starts over on the new program. */
-	load?(prm: BinPrm): void;
+	/**
+	 * Get a program ready to run, or change `prm` to run another one instead like a `#!` line does.
+	 * Failing here leaves the process with the program it had.
+	 */
+	load(prm: BinPrm): ThreadImage | void | Promise<ThreadImage>;
 }
 
 /** How many times a program may be rewritten into another before `execve` gives up */
@@ -59,7 +62,7 @@ const binfmt_script = {
 		if (!name || (truncated && name.length == text.trimStart().length)) throw UV('ENOEXEC', 'execve', prm.filename);
 
 		prm.argv = [name, ...(arg ? [arg] : []), prm.filename, ...prm.argv.slice(1)];
-		prm.filename = name;
+		prm.filename = fs.realpathSync.call(prm.proc.context, name) as string;
 	},
 } satisfies BinFmt;
 
@@ -68,22 +71,19 @@ const nonJSMagic = ['\0asm', '\x7fELF'];
 
 const binfmt_js = {
 	name: 'js',
-	interpreter: '/bin/node',
 	matches({ buf }: BinPrm): boolean {
 		return !nonJSMagic.some(string => decodeASCII(buf.subarray(0, string.length)) === string) && !buf.includes(0);
 	},
-} satisfies BinFmt;
-
-const binfmt_wasm = {
-	name: 'wasm',
-	interpreter: '/bin/wali',
-	matches({ buf }: BinPrm): boolean {
-		return decodeASCII(buf.subarray(0, 4)) === '\0asm';
+	load({ proc, filename }: BinPrm): ThreadImage {
+		const interpreter = fs.realpathSync.call(proc.context, '/bin/node') as string;
+		fs.accessSync.call(proc.context, interpreter, X_OK);
+		const script = fs.readFileSync.call<FSContext, [string], Uint8Array>(proc.context, interpreter);
+		return { script, exe: filename, interpreter };
 	},
 } satisfies BinFmt;
 
 /** The registered formats, in the order they are tried */
-export const binfmts = new Set<BinFmt>([binfmt_script, binfmt_wasm, binfmt_js]);
+export const binfmts = new Set<BinFmt>([binfmt_script, binfmt_wali, binfmt_js]);
 
 /** Hand the program to the first format that recognizes it */
 export function search_binary_handler(prm: BinPrm): BinFmt {
@@ -117,8 +117,8 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 
 	const prm: BinPrm = { proc, filename: fs.realpathSync.call($, path) as string, buf: new Uint8Array(0), argv, env: { ...env } };
 
-	let fmt: BinFmt;
-	for (let depth = 0; ; depth++) {
+	let image: ThreadImage | void = undefined;
+	for (let depth = 0; !image; depth++) {
 		if (depth > maxDepth) throw UV('ELOOP', 'execve', path);
 
 		fs.accessSync.call($, prm.filename, X_OK);
@@ -131,12 +131,10 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 			fs.closeSync.call($, fd);
 		}
 
-		fmt = search_binary_handler(prm);
-		if (!fmt.load) break;
-
-		fmt.load(prm);
-		prm.filename = fs.realpathSync.call($, prm.filename) as string;
+		image = await search_binary_handler(prm).load(prm);
 	}
+
+	if (proc.zombie) return;
 
 	proc.argv = prm.argv;
 	proc.exe = prm.filename;
@@ -158,13 +156,11 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 
 	proc.caps = capabilities_on_exec(proc.caps, proc.context.credentials.euid, caps);
 
-	const interpreter = fmt.interpreter ? (fs.realpathSync.call($, fmt.interpreter) as string) : prm.filename;
-	fs.accessSync.call(proc.context, interpreter, X_OK);
-	const data = fs.readFileSync.call<FSContext, [string], Uint8Array>(proc.context, interpreter);
-
 	proc.thread?.kill();
 	proc.thread = undefined;
+	proc.mm = undefined;
 	proc.caught.clear();
+	proc.sigactions.clear();
 
 	await close_on_exec(proc);
 	if (proc.zombie) return;
@@ -172,7 +168,7 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 	proc.thread = new Thread(proc);
 	if (proc.tty) proc.tty.foreground = proc;
 
-	await proc.thread.start(prm.filename, interpreter, data);
+	await proc.thread.start(image);
 }
 
 /**

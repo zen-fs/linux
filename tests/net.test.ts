@@ -26,7 +26,7 @@ import { after, before, suite, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import { boot, make_process, region_of, register_device, syscall } from './common.ts';
-import { assemble } from './guest/wasm.ts';
+import { assemble, run_program } from './guest/wasm.ts';
 
 /** A family whose addresses are a family and one byte, with connected packets within the process */
 const AF_LOOP = 20;
@@ -343,13 +343,28 @@ test('SOL_SOCKET options', async () => {
 });
 
 suite('Programs', () => {
-	/** Run the guest while the kernel's end of the connection sends two packets and gets one @returns what the guest wrote */
-	async function run_guest(name: number, workerData: object): Promise<Uint8Array> {
+	/** Run a program while the kernel's end of the connection sends two packets and gets one */
+	async function serve<T>(name: number, run: () => Promise<T>): Promise<T> {
+		const server = make_process();
+		const accepting = syscall(server, 'accept', await make_listener(server, name), 0);
+		const running = run();
+
+		const connection = await accepting;
+		assert.equal(await syscall(server, 'read', connection, 10, -1), 3);
+		assert.deepEqual(region_of(server), Uint8Array.of(1, 2, 3));
+		await syscall(server, 'write', connection, Uint8Array.of(4, 5), -1);
+		await syscall(server, 'write', connection, Uint8Array.of(6, 7, 8), -1);
+
+		return await running;
+	}
+
+	/** @returns what the guest wrote */
+	async function run_guest(address: Uint8Array): Promise<Uint8Array> {
 		const output: number[] = [];
-		const { path } = register_device(`net-guest${name}`, { write: (file, buffer) => void output.push(...buffer) });
+		const { path } = register_device('net-guest', { write: (file, buffer) => void output.push(...buffer) });
 
 		set_thread_factory(() => {
-			const worker = new Worker(new URL('./guest/net.ts', import.meta.url), { workerData });
+			const worker = new Worker(new URL('./guest/net.ts', import.meta.url), { workerData: { address } });
 			return {
 				post: message => worker.postMessage(message),
 				terminate: () => void worker.terminate(),
@@ -362,24 +377,14 @@ suite('Programs', () => {
 		fs.mkdirSync('/bin', { recursive: true });
 		for (const file of ['/bin/node', '/bin/guest']) fs.writeFileSync(file, 'guest', { mode: 0o755 });
 
-		const server = make_process();
-		const accepting = syscall(server, 'accept', await make_listener(server, name), 0);
-
 		const proc = new Process({ console: path });
 		await execve(proc, '/bin/guest');
-
-		const connection = await accepting;
-		assert.equal(await syscall(server, 'read', connection, 10, -1), 3);
-		assert.deepEqual(region_of(server), Uint8Array.of(1, 2, 3));
-		await syscall(server, 'write', connection, Uint8Array.of(4, 5), -1);
-		await syscall(server, 'write', connection, Uint8Array.of(6, 7, 8), -1);
-
 		assert.equal(await proc.exited, 0);
 		return new Uint8Array(output);
 	}
 
 	test('in JavaScript', async () => {
-		assert.deepEqual(JSON.parse(decodeUTF8(await run_guest(20, { address: loop_address(20) }))), {
+		assert.deepEqual(JSON.parse(decodeUTF8(await serve(20, () => run_guest(loop_address(20))))), {
 			first: [2, AF_LOOP, 0, 20],
 			buffer: [4, 5, 0, 0],
 			second: [2, abi.MessageFlag.Truncated, 6, 7],
@@ -420,7 +425,7 @@ suite('Programs', () => {
 			512
 		);
 
-		const memory = await run_guest(21, { wasm });
+		const memory = await serve(21, () => run_program(wasm));
 		const after = new Uint32Array(memory.buffer);
 		assert.deepEqual(
 			[...new BigInt64Array(memory.buffer, 0, 11)],

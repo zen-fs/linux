@@ -14,6 +14,7 @@ import { remove_locks } from './fs/locks.js';
 import { open_file } from './fs/open.js';
 import type { SignalHandler, SignalLike } from './signal.js';
 import { default_action, sig_kernel_only, Signal, signal_name, signal_of } from './signal.js';
+import type { ProcessMemory } from './mm/nommu.js';
 import type { Thread } from './thread.js';
 import { WaitQueue } from './wait.js';
 
@@ -59,11 +60,17 @@ export class Process {
 	/** What the process is running on, once it has been given a program */
 	public thread?: Thread;
 
+	/** The memory of the program, if it is something the kernel can use */
+	public mm?: ProcessMemory;
+
 	/**
 	 * The signals userspace asked to handle itself, i.e. the ones with something other than `SIG_DFL`.
 	 * The kernel raises these on the thread instead of acting on them.
 	 */
 	public readonly caught = new Set<Signal>();
+
+	/** What a program with linear memory last gave `sigaction`, so that it can be given back */
+	public readonly sigactions = new Map<Signal, Uint8Array>();
 
 	/**
 	 * Woken when a signal is raised on the process, so a syscall the kernel is still working on can

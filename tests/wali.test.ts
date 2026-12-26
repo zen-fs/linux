@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import { fs } from '@zenfs/core';
+import { O_RDONLY } from '@zenfs/core/constants';
+import { execve, Process, Signal, spawn } from '@zenfs/linux';
+import { MapFlag, MremapFlag } from '@zenfs/linux/uapi/abi';
+import { Errno } from 'kerium';
+import { decodeUTF8, encodeUTF8 } from 'utilium';
+import assert from 'node:assert/strict';
+import { before, suite, test } from 'node:test';
+import { boot, make_process } from './common.ts';
+import type { Call } from './guest/wasm.ts';
+import { assemble, run_program, start_program } from './guest/wasm.ts';
+
+before(boot);
+
+const wasm_page = 65536;
+const page = 4096;
+
+/** Where the results of the calls end, at most */
+const scratch = 256;
+
+/** The first descriptor that isn't a standard one */
+const opened = 3;
+
+/** Text in memory at an address, with a NUL after it */
+function memory_with(texts: Record<number, string>): Uint8Array {
+	const data = new Uint8Array(1024);
+	for (const [address, text] of Object.entries(texts)) data.set(encodeUTF8(text), Number(address));
+	return data;
+}
+
+async function run(calls: Call[], data: Uint8Array = new Uint8Array()): Promise<{ results: number[]; memory: Uint8Array }> {
+	const memory = await run_program(assemble(calls, data, 1024));
+	return { results: Array.from(new BigInt64Array(memory.buffer, 0, calls.length), Number), memory };
+}
+
+const map = (length: number, flags: number, fd: number = -1, offset: number = 0): Call => ({
+	name: 'SYS_mmap',
+	args: [0, length, 3, flags, fd, BigInt(offset)],
+});
+const anonymous = MapFlag.Private | MapFlag.Anonymous;
+
+suite('Running', () => {
+	test('arguments and environment', async () => {
+		fs.mkdirSync('/tmp', { recursive: true });
+		const calls = [
+			{ name: '__cl_get_argc', args: [] },
+			{ name: '__cl_get_argv_len', args: [1] },
+			{ name: '__cl_copy_argv', args: [scratch, 1] },
+			{ name: '__get_init_envfile', args: [scratch + 32, 100] },
+			{ name: 'SYS_open', args: [scratch + 32, O_RDONLY, 0] },
+			{ name: 'SYS_read', args: [opened, scratch + 200, 100] },
+		];
+		const memory = await run_program(assemble(calls, new Uint8Array(), 1024), { argv: ['program', 'é!'], env: { HOME: '/root', TERM: 'dumb' } });
+		const results = new Int32Array(memory.buffer, 0, 12);
+		assert.deepEqual([results[0], results[2], results[4], results[6]], [2, 3, 0, 1]);
+		assert.equal(decodeUTF8(memory.subarray(scratch, scratch + 4)), 'é!\0');
+		assert.equal(decodeUTF8(memory.subarray(scratch + 200, scratch + 200 + results[10])), 'HOME=/root\nTERM=dumb\n');
+	});
+
+	test('exit codes', async () => {
+		const { proc } = await start_program(assemble([{ name: 'SYS_exit_group', args: [7] }], new Uint8Array(), 0));
+		assert.equal(await proc.exited, 7);
+	});
+
+	test('modules that are not programs', async () => {
+		const other = assemble([], new Uint8Array(), 0);
+		// The name of the module that the first import is from
+		other[encodeUTF8('wali').byteLength + other.indexOf(encodeUTF8('w')[0]) - 1]++;
+
+		for (const program of [other, Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0), Uint8Array.of(0, 0x61, 0x73, 0x6d, 9)]) {
+			fs.writeFileSync('/bin/broken', program, { mode: 0o755 });
+			const proc = make_process();
+			const { thread } = proc;
+			await assert.rejects(execve(proc, '/bin/broken'), { code: 'ENOEXEC' });
+			assert.equal(proc.thread, thread);
+			await assert.rejects(spawn(proc, '/bin/broken'), { code: 'ENOEXEC' });
+			assert.equal(proc.children.size, 0);
+		}
+	});
+
+	test('faults', async () => {
+		const { proc } = await start_program(assemble([], new Uint8Array(), 0, false));
+		assert.equal(await proc.exited, 128 + Signal.SEGV);
+		assert.equal(proc.killed_by, Signal.SEGV);
+	});
+
+	test('a program that replaces another', async () => {
+		const { proc } = await start_program(assemble([{ name: 'SYS_poll', args: [0, 0, -1] }], new Uint8Array(), 0));
+		fs.writeFileSync('/bin/next', assemble([{ name: 'SYS_exit_group', args: [3] }], new Uint8Array(), 0), { mode: 0o755 });
+		await execve(proc, '/bin/next');
+		assert.equal(await proc.exited, 3);
+	});
+});
+
+suite('Syscalls', () => {
+	test('bad pointers and missing syscalls', async () => {
+		const { results } = await run([
+			{ name: 'SYS_open', args: [0, 0, 0] },
+			{ name: 'SYS_write', args: [1, wasm_page - 1, 2] },
+			{ name: 'SYS_uname', args: [-1] },
+			{ name: 'SYS_nonsense', args: [1, 2n] },
+		]);
+		assert.deepEqual(results, [-Errno.EFAULT, -Errno.EFAULT, -Errno.EFAULT, -Errno.ENOSYS]);
+	});
+
+	test('interrupting', async () => {
+		const data = new Uint8Array(1024);
+		new Uint32Array(data.buffer)[scratch / 4] = 5; // the handler of a struct k_sigaction
+		new BigInt64Array(data.buffer)[(scratch + 64 + 24) / 8] = 20_000n; // it_value.tv_usec of a struct itimerval
+		data.fill(0xff, 512, 544);
+
+		const { results, memory } = await run(
+			[
+				{ name: 'SYS_rt_sigaction', args: [Signal.ALRM, scratch, 0, 8] },
+				{ name: 'SYS_rt_sigaction', args: [Signal.ALRM, 0, 512, 8] },
+				{ name: 'SYS_setitimer', args: [0, scratch + 64, 0] },
+				{ name: 'SYS_poll', args: [0, 0, -1] },
+			],
+			data
+		);
+		assert.deepEqual(results, [0, 0, 0, -Errno.EINTR]);
+		assert.deepEqual([...memory.subarray(512, 544)], [5, ...new Uint8Array(23), ...new Uint8Array(8).fill(0xff)]);
+	});
+});
+
+suite('Memory', () => {
+	test('anonymous', async () => {
+		const { results } = await run([
+			map(page + 1, anonymous),
+			map(page, anonymous),
+			{ name: 'SYS_mremap', args: [wasm_page, 2 * page, page, 0] },
+			{ name: 'SYS_mremap', args: [wasm_page, page, 3 * page, 0] },
+			{ name: 'SYS_mremap', args: [wasm_page, page, 3 * page, MremapFlag.MayMove] },
+			{ name: 'SYS_munmap', args: [wasm_page + 3 * page, 3 * page] },
+			{ name: 'SYS_munmap', args: [wasm_page + 3 * page, 3 * page] },
+			{ name: 'SYS_munmap', args: [0, page] },
+			map(0, anonymous),
+			map(page, anonymous | MapFlag.Fixed),
+			map(1024 * wasm_page, anonymous),
+		]);
+
+		assert.deepEqual(results, [
+			...[wasm_page, wasm_page + 2 * page, wasm_page, -Errno.ENOMEM, wasm_page + 3 * page, 0],
+			...[-Errno.EINVAL, -Errno.EINVAL, -Errno.EINVAL, -Errno.EINVAL, -Errno.ENOMEM],
+		]);
+	});
+
+	test('is zeroed when it is used again', async () => {
+		const { results, memory } = await run(
+			[
+				map(page, anonymous),
+				{ name: 'SYS_getcwd', args: [wasm_page, page] },
+				{ name: 'SYS_munmap', args: [wasm_page, page] },
+				map(page, anonymous),
+				{ name: 'SYS_open', args: [scratch, 0o102, 0o644] },
+				{ name: 'SYS_write', args: [opened, wasm_page, 4] },
+				{ name: 'SYS_pread64', args: [opened, scratch + 64, 4, 0n] },
+			],
+			memory_with({ [scratch]: '/zeroed', [scratch + 64]: 'full' })
+		);
+		assert.deepEqual(results, [wasm_page, 2, 0, wasm_page, opened, 4, 4]);
+		assert.deepEqual([...memory.subarray(scratch + 64, scratch + 68)], [0, 0, 0, 0]);
+	});
+
+	test('files', async () => {
+		const contents = new Uint8Array(2 * page).map((_, i) => i / page + 1);
+		fs.writeFileSync('/mapped', contents);
+
+		const { results, memory } = await run(
+			[
+				{ name: 'SYS_open', args: [scratch, O_RDONLY, 0] },
+				map(3 * page, MapFlag.Private, opened, page),
+				{ name: 'SYS_open', args: [scratch + 32, 0o102, 0o644] },
+				{ name: 'SYS_write', args: [opened + 1, wasm_page + page - 2, 4] },
+				{ name: 'SYS_pread64', args: [opened + 1, scratch + 64, 4, 0n] },
+				map(page, MapFlag.Shared, opened),
+				map(page, MapFlag.Private, 1),
+				map(page, MapFlag.Private, opened, 1),
+				map(page, MapFlag.Private, 99),
+			],
+			memory_with({ [scratch]: '/mapped', [scratch + 32]: '/copied' })
+		);
+		assert.deepEqual(results, [opened, wasm_page, opened + 1, 4, 4, -Errno.ENODEV, -Errno.ENODEV, -Errno.EINVAL, -Errno.EBADF]);
+		assert.deepEqual([...memory.subarray(scratch + 64, scratch + 68)], [2, 2, 0, 0]);
+	});
+
+	test('reads bigger than the region', async () => {
+		const size = 3 * 1024 * 1024;
+		fs.writeFileSync('/big', new Uint8Array(size));
+		const { results } = await run(
+			[map(size, anonymous), { name: 'SYS_open', args: [scratch, O_RDONLY, 0] }, { name: 'SYS_read', args: [opened, wasm_page, size] }],
+			memory_with({ [scratch]: '/big' })
+		);
+		assert.deepEqual(results, [wasm_page, opened, size]);
+	});
+});

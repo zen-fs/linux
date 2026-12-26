@@ -61,7 +61,7 @@ export interface IoctlCodec<T, Input = T> {
 	encode(value: Input, into: Uint8Array): number;
 }
 
-/** The memory of a caller that passes pointers, e.g. a wasm module */
+/** The memory of a program that passes pointers */
 export interface GuestMemory {
 	/** @returns a copy */
 	read(pointer: number, length: number): Uint8Array;
@@ -69,8 +69,8 @@ export interface GuestMemory {
 }
 
 /**
- * How to carry an argument that has pointers in it, which the kernel can't follow.
- * These run on the calling thread, and only for callers that pass pointers.
+ * How to carry an argument that has pointers in it, which drivers can't follow.
+ * These are only used for programs that pass pointers.
  */
 export interface IoctlPointers {
 	/** @returns the argument as the driver takes it, which has to survive structured clone */
@@ -179,7 +179,7 @@ export const string_codec: IoctlCodec<string> = {
 };
 
 /**
- * What to hand the kernel for an ioctl made with a pointer.
+ * What to hand a driver for an ioctl made with a pointer.
  */
 export function gather_ioctl(command: number, pointer: number, memory: GuestMemory): unknown {
 	const layout = ioctl_layout(command);

@@ -25,6 +25,7 @@ import { Worker } from 'node:worker_threads';
 import { boot, make_memory, make_process, region_of, register_device, syscall } from './common.ts';
 import type { Point } from './guest/ioctls.ts';
 import * as ioctls from './guest/ioctls.ts';
+import { assemble, run_program } from './guest/wasm.ts';
 
 before(boot);
 
@@ -112,56 +113,14 @@ suite('ioctl arguments and answers', () => {
 	});
 });
 
-/** A module that makes `calls`, then writes `size` bytes of its memory to its standard output */
-function assemble(calls: { request: number; pointer: number; result: number }[], data: Uint8Array, size: number): Uint8Array {
-	const leb = (value: number): number[] => {
-		const bytes: number[] = [];
-		for (let left = value | 0; ; left >>= 7) {
-			const done = left >> 6 == 0 || left >> 6 == -1;
-			bytes.push((left & 0x7f) | (done ? 0 : 0x80));
-			if (done) return bytes;
-		}
-	};
-	const uleb = (value: number): number[] => (value < 128 ? [value] : [(value & 0x7f) | 0x80, ...uleb(value >>> 7)]);
-	const sized = (bytes: number[]): number[] => [...uleb(bytes.length), ...bytes];
-	const name = (text: string): number[] => sized([...encodeUTF8(text)]);
-	const constant = (value: number): number[] => [0x41, ...leb(value)];
-	const section = (id: number, bytes: number[]): number[] => [id, ...sized(bytes)];
-
-	const code = [
-		...calls.flatMap(({ request, pointer, result }) => [
-			...constant(result),
-			...constant(0),
-			...constant(request),
-			...constant(pointer),
-			...[0x10, 0, 0x37, 3, 0],
-		]),
-		...constant(1),
-		...constant(0),
-		...constant(size),
-		...[0x10, 1, 0x1a, 0x0b],
-	];
-
-	return new Uint8Array([
-		...[0, 0x61, 0x73, 0x6d, 1, 0, 0, 0],
-		...section(1, [2, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7e, 0x60, 0, 0]),
-		...section(2, [2, ...name('wali'), ...name('SYS_ioctl'), 0, 0, ...name('wali'), ...name('SYS_write'), 0, 0]),
-		...section(3, [1, 1]),
-		...section(5, [1, 0, 1]),
-		...section(7, [2, ...name('memory'), 2, 0, ...name('_start'), 0, 2]),
-		...section(10, [1, ...sized([0, ...code])]),
-		...section(11, [1, 0, ...constant(0), 0x0b, ...sized([...data])]),
-	]);
-}
-
 suite('Programs', () => {
 	/** Run the guest with the test device as its standard descriptors @returns what it wrote */
-	async function run_guest(name: string, workerData: object): Promise<Uint8Array> {
+	async function run_guest(name: string): Promise<Uint8Array> {
 		const output: number[] = [];
 		const { path } = register_device(name, { ...ops, write: (file, buffer) => void output.push(...buffer) });
 
 		set_thread_factory(() => {
-			const worker = new Worker(new URL('./guest/main.ts', import.meta.url), { workerData });
+			const worker = new Worker(new URL('./guest/main.ts', import.meta.url));
 			return {
 				post: message => worker.postMessage(message),
 				terminate: () => void worker.terminate(),
@@ -181,7 +140,7 @@ suite('Programs', () => {
 	}
 
 	test('in JavaScript', async () => {
-		assert.deepEqual(JSON.parse(decodeUTF8(await run_guest('js', {}))), {
+		assert.deepEqual(JSON.parse(decodeUTF8(await run_guest('js'))), {
 			name: 'A fake device',
 			short: 4,
 			feature: [2, 4, 6],
@@ -202,17 +161,17 @@ suite('Programs', () => {
 
 		const wasm = assemble(
 			[
-				{ request: ioctls.get_name(8), pointer: 48, result: 0 },
-				{ request: ioctls.swap, pointer: 64, result: 8 },
-				{ request: ioctls.transfer, pointer: 80, result: 16 },
-				{ request: TtyIoctl.GetWinsize, pointer: 112, result: 24 },
-				{ request: TtyIoctl.InputQueue, pointer: 120, result: 32 },
+				{ name: 'SYS_ioctl', args: [0, ioctls.get_name(8), 48] },
+				{ name: 'SYS_ioctl', args: [0, ioctls.swap, 64] },
+				{ name: 'SYS_ioctl', args: [0, ioctls.transfer, 80] },
+				{ name: 'SYS_ioctl', args: [0, TtyIoctl.GetWinsize, 112] },
+				{ name: 'SYS_ioctl', args: [0, TtyIoctl.InputQueue, 120] },
 			],
 			data,
 			128
 		);
 
-		const memory = await run_guest('wasm', { wasm });
+		const memory = await run_program(wasm, {}, ops);
 		const results = new BigInt64Array(memory.buffer, 0, 5);
 		assert.deepEqual([...results], [8n, 0n, 4n, 0n, 0n]);
 		assert.equal(decodeUTF8(memory.subarray(48, 56)), 'A fake d');
