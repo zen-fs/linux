@@ -146,7 +146,7 @@ export class VideoControlHandler {
 	}
 
 	/** Find a control, or the next one when the id has one of the `Next` flags, i.e. `v4l2_query_ext_ctrl` */
-	public query(wanted: number): Partial<Omit<v4l2.QueryExtendedControl, 'constructor'>> {
+	public query(wanted: number): Partial<Omit<v4l2.QueryExtendedControlArgs, 'constructor'>> {
 		const id = wanted & v4l2.CTRL_ID_MASK;
 		const control =
 			wanted & v4l2.ControlFlag.NextControl

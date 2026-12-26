@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { GpuArrayRef, GpuStringRef } from '@zenfs/linux/uapi/webgpu_drm';
+import type * as webgpu from '@zenfs/linux/uapi/webgpu_drm';
 import { withErrno } from 'kerium';
 import { decodeUTF8 } from 'utilium';
 
@@ -25,7 +25,7 @@ export function read_struct<T extends object>(Struct: StructType<T>, bytes: Uint
 export function read_array<T extends object>(
 	Struct: StructType<T>,
 	bytes: Uint8Array,
-	{ offset, count, stride }: Pick<GpuArrayRef, 'offset' | 'count' | 'stride'>
+	{ offset, count, stride }: Pick<webgpu.ArrayRef, 'offset' | 'count' | 'stride'>
 ): T[] {
 	if (!count) return [];
 	if (!stride || offset + count * stride > bytes.byteLength) throw withErrno('EINVAL');
@@ -33,14 +33,14 @@ export function read_array<T extends object>(
 }
 
 /** Read an array of numbers with 32 bits each */
-export function read_numbers(bytes: Uint8Array, { offset, count, stride }: GpuArrayRef): number[] {
+export function read_numbers(bytes: Uint8Array, { offset, count, stride }: webgpu.ArrayRef): number[] {
 	if (!count) return [];
 	if (stride != 4 || offset + count * 4 > bytes.byteLength) throw withErrno('EINVAL');
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	return Array.from({ length: count }, (_, i) => view.getUint32(offset + i * 4, true));
 }
 
-export function read_string(bytes: Uint8Array, { offset, length }: GpuStringRef): string {
+export function read_string(bytes: Uint8Array, { offset, length }: webgpu.StringRef): string {
 	if (offset + length > bytes.byteLength) throw withErrno('EINVAL');
 	return decodeUTF8(bytes.subarray(offset, offset + length));
 }

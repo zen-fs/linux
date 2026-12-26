@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { UsbClass } from '@zenfs/linux/uapi/usb';
-import { UsbConfigDescriptor, UsbDescriptorType, UsbDeviceDescriptor, UsbEndpointDescriptor, UsbInterfaceDescriptor } from '@zenfs/linux/uapi/usb';
+import * as usb from '@zenfs/linux/uapi/usb';
 import { struct_codec } from '@zenfs/linux/uapi/ioctl';
 import type { DeviceType, DevT } from '../../device.js';
 import { Device } from '../../device.js';
@@ -18,7 +17,7 @@ export const usbBusDevices = 128;
 /** What the device descriptor says. String indexes are 0 when they aren't known. */
 export interface UsbDeviceDescriptorFields {
 	bcdUSB: number;
-	bDeviceClass: UsbClass;
+	bDeviceClass: usb.Class;
 	bDeviceSubClass: number;
 	bDeviceProtocol: number;
 	/** 0 when it isn't known */
@@ -72,9 +71,9 @@ function build_configuration(config: UsbHostConfig): Uint8Array {
 	const rest: number[] = [];
 
 	for (const setting of config.interfaces.flat()) {
-		append(rest, UsbInterfaceDescriptor, {
-			bLength: UsbInterfaceDescriptor.size,
-			bDescriptorType: UsbDescriptorType.Interface,
+		append(rest, usb.InterfaceDescriptor, {
+			bLength: usb.InterfaceDescriptor.size,
+			bDescriptorType: usb.DescriptorType.Interface,
 			bInterfaceNumber: setting.bInterfaceNumber,
 			bAlternateSetting: setting.bAlternateSetting,
 			bNumEndpoints: setting.endpoints.length,
@@ -84,14 +83,14 @@ function build_configuration(config: UsbHostConfig): Uint8Array {
 		});
 
 		for (const endpoint of setting.endpoints)
-			append(rest, UsbEndpointDescriptor, { bLength: UsbEndpointDescriptor.size, bDescriptorType: UsbDescriptorType.Endpoint, ...endpoint });
+			append(rest, usb.EndpointDescriptor, { bLength: usb.EndpointDescriptor.size, bDescriptorType: usb.DescriptorType.Endpoint, ...endpoint });
 	}
 
 	const bytes: number[] = [];
-	append(bytes, UsbConfigDescriptor, {
-		bLength: UsbConfigDescriptor.size,
-		bDescriptorType: UsbDescriptorType.Configuration,
-		wTotalLength: UsbConfigDescriptor.size + rest.length,
+	append(bytes, usb.ConfigDescriptor, {
+		bLength: usb.ConfigDescriptor.size,
+		bDescriptorType: usb.DescriptorType.Configuration,
+		wTotalLength: usb.ConfigDescriptor.size + rest.length,
 		bNumInterfaces: config.interfaces.length,
 		bConfigurationValue: config.bConfigurationValue,
 		// The top bit is reserved and always set
@@ -104,10 +103,10 @@ function build_configuration(config: UsbHostConfig): Uint8Array {
 
 function build_device(descriptor: UsbDeviceDescriptorFields, configurations: number): Uint8Array {
 	const bytes: number[] = [];
-	append(bytes, UsbDeviceDescriptor, {
+	append(bytes, usb.DeviceDescriptor, {
 		...descriptor,
-		bLength: UsbDeviceDescriptor.size,
-		bDescriptorType: UsbDescriptorType.Device,
+		bLength: usb.DeviceDescriptor.size,
+		bDescriptorType: usb.DescriptorType.Device,
 		bNumConfigurations: configurations,
 	});
 	return new Uint8Array(bytes);

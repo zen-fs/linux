@@ -28,7 +28,7 @@ import { FakeAudio, quantum } from './fakes/webaudio.ts';
 import type { Call } from './guest/wasm.ts';
 import { assemble, run_program } from './guest/wasm.ts';
 
-const { SndControlIoctl: Control, SndPcmIoctl: Ioctl, SndPcmState: State, SndPcmFormat: Format, SndPcmAccess: Access, SndPcmHwParam: Param } = asound;
+const { CtlIoctl: Control, PcmIoctl: Ioctl, PcmState: State, PcmFormat: Format, PcmAccess: Access, PcmHwParam: Param } = asound;
 
 const playback_path = '/dev/snd/pcmC0D0p',
 	capture_path = '/dev/snd/pcmC0D0c',
@@ -56,28 +56,28 @@ const uint_max = 0xffffffff;
 type Range = number | [min: number, max: number];
 
 /** What a program asks for. Parameters that are left out can be anything. */
-function hw_params(wanted: Partial<Record<asound.SndPcmHwParam, Range>> = {}): asound.SndPcmHwParams {
-	const params = new asound.SndPcmHwParams();
+function hw_params(wanted: Partial<Record<asound.PcmHwParam, Range>> = {}): asound.PcmHwParams {
+	const params = new asound.PcmHwParams();
 	params.masks = new Uint32Array(24).fill(uint_max);
 	params.intervals = Uint32Array.from({ length: 36 }, (_, i) => (i % 3 == 1 ? uint_max : 0));
 	params.rmask = uint_max;
 
 	for (const [key, range] of Object.entries(wanted)) {
 		const param = Number(key);
-		if (param <= asound.SndPcmHwParam.Subformat) {
+		if (param <= asound.PcmHwParam.Subformat) {
 			for (let i = 0; i < 8; i++) params.masks[param * 8 + i] = i == (range as number) >> 5 ? 1 << ((range as number) & 31) : 0;
 			continue;
 		}
 		const [min, max] = typeof range == 'number' ? [range, range] : range;
-		params.intervals.set([min, max, 0], (param - asound.SndPcmHwParam.SampleBits) * 3);
+		params.intervals.set([min, max, 0], (param - asound.PcmHwParam.SampleBits) * 3);
 	}
 	return params;
 }
 
-const interval = ({ intervals }: asound.SndPcmHwParams, param: asound.SndPcmHwParam): number[] =>
-	Array.from(intervals.slice((param - asound.SndPcmHwParam.SampleBits) * 3).subarray(0, 3));
+const interval = ({ intervals }: asound.PcmHwParams, param: asound.PcmHwParam): number[] =>
+	Array.from(intervals.slice((param - asound.PcmHwParam.SampleBits) * 3).subarray(0, 3));
 
-const formats_of = ({ masks }: asound.SndPcmHwParams): number[] =>
+const formats_of = ({ masks }: asound.PcmHwParams): number[] =>
 	Array.from({ length: 64 }, (_, i) => i).filter(format => masks[8 + (format >> 5)] & (1 << (format & 31)));
 
 /** One channel of 16 bits, with 4 periods of 256 frames */
@@ -109,7 +109,7 @@ const sw_params = (params: object = {}): object => ({
 	stop_threshold: 1024,
 	silence_threshold: 0,
 	silence_size: 0,
-	proto: asound.SNDRV_PCM_VERSION,
+	proto: asound.PCM_VERSION,
 	tstamp_type: 1,
 	...params,
 });
@@ -125,7 +125,7 @@ async function transfer(proc: Process, fd: number, command: number, argument: ob
 	return result < 0 ? result : answer<number>(proc, command);
 }
 
-const state = async (proc: Process, fd: number): Promise<asound.SndPcmState> => (await ask<asound.SndPcmStatus>(proc, fd, Ioctl.Status)).state;
+const state = async (proc: Process, fd: number): Promise<asound.PcmState> => (await ask<asound.PcmStatus>(proc, fd, Ioctl.Status)).state;
 
 let audio: FakeAudio;
 
@@ -183,7 +183,7 @@ suite('ABI', () => {
 			Link: 0x40044160,
 			Unlink: 0x4161,
 		};
-		for (const [name, number] of Object.entries(numbers)) assert.equal(asound.SndPcmIoctl[name as keyof typeof numbers], number, name);
+		for (const [name, number] of Object.entries(numbers)) assert.equal(asound.PcmIoctl[name as keyof typeof numbers], number, name);
 
 		const control = {
 			CardBytes: 0xc0185502,
@@ -198,26 +198,26 @@ suite('ABI', () => {
 			PcmPreferSubdevice: 0x40045532,
 			PowerState: 0x800455d1,
 		};
-		for (const [name, number] of Object.entries(control)) assert.equal(asound.SndControlIoctl[name as keyof typeof control], number, name);
+		for (const [name, number] of Object.entries(control)) assert.equal(asound.CtlIoctl[name as keyof typeof control], number, name);
 	});
 
 	const layouts = [
-		[asound.SndPcmInfo, 288, { dev_class: 192, subdevices_avail: 204 }],
-		[asound.SndPcmHwParams, 608, { intervals: 260, rmask: 512, rate_den: 532, fifo_size: 536, sync: 544 }],
-		[asound.SndPcmSwParams, 136, { sleep_min: 8, avail_min: 16, boundary: 64, proto: 72, tstamp_type: 76 }],
-		[asound.SndPcmChannelInfo, 24, { offset: 8, first: 16 }],
+		[asound.PcmInfo, 288, { dev_class: 192, subdevices_avail: 204 }],
+		[asound.PcmHwParams, 608, { intervals: 260, rmask: 512, rate_den: 532, fifo_size: 536, sync: 544 }],
+		[asound.PcmSwParams, 136, { sleep_min: 8, avail_min: 16, boundary: 64, proto: 72, tstamp_type: 76 }],
+		[asound.PcmChannelInfo, 24, { offset: 8, first: 16 }],
 		[
-			asound.SndPcmStatus,
+			asound.PcmStatus,
 			152,
 			{ trigger_tstamp_sec: 8, tstamp_sec: 24, appl_ptr: 40, overrange: 80, suspended_state: 88, audio_tstamp_data: 92, audio_tstamp_sec: 96 },
 		],
-		[asound.SndPcmStatus, 152, { driver_tstamp_sec: 112, audio_tstamp_accuracy: 128 }],
-		[asound.SndPcmSyncPtr, 136, { state: 8, hw_ptr: 16, tstamp_sec: 24, suspended_state: 40, audio_tstamp_sec: 48, appl_ptr: 72, avail_min: 80 }],
-		[asound.SndXfer, 24, { buf: 8, frames: 16 }],
-		[asound.SndCtlElemId, 64, { name: 16, index: 60 }],
-		[asound.SndCtlElemInfo, 272, { type: 64, owner: 76, value: 80 }],
-		[asound.SndCtlElemValue, 1224, { indirect: 64, value: 72, reserved: 1096 }],
-		[asound.SndCtlEvent, 72, { mask: 4, id: 8 }],
+		[asound.PcmStatus, 152, { driver_tstamp_sec: 112, audio_tstamp_accuracy: 128 }],
+		[asound.PcmSyncPtr, 136, { state: 8, hw_ptr: 16, tstamp_sec: 24, suspended_state: 40, audio_tstamp_sec: 48, appl_ptr: 72, avail_min: 80 }],
+		[asound.Xfer, 24, { buf: 8, frames: 16 }],
+		[asound.CtlElemId, 64, { name: 16, index: 60 }],
+		[asound.CtlElemInfo, 272, { type: 64, owner: 76, value: 80 }],
+		[asound.CtlElemValue, 1224, { indirect: 64, value: 72, reserved: 1096 }],
+		[asound.CtlEvent, 72, { mask: 4, id: 8 }],
 	] as const;
 
 	for (const [Struct, size, offsets] of layouts) {
@@ -233,7 +233,7 @@ suite('ABI', () => {
 		const words = new DataView(memory.bytes.buffer);
 		words.setUint32(208, 100, true);
 		words.setBigUint64(216, 5n, true);
-		const transfer = gather_ioctl(Ioctl.WriteiFrames, 200, memory) as asound.SndPcmTransfer;
+		const transfer = gather_ioctl(Ioctl.WriteiFrames, 200, memory) as asound.PcmTransfer;
 		assert.equal(transfer.frames, 5);
 		memory.bytes[100] = 42;
 		assert.equal(transfer.data![0], 42);
@@ -241,7 +241,7 @@ suite('ABI', () => {
 		words.setUint32(100, 300, true);
 		words.setUint32(104, 0, true);
 		words.setUint32(108, 5000, true);
-		const { channels } = gather_ioctl(Ioctl.WritenFrames, 200, memory) as asound.SndPcmChannelTransfer;
+		const { channels } = gather_ioctl(Ioctl.WritenFrames, 200, memory) as asound.PcmChannelTransfer;
 		assert.deepEqual([channels[0]!.byteOffset, channels[1], channels[2]!.byteLength], [300, undefined, 0]);
 	});
 
@@ -249,16 +249,16 @@ suite('ABI', () => {
 		const memory = make_memory();
 		const words = new Uint32Array(memory.bytes.buffer);
 		words.set([1, 8, 0, 0, 512], 4);
-		const { offset, space } = gather_ioctl(Control.ElementList, 16, memory) as asound.SndCtlElemList;
+		const { offset, space } = gather_ioctl(Control.ElementList, 16, memory) as asound.CtlElemList;
 		assert.deepEqual([offset, space], [1, 8]);
 
-		const id = Object.assign(new asound.SndCtlElemId(), { numid: 2, name: 'Volume' });
+		const id = Object.assign(new asound.CtlElemId(), { numid: 2, name: 'Volume' });
 		const encoded = new Uint8Array(1024);
 		const { encode } = ioctl_layout(Control.ElementList)!.answer!;
 		const length = encode({ offset, space, pids: 512, used: 1, count: 2, ids: [id] } as never, encoded);
 		scatter_ioctl(Control.ElementList, 16, encoded.subarray(0, length), memory);
 		assert.deepEqual([...words.subarray(4, 9)], [1, 8, 1, 2, 512]);
-		assert.equal(new asound.SndCtlElemId(memory.bytes.buffer, 512).name, 'Volume');
+		assert.equal(new asound.CtlElemId(memory.bytes.buffer, 512).name, 'Volume');
 	});
 });
 
@@ -299,7 +299,7 @@ suite('Card', () => {
 			assert.equal(await ask(proc, fd, Control.PcmNextDevice, previous), next);
 
 		const info = { device: 0, subdevice: 7, stream: 1 };
-		const { id, name, subname, subdevices_count, subdevices_avail } = await ask<asound.SndPcmInfo>(proc, fd, Control.PcmInfo, info);
+		const { id, name, subname, subdevices_count, subdevices_avail } = await ask<asound.PcmInfo>(proc, fd, Control.PcmInfo, info);
 		assert.deepEqual([id, name, subname, subdevices_count, subdevices_avail], ['Web Audio', 'Web Audio', 'subdevice #7', 8, 8]);
 		assert.equal(await ioctl(proc, fd, Control.PcmInfo, { ...info, device: 1 }), -Errno.ENXIO);
 		assert.equal(await ioctl(proc, fd, Control.PcmInfo, { ...info, subdevice: 8 }), -Errno.ENXIO);
@@ -308,7 +308,7 @@ suite('Card', () => {
 
 		await ioctl(proc, fd, Control.PcmPreferSubdevice, 3);
 		const pcm = await open(proc, playback_path);
-		assert.equal((await ask<asound.SndPcmInfo>(proc, pcm, Ioctl.Info)).subdevice, 3);
+		assert.equal((await ask<asound.PcmInfo>(proc, pcm, Ioctl.Info)).subdevice, 3);
 		assert.equal(await open(proc, playback_path, O_WRONLY | O_NONBLOCK), -Errno.EBUSY);
 		proc.exit();
 	});
@@ -319,15 +319,15 @@ suite('Card', () => {
 		assert.equal(await ioctl(other, listening, Control.SubscribeEvents, 1), 0);
 		assert.equal(await syscall(other, 'poll', [{ fd: listening, events: EPOLLIN }], 0), 0);
 
-		const list = await ask<asound.SndCtlElements>(proc, fd, Control.ElementList, { offset: 0, space: 1, pids: 0 });
+		const list = await ask<asound.CtlElements>(proc, fd, Control.ElementList, { offset: 0, space: 1, pids: 0 });
 		assert.deepEqual([list.used, list.count, list.ids[0].name, list.ids[0].iface], [1, 2, 'Master Playback Volume', 2]);
 
-		const by_name = Object.assign(new asound.SndCtlElemId(), { iface: 2, name: 'Master Playback Switch' });
-		const info = await ask<asound.SndCtlElemInfo>(proc, fd, Control.ElementInfo, Object.assign(new asound.SndCtlElemInfo(), { id: by_name }));
+		const by_name = Object.assign(new asound.CtlElemId(), { iface: 2, name: 'Master Playback Switch' });
+		const info = await ask<asound.CtlElemInfo>(proc, fd, Control.ElementInfo, Object.assign(new asound.CtlElemInfo(), { id: by_name }));
 		assert.deepEqual([info.id.numid, info.type, info.count, info.value.integer.max, info.owner], [2, 1, 1, 1, -1]);
 
-		const value = (numid: number, first: number): asound.SndCtlElemValue => {
-			const value = new asound.SndCtlElemValue();
+		const value = (numid: number, first: number): asound.CtlElemValue => {
+			const value = new asound.CtlElemValue();
 			value.id.numid = numid;
 			value.value.integer[0] = first;
 			return value;
@@ -347,7 +347,7 @@ suite('Card', () => {
 			[2, 1, 1024],
 		]) {
 			assert.equal(await ioctl(proc, fd, Control.ElementWrite, value(numid, first)), 0);
-			assert.equal((await ask<asound.SndCtlElemValue>(proc, fd, Control.ElementRead, value(numid, 0))).value.integer[0], first);
+			assert.equal((await ask<asound.CtlElemValue>(proc, fd, Control.ElementRead, value(numid, 0))).value.integer[0], first);
 			audio.heard = [];
 			await ioctl(proc, pcm, Ioctl.Prepare);
 			await write(proc, pcm, counting(1, 1024));
@@ -356,7 +356,7 @@ suite('Card', () => {
 		}
 
 		assert.equal(await syscall(other, 'read', listening, 200, -1), 144);
-		const [first, second] = [0, 72].map(offset => new asound.SndCtlEvent(region_of(other).buffer, offset));
+		const [first, second] = [0, 72].map(offset => new asound.CtlEvent(region_of(other).buffer, offset));
 		assert.deepEqual([first.type, first.mask, first.id.numid, second.id.numid], [0, 1, 1, 2]);
 
 		assert.equal(await ioctl(proc, fd, Control.ElementWrite, value(1, 65)), -Errno.EINVAL);
@@ -440,7 +440,7 @@ suite('Streams', () => {
 	});
 
 	suite('Refinement', () => {
-		const refine = (params: Parameters<typeof hw_params>[0]): Promise<asound.SndPcmHwParams> => ask(proc, fd, Ioctl.HwRefine, hw_params(params));
+		const refine = (params: Parameters<typeof hw_params>[0]): Promise<asound.PcmHwParams> => ask(proc, fd, Ioctl.HwRefine, hw_params(params));
 
 		test('everything there is', async () => {
 			const params = await refine({});
@@ -456,7 +456,7 @@ suite('Streams', () => {
 			assert.deepEqual(interval(params, Param.Periods), [2, 1024, 0]);
 			assert.deepEqual([params.rmask, params.msbits, params.rate_den], [0, 0, 0]);
 			assert.ok(params.cmask & (1 << Param.Rate));
-			assert.ok(params.info & asound.SndPcmInfoFlag.Mmap);
+			assert.ok(params.info & asound.PcmInfoFlag.Mmap);
 		});
 
 		test('parameters follow from others', async () => {
@@ -481,7 +481,7 @@ suite('Streams', () => {
 		test('formats follow from the size of a sample', async () => {
 			assert.deepEqual(formats_of(await refine({ [Param.SampleBits]: 24 })), [Format.S24_3LE]);
 			const { masks, msbits } = await refine({ [Param.Format]: Format.FLOAT_LE });
-			assert.deepEqual([masks[16], msbits], [1 << asound.SndPcmSubformat.STD, 32]);
+			assert.deepEqual([masks[16], msbits], [1 << asound.PcmSubformat.STD, 32]);
 		});
 
 		test('only some numbers of channels', async () => {
@@ -504,14 +504,14 @@ suite('Streams', () => {
 		test('only what was requested changes', async () => {
 			const params = hw_params();
 			params.rmask = 1 << Param.Rate;
-			const refined = await ask<asound.SndPcmHwParams>(proc, fd, Ioctl.HwRefine, params);
+			const refined = await ask<asound.PcmHwParams>(proc, fd, Ioctl.HwRefine, params);
 			assert.deepEqual(interval(refined, Param.Rate), [8000, 96000, 0]);
 			assert.deepEqual([refined.masks[0], refined.masks[8]], [uint_max, uint_max]);
 			assert.equal(refined.cmask & ((1 << Param.Access) | (1 << Param.Format)), 0);
 		});
 
 		test('one configuration is chosen', async () => {
-			const params = await ask<asound.SndPcmHwParams>(proc, fd, Ioctl.HwParams, hw_params({ [Param.Rate]: [44100, 48000] }));
+			const params = await ask<asound.PcmHwParams>(proc, fd, Ioctl.HwParams, hw_params({ [Param.Rate]: [44100, 48000] }));
 			assert.equal(params.masks[0], 1 << Access.MMAP_INTERLEAVED);
 			assert.deepEqual(formats_of(params), [Format.U8]);
 			assert.deepEqual(interval(params, Param.Channels), [1, 1, 4]);
@@ -577,7 +577,7 @@ suite('Streams', () => {
 
 		test('programs that know when to start', async () => {
 			await setup(proc, fd);
-			const params = await ask<asound.SndPcmSwParams>(proc, fd, Ioctl.SwParams, sw_params({ start_threshold: 512 }));
+			const params = await ask<asound.PcmSwParams>(proc, fd, Ioctl.SwParams, sw_params({ start_threshold: 512 }));
 			assert.equal(params.boundary, boundary(1024));
 			await write(proc, fd, counting(511));
 			assert.equal(await state(proc, fd), State.PREPARED);
@@ -597,7 +597,7 @@ suite('Streams', () => {
 			audio.render(2);
 			await setImmediate();
 
-			const status = await ask<asound.SndPcmStatus>(proc, fd, Ioctl.Status);
+			const status = await ask<asound.PcmStatus>(proc, fd, Ioctl.Status);
 			assert.deepEqual([status.state, status.hw_ptr, status.avail], [State.XRUN, 300, 1024]);
 			assert.deepEqual(sounds(), counted(300));
 			assert.equal(await write(proc, fd, counting(1)), -Errno.EPIPE);
@@ -623,7 +623,7 @@ suite('Streams', () => {
 				audio.render(1);
 				await setImmediate();
 			}
-			const status = await ask<asound.SndPcmStatus>(proc, fd, Ioctl.Status);
+			const status = await ask<asound.PcmStatus>(proc, fd, Ioctl.Status);
 			assert.deepEqual([status.state, status.hw_ptr], [State.RUNNING, 20 * quantum]);
 			assert.deepEqual(sounds(), counted(200));
 		});
@@ -818,14 +818,14 @@ suite('Streams', () => {
 			await write(proc, fd, counting(1024));
 			audio.render(2);
 
-			const status = await ask<asound.SndPcmStatus>(proc, fd, Ioctl.StatusExt, { audio_tstamp_data: 1 });
+			const status = await ask<asound.PcmStatus>(proc, fd, Ioctl.StatusExt, { audio_tstamp_data: 1 });
 			const latency = 0.04 * 48000;
 			assert.deepEqual([status.hw_ptr, status.appl_ptr, status.avail, status.delay], [256, 1024, 256, 768 + latency]);
 			assert.deepEqual([status.audio_tstamp_data, status.audio_tstamp_nsec], [0x30001, 5333333]);
 			const now = (performance.timeOrigin + performance.now()) / 1000;
 			assert.ok(Math.abs(now - status.tstamp_sec) < 5 && Math.abs(now - status.trigger_tstamp_sec) < 5);
 			assert.equal(await ask(proc, fd, Ioctl.Delay), 768 + latency);
-			assert.deepEqual(await ask<asound.SndPcmStatus>(proc, fd, Ioctl.Status).then(({ avail_max }) => avail_max), 256);
+			assert.deepEqual(await ask<asound.PcmStatus>(proc, fd, Ioctl.Status).then(({ avail_max }) => avail_max), 256);
 		});
 
 		test('going back and forward', async () => {
@@ -844,8 +844,8 @@ suite('Streams', () => {
 
 		test('exchanging them', async () => {
 			await setup(proc, fd);
-			const { Hwsync, Appl, AvailMin } = asound.SndPcmSyncPtrFlag;
-			let sync = await ask<asound.SndPcmSyncPtr>(proc, fd, Ioctl.SyncPtr, { flags: Appl | AvailMin });
+			const { Hwsync, Appl, AvailMin } = asound.PcmSyncPtrFlag;
+			let sync = await ask<asound.PcmSyncPtr>(proc, fd, Ioctl.SyncPtr, { flags: Appl | AvailMin });
 			assert.deepEqual([sync.state, sync.hw_ptr, sync.appl_ptr, sync.avail_min], [State.PREPARED, 0, 0, 256]);
 			sync = await ask(proc, fd, Ioctl.SyncPtr, { flags: 0, appl_ptr: 600, avail_min: 10 });
 			assert.deepEqual([sync.appl_ptr, sync.avail_min], [600, 10]);
@@ -862,7 +862,7 @@ suite('Streams', () => {
 			assert.equal(await ioctl(proc, fd, Ioctl.SwParams, sw_params(forever)), 0);
 			await audio.until(write(proc, fd, counting(3000)));
 			assert.equal(await ioctl(proc, fd, Ioctl.Reset), 0);
-			const { hw_ptr, appl_ptr } = await ask<asound.SndPcmSyncPtr>(proc, fd, Ioctl.SyncPtr, { flags: 6 });
+			const { hw_ptr, appl_ptr } = await ask<asound.PcmSyncPtr>(proc, fd, Ioctl.SyncPtr, { flags: 6 });
 			assert.ok(hw_ptr < 1024 && appl_ptr == hw_ptr);
 			audio.heard = [];
 			assert.equal(await write(proc, fd, counting(500)), 1000);
@@ -873,11 +873,11 @@ suite('Streams', () => {
 		test('where channels are', async () => {
 			assert.equal(await ioctl(proc, fd, Ioctl.ChannelInfo, { channel: 0 }), -Errno.EBADFD);
 			await setup(proc, fd, { ...small, [Param.Channels]: 2 });
-			const { first, step, offset } = await ask<asound.SndPcmChannelInfo>(proc, fd, Ioctl.ChannelInfo, { channel: 1 });
+			const { first, step, offset } = await ask<asound.PcmChannelInfo>(proc, fd, Ioctl.ChannelInfo, { channel: 1 });
 			assert.deepEqual([first, step, offset], [16, 32, 0]);
 			assert.equal(await ioctl(proc, fd, Ioctl.ChannelInfo, { channel: 2 }), -Errno.EINVAL);
 			await setup(proc, fd, { ...small, [Param.Access]: Access.MMAP_NONINTERLEAVED, [Param.Channels]: 2 });
-			const separate = await ask<asound.SndPcmChannelInfo>(proc, fd, Ioctl.ChannelInfo, { channel: 1 });
+			const separate = await ask<asound.PcmChannelInfo>(proc, fd, Ioctl.ChannelInfo, { channel: 1 });
 			assert.deepEqual([separate.first, separate.step], [1024 * 16, 16]);
 		});
 	});
@@ -894,7 +894,7 @@ suite('Streams', () => {
 			await setImmediate();
 			await syscall(proc, 'close', descriptors[4]);
 			const got = await waiting;
-			assert.equal((await ask<asound.SndPcmInfo>(other, got, Ioctl.Info)).subdevice, 4);
+			assert.equal((await ask<asound.PcmInfo>(other, got, Ioctl.Info)).subdevice, 4);
 			other.exit();
 			await other.exited;
 		});
@@ -993,7 +993,7 @@ suite('Streams', () => {
 			await ioctl(proc, capture, Ioctl.Start);
 			audio.render(9);
 			await setImmediate();
-			const status = await ask<asound.SndPcmStatus>(proc, capture, Ioctl.Status);
+			const status = await ask<asound.PcmStatus>(proc, capture, Ioctl.Status);
 			assert.deepEqual([status.state, status.avail], [State.XRUN, 1024]);
 			assert.equal(await syscall(proc, 'read', capture, 2, -1), -Errno.EPIPE);
 			await ioctl(proc, capture, Ioctl.Prepare);
@@ -1085,13 +1085,13 @@ suite('Streams', () => {
 			sound = 2048;
 
 		/** What the program starts with in its memory */
-		function memory(name: string, access: asound.SndPcmAccess, appl_ptr: number): Uint8Array {
+		function memory(name: string, access: asound.PcmAccess, appl_ptr: number): Uint8Array {
 			const data = new Uint8Array(8192);
 			data.set(new TextEncoder().encode(name), path);
 			data.set(new Uint8Array(hw_params({ ...small, [Param.Access]: access }).buffer), params);
 			data.set(new TextEncoder().encode('/sound'), 280);
-			new asound.SndPcmSyncPtr(data.buffer, sync).appl_ptr = appl_ptr;
-			new asound.SndPcmSyncPtr(data.buffer, sync).avail_min = 1;
+			new asound.PcmSyncPtr(data.buffer, sync).appl_ptr = appl_ptr;
+			new asound.PcmSyncPtr(data.buffer, sync).avail_min = 1;
 			data.set(counting(1024), sound);
 			return data;
 		}
@@ -1108,8 +1108,8 @@ suite('Streams', () => {
 					{ name: 'SYS_open', args: [path, O_RDWR, 0] },
 					map(4096),
 					command(Ioctl.HwParams, params),
-					map(4096, asound.SndPcmMmapOffset.StatusOld),
-					map(4096, asound.SndPcmMmapOffset.ControlNew),
+					map(4096, asound.PcmMmapOffset.StatusOld),
+					map(4096, asound.PcmMmapOffset.ControlNew),
 					map(8192),
 					map(4096, 0, MapFlag.Private),
 					map(4096),
@@ -1175,7 +1175,7 @@ test('drivers that fail', async () => {
 	const ops: PcmOps = {
 		open({ open_runtime: runtime }) {
 			runtime.hw = {
-				info: asound.SndPcmInfoFlag.Interleaved,
+				info: asound.PcmInfoFlag.Interleaved,
 				formats: [Format.S16_LE],
 				rates: [44100, 48000],
 				rate_min: 44100,
@@ -1203,7 +1203,7 @@ test('drivers that fail', async () => {
 
 	const proc = make_process();
 	const fd = await open(proc, '/dev/snd/pcmC0D1p');
-	const { intervals } = await ask<asound.SndPcmHwParams>(proc, fd, Ioctl.HwRefine, hw_params({ [Param.Rate]: [45000, 96000] }));
+	const { intervals } = await ask<asound.PcmHwParams>(proc, fd, Ioctl.HwRefine, hw_params({ [Param.Rate]: [45000, 96000] }));
 	assert.equal(intervals[9], 48000);
 	await setup(proc, fd);
 	assert.equal(await write(proc, fd, counting(10)), 20);

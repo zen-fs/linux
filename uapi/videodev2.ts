@@ -191,7 +191,7 @@ export enum BufferCapability {
 }
 
 /** `struct v4l2_requestbuffers` */
-export class RequestBuffers extends struct('v4l2_requestbuffers', {
+export class RequestBuffersArgs extends struct('v4l2_requestbuffers', {
 	count: t.uint32,
 	type: t.uint32.$type<BufferType>(),
 	memory: t.uint32.$type<Memory>(),
@@ -201,7 +201,7 @@ export class RequestBuffers extends struct('v4l2_requestbuffers', {
 }) {}
 
 /** `struct v4l2_create_buffers` */
-export class CreateBuffers extends struct('v4l2_create_buffers', {
+export class CreateBuffersArgs extends struct('v4l2_create_buffers', {
 	index: t.uint32,
 	count: t.uint32,
 	memory: t.uint32.$type<Memory>(),
@@ -314,7 +314,7 @@ export enum ExposureAuto {
 }
 
 /** `struct v4l2_queryctrl` */
-export class QueryControl extends struct('v4l2_queryctrl', {
+export class QueryControlArgs extends struct('v4l2_queryctrl', {
 	id: t.uint32,
 	type: t.uint32.$type<ControlType>(),
 	name: cstring(32),
@@ -327,7 +327,7 @@ export class QueryControl extends struct('v4l2_queryctrl', {
 }) {}
 
 /** `struct v4l2_query_ext_ctrl` */
-export class QueryExtendedControl extends struct('v4l2_query_ext_ctrl', {
+export class QueryExtendedControlArgs extends struct('v4l2_query_ext_ctrl', {
 	id: t.uint32,
 	type: t.uint32.$type<ControlType>(),
 	name: cstring(32),
@@ -344,7 +344,7 @@ export class QueryExtendedControl extends struct('v4l2_query_ext_ctrl', {
 }) {}
 
 /** `struct v4l2_querymenu`, for menus with names */
-export class QueryMenu extends struct(
+export class QueryMenuArgs extends struct(
 	'v4l2_querymenu',
 	{
 		id: t.uint32,
@@ -436,15 +436,6 @@ export enum EventSubscriptionFlag {
 	AllowFeedback = 1 << 1,
 }
 
-/** The sizes of structures that ioctls have the same names as */
-const sizes = {
-	RequestBuffers: RequestBuffers.size,
-	QueryControl: QueryControl.size,
-	QueryMenu: QueryMenu.size,
-	CreateBuffers: CreateBuffers.size,
-	QueryExtendedControl: QueryExtendedControl.size,
-};
-
 /** `struct v4l2_event_subscription` */
 export class EventSubscription extends struct('v4l2_event_subscription', {
 	type: t.uint32.$type<EventType>(),
@@ -458,7 +449,7 @@ export enum Ioctl {
 	EnumerateFormats = _IOWR('V', 2, FormatDescription.size),
 	GetFormat = _IOWR('V', 4, Format.size),
 	SetFormat = _IOWR('V', 5, Format.size),
-	RequestBuffers = _IOWR('V', 8, sizes.RequestBuffers),
+	RequestBuffers = _IOWR('V', 8, RequestBuffersArgs.size),
 	QueryBuffer = _IOWR('V', 9, Buffer.size),
 	QueueBuffer = _IOWR('V', 15, Buffer.size),
 	DequeueBuffer = _IOWR('V', 17, Buffer.size),
@@ -469,8 +460,8 @@ export enum Ioctl {
 	EnumerateInputs = _IOWR('V', 26, Input.size),
 	GetControl = _IOWR('V', 27, Control.size),
 	SetControl = _IOWR('V', 28, Control.size),
-	QueryControl = _IOWR('V', 36, sizes.QueryControl),
-	QueryMenu = _IOWR('V', 37, sizes.QueryMenu),
+	QueryControl = _IOWR('V', 36, QueryControlArgs.size),
+	QueryMenu = _IOWR('V', 37, QueryMenuArgs.size),
 	GetInput = _IOR('V', 38, 4),
 	SetInput = _IOWR('V', 39, 4),
 	TryFormat = _IOWR('V', 64, Format.size),
@@ -484,8 +475,8 @@ export enum Ioctl {
 	DequeueEvent = _IOR('V', 89, Event.size),
 	SubscribeEvent = _IOW('V', 90, EventSubscription.size),
 	UnsubscribeEvent = _IOW('V', 91, EventSubscription.size),
-	CreateBuffers = _IOWR('V', 92, sizes.CreateBuffers),
-	QueryExtendedControl = _IOWR('V', 103, sizes.QueryExtendedControl),
+	CreateBuffers = _IOWR('V', 92, CreateBuffersArgs.size),
+	QueryExtendedControl = _IOWR('V', 103, QueryExtendedControlArgs.size),
 }
 
 /** The list of controls right after the structure that has a pointer to it */
@@ -563,8 +554,8 @@ define_ioctl(Ioctl.SetInput, { argument: uint32_codec, answer: uint32_codec });
 define_ioctl(Ioctl.GetPriority, { answer: uint32_codec });
 define_ioctl(Ioctl.SetPriority, { argument: uint32_codec });
 
-define_ioctl(Ioctl.RequestBuffers, { argument: struct_codec(RequestBuffers), answer: struct_codec(RequestBuffers) });
-define_ioctl(Ioctl.CreateBuffers, { argument: struct_codec(CreateBuffers), answer: struct_codec(CreateBuffers) });
+define_ioctl(Ioctl.RequestBuffers, { argument: struct_codec(RequestBuffersArgs), answer: struct_codec(RequestBuffersArgs) });
+define_ioctl(Ioctl.CreateBuffers, { argument: struct_codec(CreateBuffersArgs), answer: struct_codec(CreateBuffersArgs) });
 define_ioctl(Ioctl.QueryBuffer, { argument: struct_codec(Buffer), answer: struct_codec(Buffer) });
 define_ioctl(Ioctl.QueueBuffer, {
 	argument: struct_codec(Buffer),
@@ -575,12 +566,12 @@ define_ioctl(Ioctl.DequeueBuffer, { argument: struct_codec(Buffer), answer: stru
 define_ioctl(Ioctl.StreamOn, { argument: int32_codec });
 define_ioctl(Ioctl.StreamOff, { argument: int32_codec });
 
-define_ioctl(Ioctl.QueryControl, { argument: struct_codec(QueryControl), answer: struct_codec(QueryControl) });
+define_ioctl(Ioctl.QueryControl, { argument: struct_codec(QueryControlArgs), answer: struct_codec(QueryControlArgs) });
 define_ioctl(Ioctl.QueryExtendedControl, {
-	argument: struct_codec(QueryExtendedControl),
-	answer: struct_codec(QueryExtendedControl),
+	argument: struct_codec(QueryExtendedControlArgs),
+	answer: struct_codec(QueryExtendedControlArgs),
 });
-define_ioctl(Ioctl.QueryMenu, { argument: struct_codec(QueryMenu), answer: struct_codec(QueryMenu) });
+define_ioctl(Ioctl.QueryMenu, { argument: struct_codec(QueryMenuArgs), answer: struct_codec(QueryMenuArgs) });
 define_ioctl(Ioctl.GetControl, { argument: struct_codec(Control), answer: struct_codec(Control) });
 define_ioctl(Ioctl.SetControl, { argument: struct_codec(Control), answer: struct_codec(Control) });
 

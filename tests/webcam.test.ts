@@ -163,7 +163,7 @@ suite('Layouts', () => {
 			[8, 72, 80, 96]
 		);
 		assert.deepEqual(
-			['type', 'capabilities'].map(field => offset_of(v4l2.CreateBuffers, field)),
+			['type', 'capabilities'].map(field => offset_of(v4l2.CreateBuffersArgs, field)),
 			[12, 216]
 		);
 	});
@@ -198,7 +198,7 @@ suite('Permission', () => {
 		await request_camera_access({ movement: true });
 		assert.equal(media.prompts, 2);
 		const proc = make_process();
-		const { maximum } = await ask<v4l2.QueryControl>(proc, await open(proc), v4l2.Ioctl.QueryControl, { id: v4l2.ControlId.ZoomAbsolute });
+		const { maximum } = await ask<v4l2.QueryControlArgs>(proc, await open(proc), v4l2.Ioctl.QueryControl, { id: v4l2.ControlId.ZoomAbsolute });
 		assert.equal(maximum, 40);
 		proc.exit();
 	});
@@ -364,10 +364,10 @@ suite('Cameras', () => {
 	test('buffers', async () => {
 		const fd = await open(proc);
 		const request = (count: number, memory: number = v4l2.Memory.Mmap, type: number = capture): object => ({ count, memory, type });
-		const { count, capabilities } = await ask<v4l2.RequestBuffers>(proc, fd, v4l2.Ioctl.RequestBuffers, request(1));
+		const { count, capabilities } = await ask<v4l2.RequestBuffersArgs>(proc, fd, v4l2.Ioctl.RequestBuffers, request(1));
 		assert.deepEqual([count, capabilities], [2, 0x13]);
-		assert.equal((await ask<v4l2.RequestBuffers>(proc, fd, v4l2.Ioctl.RequestBuffers, request(100))).count, 32);
-		assert.equal((await ask<v4l2.RequestBuffers>(proc, fd, v4l2.Ioctl.RequestBuffers, request(3))).count, 3);
+		assert.equal((await ask<v4l2.RequestBuffersArgs>(proc, fd, v4l2.Ioctl.RequestBuffers, request(100))).count, 32);
+		assert.equal((await ask<v4l2.RequestBuffersArgs>(proc, fd, v4l2.Ioctl.RequestBuffers, request(3))).count, 3);
 		assert.equal(await fail(proc, fd, v4l2.Ioctl.RequestBuffers, request(3, v4l2.Memory.DmaBuffer)), 'EINVAL');
 		assert.equal(await fail(proc, fd, v4l2.Ioctl.RequestBuffers, request(3, v4l2.Memory.Mmap, 2)), 'EINVAL');
 
@@ -376,7 +376,7 @@ suite('Cameras', () => {
 		assert.equal(await fail(proc, fd, v4l2.Ioctl.QueryBuffer, { index: 3, type: capture }), 'EINVAL');
 		assert.equal(await fail(proc, fd, v4l2.Ioctl.SetFormat, { type: capture, width: 160, height: 120, pixelformat: 0 }), 'EBUSY');
 
-		const added = await ask<v4l2.CreateBuffers>(proc, fd, v4l2.Ioctl.CreateBuffers, { ...request(40), sizeimage: 700000 });
+		const added = await ask<v4l2.CreateBuffersArgs>(proc, fd, v4l2.Ioctl.CreateBuffers, { ...request(40), sizeimage: 700000 });
 		assert.deepEqual([added.index, added.count, added.max_num_buffers, added.sizeimage], [3, 29, 32, 700000]);
 		assert.equal(await fail(proc, fd, v4l2.Ioctl.CreateBuffers, { ...request(1), sizeimage: 700000 }), 'ENOBUFS');
 		await ask(proc, fd, v4l2.Ioctl.RequestBuffers, request(2));
@@ -594,7 +594,7 @@ suite('Cameras', () => {
 			for (let id = 0; ;) {
 				const result = await syscall(proc, 'ioctl', fd, v4l2.Ioctl.QueryControl, { id: (id | 0x80000000) >>> 0 });
 				if (result) break;
-				const control = ioctl_layout(v4l2.Ioctl.QueryControl)!.answer!.decode(region_of(proc)) as v4l2.QueryControl;
+				const control = ioctl_layout(v4l2.Ioctl.QueryControl)!.answer!.decode(region_of(proc)) as v4l2.QueryControlArgs;
 				const { name, type, minimum, maximum, step, default_value, flags } = control;
 				found.push([name, type, minimum, maximum, step, default_value, flags.toString(16)].join(' '));
 				id = control.id;
@@ -609,9 +609,9 @@ suite('Cameras', () => {
 			]);
 
 			const id = v4l2.ControlId.ExposureAuto;
-			assert.equal((await ask<v4l2.QueryMenu>(proc, fd, v4l2.Ioctl.QueryMenu, { id, index: 1 })).name, 'Manual Mode');
+			assert.equal((await ask<v4l2.QueryMenuArgs>(proc, fd, v4l2.Ioctl.QueryMenu, { id, index: 1 })).name, 'Manual Mode');
 			assert.equal(await fail(proc, fd, v4l2.Ioctl.QueryMenu, { id, index: 2 }), 'EINVAL');
-			const extended = await ask<v4l2.QueryExtendedControl>(proc, fd, v4l2.Ioctl.QueryExtendedControl, { id: v4l2.ControlId.Brightness });
+			const extended = await ask<v4l2.QueryExtendedControlArgs>(proc, fd, v4l2.Ioctl.QueryExtendedControl, { id: v4l2.ControlId.Brightness });
 			assert.deepEqual([extended.minimum, extended.elems, extended.elem_size], [-64, 1, 4]);
 			assert.equal(await fail(proc, fd, v4l2.Ioctl.QueryControl, { id: v4l2.ControlId.Contrast }), 'EINVAL');
 		});
@@ -640,7 +640,7 @@ suite('Cameras', () => {
 			assert.deepEqual([camera.settings.exposureMode, camera.settings.exposureTime], ['manual', 70]);
 			await ask(proc, streaming, v4l2.Ioctl.SetControl, { id: v4l2.ControlId.FocusAbsolute, value: 125 });
 			assert.equal(camera.settings.focusDistance, 1.25);
-			const { flags } = await ask<v4l2.QueryControl>(proc, streaming, v4l2.Ioctl.QueryControl, { id: v4l2.ControlId.ExposureAbsolute });
+			const { flags } = await ask<v4l2.QueryControlArgs>(proc, streaming, v4l2.Ioctl.QueryControl, { id: v4l2.ControlId.ExposureAbsolute });
 			assert.equal(flags, 0);
 		});
 
@@ -784,7 +784,7 @@ suite('Cameras', () => {
 			data.set(encodeUTF8(node), 200);
 			const fields = { type: capture, width: 160, height: 120, pixelformat: v4l2.PixelFormat.Yuyv };
 			Object.assign(new v4l2.Format(data.buffer, format_at), fields);
-			Object.assign(new v4l2.RequestBuffers(data.buffer, request_at), { count: 2, type: capture, memory });
+			Object.assign(new v4l2.RequestBuffersArgs(data.buffer, request_at), { count: 2, type: capture, memory });
 			Object.assign(new v4l2.Buffer(data.buffer, buffer_at), { index: 1, type: capture, memory, m: wasm_page, length: mapped_size });
 			new Uint32Array(data.buffer)[type_at / 4] = capture;
 			Object.assign(new v4l2.Buffer(data.buffer, user_at), { index: 0, type: capture, memory });

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { ba2str, BLUETOOTH_VER_4_0, BluetoothAddressType, HciChannel, str2ba, struct_bytes } from '@zenfs/linux/uapi/bluetooth';
-import * as abi from '@zenfs/linux/uapi/mgmt';
+import * as mgmt from '@zenfs/linux/uapi/mgmt';
 import type { Exception } from 'kerium';
 import { warn } from 'kerium/log';
 import { encodeUTF8 } from 'utilium';
@@ -21,7 +21,7 @@ const ext_index = { type: 0, bus: 0 };
 const NO_MANUFACTURER = 0xffff;
 
 /** A controller is on for as long as it is there, and can't be told to do anything else */
-const settings = abi.MgmtSetting.Powered | abi.MgmtSetting.LowEnergy;
+const settings = mgmt.Setting.Powered | mgmt.Setting.LowEnergy;
 
 function uint16_list(values: Iterable<number>): Uint8Array {
 	return new Uint8Array(Uint16Array.from(values).buffer);
@@ -36,7 +36,7 @@ function eir_data(type: number, data: Uint8Array): Uint8Array {
 }
 
 function eir_name(name?: string): Uint8Array {
-	return name ? eir_data(abi.EirType.NameComplete, encodeUTF8(name).subarray(0, abi.HCI_MAX_NAME_LENGTH)) : new Uint8Array();
+	return name ? eir_data(mgmt.EirType.NameComplete, encodeUTF8(name).subarray(0, mgmt.HCI_MAX_NAME_LENGTH)) : new Uint8Array();
 }
 
 function mgmt_event(event: number, hdev: HciDev, payload: Uint8Array, flag: HciSockFlag = HciSockFlag.TRUSTED): void {
@@ -44,23 +44,23 @@ function mgmt_event(event: number, hdev: HciDev, payload: Uint8Array, flag: HciS
 }
 
 export function mgmt_index_added(hdev: HciDev): void {
-	mgmt_event(abi.MgmtEvent.IndexAdded, hdev, new Uint8Array(), HciSockFlag.INDEX_EVENTS);
-	mgmt_event(abi.MgmtEvent.ExtendedIndexAdded, hdev, Uint8Array.of(ext_index.type, ext_index.bus), HciSockFlag.EXT_INDEX_EVENTS);
+	mgmt_event(mgmt.Event.IndexAdded, hdev, new Uint8Array(), HciSockFlag.INDEX_EVENTS);
+	mgmt_event(mgmt.Event.ExtendedIndexAdded, hdev, Uint8Array.of(ext_index.type, ext_index.bus), HciSockFlag.EXT_INDEX_EVENTS);
 }
 
 export function mgmt_index_removed(hdev: HciDev): void {
-	mgmt_event(abi.MgmtEvent.IndexRemoved, hdev, new Uint8Array(), HciSockFlag.INDEX_EVENTS);
-	mgmt_event(abi.MgmtEvent.ExtendedIndexRemoved, hdev, Uint8Array.of(ext_index.type, ext_index.bus), HciSockFlag.EXT_INDEX_EVENTS);
+	mgmt_event(mgmt.Event.IndexRemoved, hdev, new Uint8Array(), HciSockFlag.INDEX_EVENTS);
+	mgmt_event(mgmt.Event.ExtendedIndexRemoved, hdev, Uint8Array.of(ext_index.type, ext_index.bus), HciSockFlag.EXT_INDEX_EVENTS);
 }
 
 export function mgmt_power_off(hdev: HciDev): void {
-	mgmt_event(abi.MgmtEvent.NewSettings, hdev, uint32_bytes(settings & ~abi.MgmtSetting.Powered), HciSockFlag.SETTING_EVENTS);
+	mgmt_event(mgmt.Event.NewSettings, hdev, uint32_bytes(settings & ~mgmt.Setting.Powered), HciSockFlag.SETTING_EVENTS);
 }
 
 export function mgmt_device_connected({ hdev, address, type, name }: HciConn): void {
 	const eir = eir_name(name);
-	const event = { bdaddr: str2ba(address), type, flags: abi.MGMT_DEV_FOUND_INITIATED_CONN, eir_len: eir.byteLength };
-	mgmt_event(abi.MgmtEvent.DeviceConnected, hdev, join_bytes(struct_bytes(abi.MgmtDeviceConnected, event), eir));
+	const event = { bdaddr: str2ba(address), type, flags: mgmt.DEV_FOUND_INITIATED_CONN, eir_len: eir.byteLength };
+	mgmt_event(mgmt.Event.DeviceConnected, hdev, join_bytes(struct_bytes(mgmt.DeviceConnected, event), eir));
 }
 
 /** @param error what the link ended with */
@@ -68,8 +68,8 @@ export function mgmt_device_disconnected({ hdev, address, type }: HciConn, { cod
 	// The controller being removed says enough about its links
 	if (hci_devices.get(hdev.id) !== hdev) return;
 
-	const reason = code == 'ECONNRESET' ? abi.MgmtDisconnectReason.Unknown : abi.MgmtDisconnectReason.LocalHost;
-	mgmt_event(abi.MgmtEvent.DeviceDisconnected, hdev, struct_bytes(abi.MgmtDeviceDisconnected, { bdaddr: str2ba(address), type, reason }));
+	const reason = code == 'ECONNRESET' ? mgmt.DisconnectReason.Unknown : mgmt.DisconnectReason.LocalHost;
+	mgmt_event(mgmt.Event.DeviceDisconnected, hdev, struct_bytes(mgmt.DeviceDisconnected, { bdaddr: str2ba(address), type, reason }));
 }
 
 /** @param error what connecting failed with */
@@ -77,39 +77,39 @@ export function mgmt_connect_failed({ hdev, address, type }: HciConn, { code }: 
 	// Giving up on connecting isn't a failure
 	if (code == 'ECONNABORTED') return;
 
-	const status = code == 'ECONNRESET' ? abi.MgmtStatus.Disconnected : abi.MgmtStatus.ConnectFailed;
-	mgmt_event(abi.MgmtEvent.ConnectFailed, hdev, struct_bytes(abi.MgmtConnectFailed, { bdaddr: str2ba(address), type, status }));
+	const status = code == 'ECONNRESET' ? mgmt.Status.Disconnected : mgmt.Status.ConnectFailed;
+	mgmt_event(mgmt.Event.ConnectFailed, hdev, struct_bytes(mgmt.ConnectFailed, { bdaddr: str2ba(address), type, status }));
 }
 
 function mgmt_device_found(hdev: HciDev, { address, type, name }: FoundDevice): void {
 	const eir = eir_name(name);
-	const event = { bdaddr: str2ba(address), type, rssi: abi.HCI_RSSI_INVALID, eir_len: eir.byteLength };
-	mgmt_event(abi.MgmtEvent.DeviceFound, hdev, join_bytes(struct_bytes(abi.MgmtDeviceFound, event), eir));
+	const event = { bdaddr: str2ba(address), type, rssi: mgmt.HCI_RSSI_INVALID, eir_len: eir.byteLength };
+	mgmt_event(mgmt.Event.DeviceFound, hdev, join_bytes(struct_bytes(mgmt.DeviceFound, event), eir));
 }
 
 export function mgmt_discovering(hdev: HciDev, { type }: Discovery, discovering: boolean): void {
-	mgmt_event(abi.MgmtEvent.Discovering, hdev, struct_bytes(abi.MgmtDiscovering, { type, discovering: Number(discovering) }));
+	mgmt_event(mgmt.Event.Discovering, hdev, struct_bytes(mgmt.Discovering, { type, discovering: Number(discovering) }));
 }
 
 function read_version(sk: HciSock): void {
-	const answer = struct_bytes(abi.MgmtVersion, { version: MGMT_VERSION, revision: MGMT_REVISION });
-	mgmt_cmd_complete(sk, abi.MGMT_INDEX_NONE, abi.MgmtOpcode.ReadVersion, answer);
+	const answer = struct_bytes(mgmt.Version, { version: MGMT_VERSION, revision: MGMT_REVISION });
+	mgmt_cmd_complete(sk, mgmt.INDEX_NONE, mgmt.Opcode.ReadVersion, answer);
 }
 
 const untrusted_events = [
-	abi.MgmtEvent.IndexAdded,
-	abi.MgmtEvent.IndexRemoved,
-	abi.MgmtEvent.NewSettings,
-	abi.MgmtEvent.ExtendedIndexAdded,
-	abi.MgmtEvent.ExtendedIndexRemoved,
+	mgmt.Event.IndexAdded,
+	mgmt.Event.IndexRemoved,
+	mgmt.Event.NewSettings,
+	mgmt.Event.ExtendedIndexAdded,
+	mgmt.Event.ExtendedIndexRemoved,
 ];
 
 const trusted_events = [
-	abi.MgmtEvent.DeviceConnected,
-	abi.MgmtEvent.DeviceDisconnected,
-	abi.MgmtEvent.ConnectFailed,
-	abi.MgmtEvent.DeviceFound,
-	abi.MgmtEvent.Discovering,
+	mgmt.Event.DeviceConnected,
+	mgmt.Event.DeviceDisconnected,
+	mgmt.Event.ConnectFailed,
+	mgmt.Event.DeviceFound,
+	mgmt.Event.Discovering,
 ];
 
 function read_commands(sk: HciSock): void {
@@ -118,15 +118,15 @@ function read_commands(sk: HciSock): void {
 	const commands = [...handlers]
 		.filter(([, { untrusted }]) => trusted || untrusted)
 		.map(([opcode]) => opcode)
-		.filter((opcode: abi.MgmtOpcode) => opcode != abi.MgmtOpcode.ReadVersion && opcode != abi.MgmtOpcode.ReadCommands);
+		.filter((opcode: mgmt.Opcode) => opcode != mgmt.Opcode.ReadVersion && opcode != mgmt.Opcode.ReadCommands);
 	const events = (trusted ? [...untrusted_events, ...trusted_events] : untrusted_events).toSorted((first, second) => first - second);
 
-	const counts = struct_bytes(abi.MgmtCommands, { num_commands: commands.length, num_events: events.length });
-	mgmt_cmd_complete(sk, abi.MGMT_INDEX_NONE, abi.MgmtOpcode.ReadCommands, join_bytes(counts, uint16_list([...commands, ...events])));
+	const counts = struct_bytes(mgmt.Commands, { num_commands: commands.length, num_events: events.length });
+	mgmt_cmd_complete(sk, mgmt.INDEX_NONE, mgmt.Opcode.ReadCommands, join_bytes(counts, uint16_list([...commands, ...events])));
 }
 
 function read_index_list(sk: HciSock): void {
-	mgmt_cmd_complete(sk, abi.MGMT_INDEX_NONE, abi.MgmtOpcode.ReadIndexList, uint16_list([hci_devices.size, ...hci_devices.keys()]));
+	mgmt_cmd_complete(sk, mgmt.INDEX_NONE, mgmt.Opcode.ReadIndexList, uint16_list([hci_devices.size, ...hci_devices.keys()]));
 }
 
 /** After this the socket only gets the extended events about controllers */
@@ -134,8 +134,8 @@ function read_ext_index_list(sk: HciSock): void {
 	sk.flags.add(HciSockFlag.EXT_INDEX_EVENTS);
 	sk.flags.delete(HciSockFlag.INDEX_EVENTS);
 
-	const entries = Array.from(hci_devices.keys(), index => struct_bytes(abi.MgmtExtendedIndex, { index, ...ext_index }));
-	mgmt_cmd_complete(sk, abi.MGMT_INDEX_NONE, abi.MgmtOpcode.ReadExtendedIndexList, join_bytes(uint16_list([entries.length]), ...entries));
+	const entries = Array.from(hci_devices.keys(), index => struct_bytes(mgmt.ExtendedIndex, { index, ...ext_index }));
+	mgmt_cmd_complete(sk, mgmt.INDEX_NONE, mgmt.Opcode.ReadExtendedIndexList, join_bytes(uint16_list([entries.length]), ...entries));
 }
 
 interface ControllerInfo {
@@ -158,38 +158,38 @@ function controller_info({ address }: HciDev): ControllerInfo {
 }
 
 function read_controller_info(sk: HciSock, hdev: HciDev): void {
-	mgmt_cmd_complete(sk, hdev.id, abi.MgmtOpcode.ReadInfo, struct_bytes(abi.MgmtInfo, controller_info(hdev)));
+	mgmt_cmd_complete(sk, hdev.id, mgmt.Opcode.ReadInfo, struct_bytes(mgmt.Info, controller_info(hdev)));
 }
 
 function read_ext_controller_info(sk: HciSock, hdev: HciDev): void {
 	const eir = join_bytes(
-		eir_data(abi.EirType.Appearance, uint16_list([0])),
-		eir_data(abi.EirType.NameComplete, new Uint8Array()),
-		eir_data(abi.EirType.NameShort, new Uint8Array())
+		eir_data(mgmt.EirType.Appearance, uint16_list([0])),
+		eir_data(mgmt.EirType.NameComplete, new Uint8Array()),
+		eir_data(mgmt.EirType.NameShort, new Uint8Array())
 	);
-	const info = struct_bytes(abi.MgmtExtendedInfo, { ...controller_info(hdev), eir_len: eir.byteLength });
-	mgmt_cmd_complete(sk, hdev.id, abi.MgmtOpcode.ReadExtendedInfo, join_bytes(info, eir));
+	const info = struct_bytes(mgmt.ExtendedInfo, { ...controller_info(hdev), eir_len: eir.byteLength });
+	mgmt_cmd_complete(sk, hdev.id, mgmt.Opcode.ReadExtendedInfo, join_bytes(info, eir));
 }
 
 function disconnect(sk: HciSock, hdev: HciDev, data: Uint8Array): void {
-	const { bdaddr, type } = new abi.MgmtAddress(data.slice().buffer);
-	const answer = (status: number): void => mgmt_cmd_complete(sk, hdev.id, abi.MgmtOpcode.Disconnect, data, status);
+	const { bdaddr, type } = new mgmt.Address(data.slice().buffer);
+	const answer = (status: number): void => mgmt_cmd_complete(sk, hdev.id, mgmt.Opcode.Disconnect, data, status);
 
-	if (type > BluetoothAddressType.LeRandom) return answer(abi.MgmtStatus.InvalidParams);
+	if (type > BluetoothAddressType.LeRandom) return answer(mgmt.Status.InvalidParams);
 
 	const address = ba2str(bdaddr);
 	const connection = [...hdev.connections].find(connection => connection.address == address && connection.type == type);
-	if (!connection) return answer(abi.MgmtStatus.Disconnected);
+	if (!connection) return answer(mgmt.Status.Disconnected);
 
 	connection.abort();
-	answer(abi.MgmtStatus.Success);
+	answer(mgmt.Status.Success);
 }
 
 function get_connections(sk: HciSock, hdev: HciDev): void {
 	const connections = [...hdev.connections]
 		.filter(({ connected }) => connected)
-		.map(({ address, type }) => struct_bytes(abi.MgmtAddress, { bdaddr: str2ba(address), type }));
-	mgmt_cmd_complete(sk, hdev.id, abi.MgmtOpcode.GetConnections, join_bytes(uint16_list([connections.length]), ...connections));
+		.map(({ address, type }) => struct_bytes(mgmt.Address, { bdaddr: str2ba(address), type }));
+	mgmt_cmd_complete(sk, hdev.id, mgmt.Opcode.GetConnections, join_bytes(uint16_list([connections.length]), ...connections));
 }
 
 async function report_devices(hdev: HciDev, discovery: Discovery, devices: AsyncIterable<FoundDevice>): Promise<void> {
@@ -205,30 +205,30 @@ async function report_devices(hdev: HciDev, discovery: Discovery, devices: Async
 	if (hdev.discovery === discovery) hdev.stop_discovery();
 }
 
-/** @param rssi how strong the signal has to be, or `HCI_RSSI_INVALID` */
-function start_discovery_internal(sk: HciSock, hdev: HciDev, opcode: number, type: abi.DiscoveryType, services: string[], rssi: number): void {
+/** @param rssi how strong the signal has to be, or `mgmt.HCI_RSSI_INVALID` */
+function start_discovery_internal(sk: HciSock, hdev: HciDev, opcode: number, type: mgmt.DiscoveryType, services: string[], rssi: number): void {
 	const answer = (status: number): void => mgmt_cmd_complete(sk, hdev.id, opcode, Uint8Array.of(type), status);
 
-	if (hdev.discovery) return answer(abi.MgmtStatus.Busy);
-	if (type == abi.DiscoveryType.BrEdr || type == abi.DiscoveryType.Interleaved) return answer(abi.MgmtStatus.NotSupported);
-	if (type != abi.DiscoveryType.LowEnergy) return answer(abi.MgmtStatus.InvalidParams);
-	if (rssi != abi.HCI_RSSI_INVALID) return answer(abi.MgmtStatus.NotSupported);
+	if (hdev.discovery) return answer(mgmt.Status.Busy);
+	if (type == mgmt.DiscoveryType.BrEdr || type == mgmt.DiscoveryType.Interleaved) return answer(mgmt.Status.NotSupported);
+	if (type != mgmt.DiscoveryType.LowEnergy) return answer(mgmt.Status.InvalidParams);
+	if (rssi != mgmt.HCI_RSSI_INVALID) return answer(mgmt.Status.NotSupported);
 
 	let devices: AsyncIterable<FoundDevice>;
 	try {
 		devices = hdev.driver.discover(services);
 	} catch (error) {
-		return answer((error as Exception).code == 'EPERM' ? abi.MgmtStatus.Rejected : abi.MgmtStatus.Failed);
+		return answer((error as Exception).code == 'EPERM' ? mgmt.Status.Rejected : mgmt.Status.Failed);
 	}
 
 	const discovery: Discovery = { type };
-	answer(abi.MgmtStatus.Success);
+	answer(mgmt.Status.Success);
 	hdev.start_discovery(discovery);
 	void report_devices(hdev, discovery, devices);
 }
 
 function start_discovery(sk: HciSock, hdev: HciDev, [type]: Uint8Array): void {
-	start_discovery_internal(sk, hdev, abi.MgmtOpcode.StartDiscovery, type, [], abi.HCI_RSSI_INVALID);
+	start_discovery_internal(sk, hdev, mgmt.Opcode.StartDiscovery, type, [], mgmt.HCI_RSSI_INVALID);
 }
 
 function read_uuid(bytes: Uint8Array): string {
@@ -237,41 +237,41 @@ function read_uuid(bytes: Uint8Array): string {
 }
 
 function start_service_discovery(sk: HciSock, hdev: HciDev, data: Uint8Array): void {
-	const { type, rssi, uuid_count } = new abi.MgmtStartServiceDiscovery(data.slice().buffer);
-	const uuids = data.subarray(abi.MgmtStartServiceDiscovery.size);
+	const { type, rssi, uuid_count } = new mgmt.StartServiceDiscovery(data.slice().buffer);
+	const uuids = data.subarray(mgmt.StartServiceDiscovery.size);
 
 	if (!hdev.discovery && uuids.byteLength != uuid_count * 16) {
-		mgmt_cmd_complete(sk, hdev.id, abi.MgmtOpcode.StartServiceDiscovery, Uint8Array.of(type), abi.MgmtStatus.InvalidParams);
+		mgmt_cmd_complete(sk, hdev.id, mgmt.Opcode.StartServiceDiscovery, Uint8Array.of(type), mgmt.Status.InvalidParams);
 		return;
 	}
 
 	const services = Array.from({ length: uuid_count }, (_, i) => read_uuid(uuids.subarray(i * 16, (i + 1) * 16)));
-	start_discovery_internal(sk, hdev, abi.MgmtOpcode.StartServiceDiscovery, type, services, rssi);
+	start_discovery_internal(sk, hdev, mgmt.Opcode.StartServiceDiscovery, type, services, rssi);
 }
 
 function stop_discovery(sk: HciSock, hdev: HciDev, data: Uint8Array): void {
-	const answer = (status: number): void => mgmt_cmd_complete(sk, hdev.id, abi.MgmtOpcode.StopDiscovery, data, status);
+	const answer = (status: number): void => mgmt_cmd_complete(sk, hdev.id, mgmt.Opcode.StopDiscovery, data, status);
 
-	if (!hdev.discovery) return answer(abi.MgmtStatus.Rejected);
-	if (hdev.discovery.type != (data[0] as abi.DiscoveryType)) return answer(abi.MgmtStatus.InvalidParams);
+	if (!hdev.discovery) return answer(mgmt.Status.Rejected);
+	if (hdev.discovery.type != (data[0] as mgmt.DiscoveryType)) return answer(mgmt.Status.InvalidParams);
 
 	hdev.stop_discovery();
-	answer(abi.MgmtStatus.Success);
+	answer(mgmt.Status.Success);
 }
 
 /** Only what can be done or answered with what a driver knows. Anything else is an unknown command. */
 const handlers: ReadonlyMap<number, HciMgmtHandler> = new Map<number, HciMgmtHandler>([
-	[abi.MgmtOpcode.ReadVersion, { size: 0, no_hdev: true, untrusted: true, handle: read_version }],
-	[abi.MgmtOpcode.ReadCommands, { size: 0, no_hdev: true, untrusted: true, handle: read_commands }],
-	[abi.MgmtOpcode.ReadIndexList, { size: 0, no_hdev: true, untrusted: true, handle: read_index_list }],
-	[abi.MgmtOpcode.ReadInfo, { size: 0, untrusted: true, handle: read_controller_info }],
-	[abi.MgmtOpcode.Disconnect, { size: abi.MgmtAddress.size, handle: disconnect }],
-	[abi.MgmtOpcode.GetConnections, { size: 0, handle: get_connections }],
-	[abi.MgmtOpcode.StartDiscovery, { size: 1, handle: start_discovery }],
-	[abi.MgmtOpcode.StopDiscovery, { size: 1, handle: stop_discovery }],
-	[abi.MgmtOpcode.StartServiceDiscovery, { size: abi.MgmtStartServiceDiscovery.size, variable: true, handle: start_service_discovery }],
-	[abi.MgmtOpcode.ReadExtendedIndexList, { size: 0, no_hdev: true, untrusted: true, handle: read_ext_index_list }],
-	[abi.MgmtOpcode.ReadExtendedInfo, { size: 0, untrusted: true, handle: read_ext_controller_info }],
+	[mgmt.Opcode.ReadVersion, { size: 0, no_hdev: true, untrusted: true, handle: read_version }],
+	[mgmt.Opcode.ReadCommands, { size: 0, no_hdev: true, untrusted: true, handle: read_commands }],
+	[mgmt.Opcode.ReadIndexList, { size: 0, no_hdev: true, untrusted: true, handle: read_index_list }],
+	[mgmt.Opcode.ReadInfo, { size: 0, untrusted: true, handle: read_controller_info }],
+	[mgmt.Opcode.Disconnect, { size: mgmt.Address.size, handle: disconnect }],
+	[mgmt.Opcode.GetConnections, { size: 0, handle: get_connections }],
+	[mgmt.Opcode.StartDiscovery, { size: 1, handle: start_discovery }],
+	[mgmt.Opcode.StopDiscovery, { size: 1, handle: stop_discovery }],
+	[mgmt.Opcode.StartServiceDiscovery, { size: mgmt.StartServiceDiscovery.size, variable: true, handle: start_service_discovery }],
+	[mgmt.Opcode.ReadExtendedIndexList, { size: 0, no_hdev: true, untrusted: true, handle: read_ext_index_list }],
+	[mgmt.Opcode.ReadExtendedInfo, { size: 0, untrusted: true, handle: read_ext_controller_info }],
 ]);
 
 /** The channel management sockets are bound to */

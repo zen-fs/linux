@@ -1,17 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** @see `<linux>/drivers/gpu/drm/drm_syncobj.c` */
 import { O_CLOEXEC } from '@zenfs/linux/uapi/abi';
-import type {
-	DrmSyncobjArrayRequest,
-	DrmSyncobjCreate,
-	DrmSyncobjDestroy,
-	DrmSyncobjHandle,
-	DrmSyncobjTimelineArrayRequest,
-	DrmSyncobjTimelineWaitRequest,
-	DrmSyncobjTransfer,
-	DrmSyncobjWaitRequest,
-} from '@zenfs/linux/uapi/drm';
-import { DrmSyncobjCreateFlag, DrmSyncobjHandleFlag, DrmSyncobjQueryFlag, DrmSyncobjWaitFlag } from '@zenfs/linux/uapi/drm';
+import * as drm from '@zenfs/linux/uapi/drm';
 import type { StructValue } from '@zenfs/linux/uapi/ioctl';
 import { withErrno } from 'kerium';
 import { anon_inode_getfd } from '../../../fs/anon_inodes.js';
@@ -78,35 +68,35 @@ export function drm_syncobj_find_fence(file: DrmFile, handle: number, point: big
 }
 
 /** `DRM_IOCTL_SYNCOBJ_CREATE` */
-export function create(file: DrmFile, { flags }: StructValue<DrmSyncobjCreate>): object {
-	if (flags & ~DrmSyncobjCreateFlag.Signaled) throw withErrno('EINVAL');
+export function create(file: DrmFile, { flags }: StructValue<drm.SyncobjCreateArgs>): object {
+	if (flags & ~drm.SyncobjCreateFlag.Signaled) throw withErrno('EINVAL');
 	const syncobj = new DrmSyncobj();
-	if (flags & DrmSyncobjCreateFlag.Signaled) syncobj.fence = dma_fence_stub();
+	if (flags & drm.SyncobjCreateFlag.Signaled) syncobj.fence = dma_fence_stub();
 	return { handle: file.syncobjs.allocate(syncobj), flags };
 }
 
 /** `DRM_IOCTL_SYNCOBJ_DESTROY` */
-export function destroy(file: DrmFile, { handle, pad }: StructValue<DrmSyncobjDestroy>): void {
+export function destroy(file: DrmFile, { handle, pad }: StructValue<drm.SyncobjDestroyArgs>): void {
 	if (pad || !file.syncobjs.delete(handle)) throw withErrno('EINVAL');
 }
 
 const syncobj_file_ops: FileOperations<DrmSyncobj> = {};
 
-const handle_flags = DrmSyncobjHandleFlag.SyncFile | DrmSyncobjHandleFlag.Timeline;
+const handle_flags = drm.SyncobjHandleFlag.SyncFile | drm.SyncobjHandleFlag.Timeline;
 
-function check_handle_request({ flags, pad, point }: StructValue<DrmSyncobjHandle>): void {
+function check_handle_request({ flags, pad, point }: StructValue<drm.SyncobjHandle>): void {
 	if (pad || flags & ~handle_flags) throw withErrno('EINVAL');
-	if (point && !(flags & DrmSyncobjHandleFlag.SyncFile)) throw withErrno('EINVAL');
+	if (point && !(flags & drm.SyncobjHandleFlag.SyncFile)) throw withErrno('EINVAL');
 }
 
 /** `DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD` */
-export function handle_to_fd(file: DrmFile, request: StructValue<DrmSyncobjHandle>, context: DrmIoctlContext): object {
+export function handle_to_fd(file: DrmFile, request: StructValue<drm.SyncobjHandle>, context: DrmIoctlContext): object {
 	check_handle_request(request);
 	const { handle, flags, point } = request;
 	const process = process_of(context);
 
-	if (flags & DrmSyncobjHandleFlag.SyncFile) {
-		const fence = drm_syncobj_find_fence(file, handle, flags & DrmSyncobjHandleFlag.Timeline ? point : 0n);
+	if (flags & drm.SyncobjHandleFlag.SyncFile) {
+		const fence = drm_syncobj_find_fence(file, handle, flags & drm.SyncobjHandleFlag.Timeline ? point : 0n);
 		return { ...request, fd: sync_file_create(process, fence) };
 	}
 
@@ -116,15 +106,15 @@ export function handle_to_fd(file: DrmFile, request: StructValue<DrmSyncobjHandl
 }
 
 /** `DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE` */
-export function fd_to_handle(file: DrmFile, request: StructValue<DrmSyncobjHandle>, context: DrmIoctlContext): object {
+export function fd_to_handle(file: DrmFile, request: StructValue<drm.SyncobjHandle>, context: DrmIoctlContext): object {
 	check_handle_request(request);
 	const { handle, flags, point, fd } = request;
 	const process = process_of(context);
 
-	if (flags & DrmSyncobjHandleFlag.SyncFile) {
+	if (flags & drm.SyncobjHandleFlag.SyncFile) {
 		const fence = sync_file_get_fence(process, fd);
 		if (!fence) throw withErrno('EINVAL');
-		drm_syncobj_find(file, handle).add_point(fence, flags & DrmSyncobjHandleFlag.Timeline ? point : 0n);
+		drm_syncobj_find(file, handle).add_point(fence, flags & drm.SyncobjHandleFlag.Timeline ? point : 0n);
 		return request;
 	}
 
@@ -145,7 +135,7 @@ function time_until(time: bigint): number {
 	return time ? Math.max(0, Number(time) / 1e6 - ktime_get()) : 0;
 }
 
-const available_flags = DrmSyncobjWaitFlag.WaitForSubmit | DrmSyncobjWaitFlag.WaitAvailable;
+const available_flags = drm.SyncobjWaitFlag.WaitForSubmit | drm.SyncobjWaitFlag.WaitAvailable;
 
 /** i.e. `drm_syncobj_array_wait_timeout` @returns which object was signaled first */
 async function wait_for(
@@ -159,8 +149,8 @@ async function wait_for(
 	if (fences.includes(undefined) && !(flags & available_flags)) throw withErrno('EINVAL');
 
 	const take_fences = (): void => syncobjs.forEach((syncobj, i) => (fences[i] ??= syncobj.find(points?.[i] ?? 0n)));
-	const is_done = (syncobj: DrmSyncobj, i: number): boolean => !!fences[i] && (!!(flags & DrmSyncobjWaitFlag.WaitAvailable) || fences[i].signaled);
-	const is_ready = (): boolean => (flags & DrmSyncobjWaitFlag.WaitAll ? syncobjs.every(is_done) : syncobjs.some(is_done));
+	const is_done = (syncobj: DrmSyncobj, i: number): boolean => !!fences[i] && (!!(flags & drm.SyncobjWaitFlag.WaitAvailable) || fences[i].signaled);
+	const is_ready = (): boolean => (flags & drm.SyncobjWaitFlag.WaitAll ? syncobjs.every(is_done) : syncobjs.some(is_done));
 
 	const first = syncobjs.findIndex(is_done);
 	if (is_ready()) return first;
@@ -178,13 +168,13 @@ async function wait_for(
 		for (const remove of stop) remove();
 	}
 
-	return flags & DrmSyncobjWaitFlag.WaitAll ? first : syncobjs.findIndex(is_done);
+	return flags & drm.SyncobjWaitFlag.WaitAll ? first : syncobjs.findIndex(is_done);
 }
 
-const wait_flags = DrmSyncobjWaitFlag.WaitAll | DrmSyncobjWaitFlag.WaitForSubmit | DrmSyncobjWaitFlag.WaitDeadline;
+const wait_flags = drm.SyncobjWaitFlag.WaitAll | drm.SyncobjWaitFlag.WaitForSubmit | drm.SyncobjWaitFlag.WaitDeadline;
 
 /** `DRM_IOCTL_SYNCOBJ_WAIT` */
-export async function wait(file: DrmFile, request: DrmSyncobjWaitRequest, context: DrmIoctlContext): Promise<object | undefined> {
+export async function wait(file: DrmFile, request: drm.SyncobjWaitRequest, context: DrmIoctlContext): Promise<object | undefined> {
 	const { flags, timeout_nsec, count_handles, handles } = request;
 	if (flags & ~wait_flags) throw withErrno('EINVAL');
 	if (!count_handles) return;
@@ -192,27 +182,27 @@ export async function wait(file: DrmFile, request: DrmSyncobjWaitRequest, contex
 }
 
 /** `DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT` */
-export async function timeline_wait(file: DrmFile, request: DrmSyncobjTimelineWaitRequest, context: DrmIoctlContext): Promise<object | undefined> {
+export async function timeline_wait(file: DrmFile, request: drm.SyncobjTimelineWaitRequest, context: DrmIoctlContext): Promise<object | undefined> {
 	const { flags, timeout_nsec, count_handles, handles, points } = request;
-	if (flags & ~(wait_flags | DrmSyncobjWaitFlag.WaitAvailable)) throw withErrno('EINVAL');
+	if (flags & ~(wait_flags | drm.SyncobjWaitFlag.WaitAvailable)) throw withErrno('EINVAL');
 	if (!count_handles) return;
 	return { ...request, first_signaled: await wait_for(find_all(file, handles), points, flags, timeout_nsec, context) };
 }
 
 /** `DRM_IOCTL_SYNCOBJ_RESET` */
-export function reset(file: DrmFile, { handles, count_handles, pad }: DrmSyncobjArrayRequest): void {
+export function reset(file: DrmFile, { handles, count_handles, pad }: drm.SyncobjArrayRequest): void {
 	if (pad || !count_handles) throw withErrno('EINVAL');
 	for (const syncobj of find_all(file, handles)) syncobj.fence = undefined;
 }
 
 /** `DRM_IOCTL_SYNCOBJ_SIGNAL` */
-export function signal(file: DrmFile, { handles, count_handles, pad }: DrmSyncobjArrayRequest): void {
+export function signal(file: DrmFile, { handles, count_handles, pad }: drm.SyncobjArrayRequest): void {
 	if (pad || !count_handles) throw withErrno('EINVAL');
 	for (const syncobj of find_all(file, handles)) syncobj.fence = dma_fence_stub();
 }
 
 /** `DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL` */
-export function timeline_signal(file: DrmFile, { handles, points, count_handles, flags }: DrmSyncobjTimelineArrayRequest): void {
+export function timeline_signal(file: DrmFile, { handles, points, count_handles, flags }: drm.SyncobjTimelineArrayRequest): void {
 	if (flags || !count_handles) throw withErrno('EINVAL');
 	for (const [i, syncobj] of find_all(file, handles).entries()) {
 		syncobj.fence = new DmaFenceChain(syncobj.fence, dma_fence_stub(), points?.[i] ?? 0n);
@@ -220,28 +210,28 @@ export function timeline_signal(file: DrmFile, { handles, points, count_handles,
 }
 
 /** `DRM_IOCTL_SYNCOBJ_QUERY` */
-export function query(file: DrmFile, request: DrmSyncobjTimelineArrayRequest): object {
+export function query(file: DrmFile, request: drm.SyncobjTimelineArrayRequest): object {
 	const { handles, count_handles, flags } = request;
-	if (flags & ~DrmSyncobjQueryFlag.LastSubmitted || !count_handles) throw withErrno('EINVAL');
+	if (flags & ~drm.SyncobjQueryFlag.LastSubmitted || !count_handles) throw withErrno('EINVAL');
 
 	const points = find_all(file, handles).map(({ fence }) => {
 		if (!(fence instanceof DmaFenceChain)) return 0n;
-		return flags & DrmSyncobjQueryFlag.LastSubmitted ? fence.seqno : fence.completed;
+		return flags & drm.SyncobjQueryFlag.LastSubmitted ? fence.seqno : fence.completed;
 	});
 	return { ...request, points: new BigUint64Array(points) };
 }
 
 /** `DRM_IOCTL_SYNCOBJ_TRANSFER` */
-export async function transfer(file: DrmFile, request: StructValue<DrmSyncobjTransfer>, { nowait, process }: DrmIoctlContext): Promise<void> {
+export async function transfer(file: DrmFile, request: StructValue<drm.SyncobjTransferArgs>, { nowait, process }: DrmIoctlContext): Promise<void> {
 	const { src_handle, dst_handle, src_point, dst_point, flags, pad } = request;
 	if (pad) throw withErrno('EINVAL');
 
 	const destination = drm_syncobj_find(file, dst_handle);
 	const source = drm_syncobj_find(file, src_handle);
-	if (flags & ~DrmSyncobjWaitFlag.WaitForSubmit) throw withErrno('EINVAL');
+	if (flags & ~drm.SyncobjWaitFlag.WaitForSubmit) throw withErrno('EINVAL');
 
 	if (!source.find(src_point)) {
-		if (!(flags & DrmSyncobjWaitFlag.WaitForSubmit)) throw withErrno('EINVAL');
+		if (!(flags & drm.SyncobjWaitFlag.WaitForSubmit)) throw withErrno('EINVAL');
 		if (nowait) throw withErrno('ENOTSUP');
 		if (!(await wait_event_any([source.queue], () => !!source.find(src_point), process, submitTimeout))) throw withErrno('ETIME');
 	}

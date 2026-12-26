@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { USB_DIR_IN, UsbClass, UsbDescriptorType, UsbRequest, UsbTransferType } from '@zenfs/linux/uapi/usb';
+import * as usb from '@zenfs/linux/uapi/usb';
 import { Errno, withErrno } from 'kerium';
 import type { Device } from '../../device.js';
 import { init_uts } from '../../uts.js';
@@ -78,7 +78,7 @@ export class UsbBus {
 			operations: root_hub_operations,
 			descriptor: {
 				bcdUSB: 0x0200,
-				bDeviceClass: UsbClass.Hub,
+				bDeviceClass: usb.Class.Hub,
 				bDeviceSubClass: 0,
 				bDeviceProtocol: 0,
 				bMaxPacketSize0: 64,
@@ -98,10 +98,10 @@ export class UsbBus {
 							{
 								bInterfaceNumber: 0,
 								bAlternateSetting: 0,
-								bInterfaceClass: UsbClass.Hub,
+								bInterfaceClass: usb.Class.Hub,
 								bInterfaceSubClass: 0,
 								bInterfaceProtocol: 0,
-								endpoints: [{ bEndpointAddress: 0x81, bmAttributes: UsbTransferType.Interrupt, wMaxPacketSize: 4, bInterval: 12 }],
+								endpoints: [{ bEndpointAddress: 0x81, bmAttributes: usb.TransferType.Interrupt, wMaxPacketSize: 4, bInterval: 12 }],
 							},
 						],
 					],
@@ -180,23 +180,23 @@ function to_bcd(value: number): number {
 }
 
 /** What a root hub says to a request, i.e. `rh_call_control` @returns nothing when it doesn't know the request */
-function root_hub_answer({ raw_descriptors, manufacturer, product, serial }: UsbDevice, request: UsbRequest, value: number): Uint8Array | undefined {
-	if (request == UsbRequest.GetStatus) return new Uint8Array([1, 0]);
-	if (request == UsbRequest.GetConfiguration) return new Uint8Array([1]);
-	if (request != UsbRequest.GetDescriptor) return;
+function root_hub_answer({ raw_descriptors, manufacturer, product, serial }: UsbDevice, request: usb.Request, value: number): Uint8Array | undefined {
+	if (request == usb.Request.GetStatus) return new Uint8Array([1, 0]);
+	if (request == usb.Request.GetConfiguration) return new Uint8Array([1]);
+	if (request != usb.Request.GetDescriptor) return;
 
 	const index = value & 0xff;
-	switch ((value >> 8) as UsbDescriptorType) {
-		case UsbDescriptorType.Device:
+	switch ((value >> 8) as usb.DescriptorType) {
+		case usb.DescriptorType.Device:
 			return raw_descriptors[0];
-		case UsbDescriptorType.Configuration:
+		case usb.DescriptorType.Configuration:
 			return raw_descriptors[1];
-		case UsbDescriptorType.String: {
-			if (!index) return new Uint8Array([4, UsbDescriptorType.String, 0x09, 0x04]);
+		case usb.DescriptorType.String: {
+			if (!index) return new Uint8Array([4, usb.DescriptorType.String, 0x09, 0x04]);
 			const text = [serial, product, manufacturer][index - 1];
 			if (text === undefined) return;
 			const units = Array.from(text.slice(0, 126), unit => unit.charCodeAt(0));
-			return new Uint8Array([units.length * 2 + 2, UsbDescriptorType.String, ...units.flatMap(unit => [unit & 0xff, unit >> 8])]);
+			return new Uint8Array([units.length * 2 + 2, usb.DescriptorType.String, ...units.flatMap(unit => [unit & 0xff, unit >> 8])]);
 		}
 	}
 }
@@ -205,10 +205,10 @@ function root_hub_answer({ raw_descriptors, manufacturer, product, serial }: Usb
 const root_hub_operations: UsbDeviceOperations = {
 	submit(urb) {
 		// A change on one of the ports, which is what this waits for, never comes
-		if (urb.type != UsbTransferType.Control) return;
+		if (urb.type != usb.TransferType.Control) return;
 
 		const { bRequestType, bRequest, wValue } = urb.setup!;
-		const answer = bRequestType == USB_DIR_IN ? root_hub_answer(urb.usb_device, bRequest, wValue) : undefined;
+		const answer = bRequestType == usb.DIR_IN ? root_hub_answer(urb.usb_device, bRequest, wValue) : undefined;
 		if (!answer) {
 			usb_giveback_urb(urb, -Errno.EPIPE);
 			return;

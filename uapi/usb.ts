@@ -26,36 +26,36 @@ import {
 } from './ioctl.js';
 
 /** The direction bit of an endpoint address and of `bRequestType` */
-export const USB_DIR_IN = 0x80;
+export const DIR_IN = 0x80;
 
 /** The kind of a control request */
-export enum UsbRequestType {
+export enum RequestType {
 	Standard = 0x00,
 	Class = 0x20,
 	Vendor = 0x40,
 }
 
-export const USB_TYPE_MASK = 0x60;
+export const TYPE_MASK = 0x60;
 
 /** What a control request is for */
-export enum UsbRecipient {
+export enum Recipient {
 	Device = 0x00,
 	Interface = 0x01,
 	Endpoint = 0x02,
 	Other = 0x03,
 }
 
-export const USB_RECIP_MASK = 0x1f;
+export const RECIP_MASK = 0x1f;
 
 /** Standard requests */
-export enum UsbRequest {
+export enum Request {
 	GetStatus = 0x00,
 	GetDescriptor = 0x06,
 	GetConfiguration = 0x08,
 }
 
 /** Descriptor types */
-export enum UsbDescriptorType {
+export enum DescriptorType {
 	Device = 0x01,
 	Configuration = 0x02,
 	String = 0x03,
@@ -64,30 +64,30 @@ export enum UsbDescriptorType {
 }
 
 /** Device and interface classes */
-export enum UsbClass {
+export enum Class {
 	Printer = 0x07,
 	Hub = 0x09,
 	VendorSpecific = 0xff,
 }
 
 /** The low bits of an endpoint's `bmAttributes`, i.e. `USB_ENDPOINT_XFER_*` */
-export enum UsbTransferType {
+export enum TransferType {
 	Control = 0,
 	Isochronous = 1,
 	Bulk = 2,
 	Interrupt = 3,
 }
 
-export const USB_ENDPOINT_XFERTYPE_MASK = 0x03;
+export const ENDPOINT_XFERTYPE_MASK = 0x03;
 
 /** `struct usb_device_descriptor` */
-export class UsbDeviceDescriptor extends struct(
+export class DeviceDescriptor extends struct(
 	'usb_device_descriptor',
 	{
 		bLength: t.uint8,
-		bDescriptorType: t.uint8.$type<UsbDescriptorType>(),
+		bDescriptorType: t.uint8.$type<DescriptorType>(),
 		bcdUSB: t.uint16,
-		bDeviceClass: t.uint8.$type<UsbClass>(),
+		bDeviceClass: t.uint8.$type<Class>(),
 		bDeviceSubClass: t.uint8,
 		bDeviceProtocol: t.uint8,
 		bMaxPacketSize0: t.uint8,
@@ -103,11 +103,11 @@ export class UsbDeviceDescriptor extends struct(
 ) {}
 
 /** `struct usb_config_descriptor` */
-export class UsbConfigDescriptor extends struct(
+export class ConfigDescriptor extends struct(
 	'usb_config_descriptor',
 	{
 		bLength: t.uint8,
-		bDescriptorType: t.uint8.$type<UsbDescriptorType>(),
+		bDescriptorType: t.uint8.$type<DescriptorType>(),
 		wTotalLength: t.uint16,
 		bNumInterfaces: t.uint8,
 		bConfigurationValue: t.uint8,
@@ -119,15 +119,15 @@ export class UsbConfigDescriptor extends struct(
 ) {}
 
 /** `struct usb_interface_descriptor` */
-export class UsbInterfaceDescriptor extends struct(
+export class InterfaceDescriptor extends struct(
 	'usb_interface_descriptor',
 	{
 		bLength: t.uint8,
-		bDescriptorType: t.uint8.$type<UsbDescriptorType>(),
+		bDescriptorType: t.uint8.$type<DescriptorType>(),
 		bInterfaceNumber: t.uint8,
 		bAlternateSetting: t.uint8,
 		bNumEndpoints: t.uint8,
-		bInterfaceClass: t.uint8.$type<UsbClass>(),
+		bInterfaceClass: t.uint8.$type<Class>(),
 		bInterfaceSubClass: t.uint8,
 		bInterfaceProtocol: t.uint8,
 		iInterface: t.uint8,
@@ -136,11 +136,11 @@ export class UsbInterfaceDescriptor extends struct(
 ) {}
 
 /** `struct usb_endpoint_descriptor`, without the two fields only audio endpoints have */
-export class UsbEndpointDescriptor extends struct(
+export class EndpointDescriptor extends struct(
 	'usb_endpoint_descriptor',
 	{
 		bLength: t.uint8,
-		bDescriptorType: t.uint8.$type<UsbDescriptorType>(),
+		bDescriptorType: t.uint8.$type<DescriptorType>(),
 		bEndpointAddress: t.uint8,
 		bmAttributes: t.uint8,
 		wMaxPacketSize: t.uint16,
@@ -149,7 +149,7 @@ export class UsbEndpointDescriptor extends struct(
 	packed
 ) {}
 
-export enum UsbfsUrbType {
+export enum UrbType {
 	Isochronous = 0,
 	Interrupt = 1,
 	Control = 2,
@@ -157,7 +157,7 @@ export enum UsbfsUrbType {
 }
 
 /** Flags of an URB */
-export enum UsbfsUrbFlag {
+export enum UrbFlag {
 	ShortNotOk = 0x01,
 	IsoAsap = 0x02,
 	BulkContinuation = 0x04,
@@ -166,8 +166,8 @@ export enum UsbfsUrbFlag {
 	NoInterrupt = 0x80,
 }
 
-/** What `UsbfsCommand.GetCapabilities` can answer with */
-export enum UsbfsCapability {
+/** What `Ioctl.GetCapabilities` can answer with */
+export enum Capability {
 	ZeroPacket = 0x01,
 	BulkContinuation = 0x02,
 	NoPacketSizeLimit = 0x04,
@@ -180,13 +180,13 @@ export enum UsbfsCapability {
 }
 
 /** When to disconnect a driver */
-export enum UsbfsDisconnectClaimFlag {
+export enum DisconnectClaimFlag {
 	IfDriver = 0x01,
 	ExceptDriver = 0x02,
 }
 
 /** `struct usbdevfs_ctrltransfer` */
-export class UsbfsControlTransfer extends struct('usbdevfs_ctrltransfer', {
+export class ControlTransfer extends struct('usbdevfs_ctrltransfer', {
 	bRequestType: t.uint8,
 	bRequest: t.uint8,
 	wValue: t.uint16,
@@ -197,7 +197,7 @@ export class UsbfsControlTransfer extends struct('usbdevfs_ctrltransfer', {
 }) {}
 
 /** `struct usbdevfs_bulktransfer` */
-export class UsbfsBulkTransfer extends struct('usbdevfs_bulktransfer', {
+export class BulkTransfer extends struct('usbdevfs_bulktransfer', {
 	ep: t.uint32,
 	len: t.uint32,
 	timeout: t.uint32,
@@ -205,19 +205,19 @@ export class UsbfsBulkTransfer extends struct('usbdevfs_bulktransfer', {
 }) {}
 
 /** `struct usbdevfs_setinterface` */
-export class UsbfsSetInterface extends struct('usbdevfs_setinterface', { interface: t.uint32, altsetting: t.uint32 }) {}
+export class SetInterfaceArgs extends struct('usbdevfs_setinterface', { interface: t.uint32, altsetting: t.uint32 }) {}
 
 /** `struct usbdevfs_disconnectsignal` */
-export class UsbfsDisconnectSignal extends struct('usbdevfs_disconnectsignal', { signr: t.uint32, context: t.uint32 }) {}
+export class DisconnectSignalArgs extends struct('usbdevfs_disconnectsignal', { signr: t.uint32, context: t.uint32 }) {}
 
 /** `struct usbdevfs_getdriver` */
-export class UsbfsGetDriver extends struct('usbdevfs_getdriver', { interface: t.uint32, driver: cstring(256) }) {}
+export class GetDriverArgs extends struct('usbdevfs_getdriver', { interface: t.uint32, driver: cstring(256) }) {}
 
 /** `struct usbdevfs_connectinfo` */
-export class UsbfsConnectInfo extends struct('usbdevfs_connectinfo', { devnum: t.uint32, slow: t.uint8 }) {}
+export class ConnectInfoArgs extends struct('usbdevfs_connectinfo', { devnum: t.uint32, slow: t.uint8 }) {}
 
 /** `struct usbdevfs_conninfo_ex` */
-export class UsbfsConnectInfoEx extends struct('usbdevfs_conninfo_ex', {
+export class ConnectInfoEx extends struct('usbdevfs_conninfo_ex', {
 	size: t.uint32,
 	busnum: t.uint32,
 	devnum: t.uint32,
@@ -227,15 +227,15 @@ export class UsbfsConnectInfoEx extends struct('usbdevfs_conninfo_ex', {
 }) {}
 
 /** `struct usbdevfs_iso_packet_desc` */
-export class UsbfsIsoPacket extends struct('usbdevfs_iso_packet_desc', {
+export class IsoPacket extends struct('usbdevfs_iso_packet_desc', {
 	length: t.uint32,
 	actual_length: t.uint32,
 	status: t.int32,
 }) {}
 
-/** `struct usbdevfs_urb`, which {@link UsbfsIsoPacket}s follow for an isochronous transfer */
-export class UsbfsUrb extends struct('usbdevfs_urb', {
-	type: t.uint8.$type<UsbfsUrbType>(),
+/** `struct usbdevfs_urb`, which {@link IsoPacket}s follow for an isochronous transfer */
+export class Urb extends struct('usbdevfs_urb', {
+	type: t.uint8.$type<UrbType>(),
 	endpoint: t.uint8,
 	status: t.int32,
 	flags: t.uint32,
@@ -252,54 +252,54 @@ export class UsbfsUrb extends struct('usbdevfs_urb', {
 }) {}
 
 /** `struct usbdevfs_ioctl` */
-export class UsbfsIoctl extends struct('usbdevfs_ioctl', { ifno: t.int32, ioctl_code: t.int32, data: t.uint32 }) {}
+export class DriverIoctl extends struct('usbdevfs_ioctl', { ifno: t.int32, ioctl_code: t.int32, data: t.uint32 }) {}
 
 /** `struct usbdevfs_disconnect_claim` */
-export class UsbfsDisconnectClaim extends struct('usbdevfs_disconnect_claim', {
+export class DisconnectClaimArgs extends struct('usbdevfs_disconnect_claim', {
 	interface: t.uint32,
 	flags: t.uint32,
 	driver: cstring(256),
 }) {}
 
 /** The ioctls of a USB device */
-export enum UsbfsCommand {
-	Control = _IOWR('U', 0, UsbfsControlTransfer.size),
-	Bulk = _IOWR('U', 2, UsbfsBulkTransfer.size),
+export enum Ioctl {
+	Control = _IOWR('U', 0, ControlTransfer.size),
+	Bulk = _IOWR('U', 2, BulkTransfer.size),
 	ResetEndpoint = _IOR('U', 3, 4),
-	SetInterface = _IOR('U', 4, UsbfsSetInterface.size),
+	SetInterface = _IOR('U', 4, SetInterfaceArgs.size),
 	SetConfiguration = _IOR('U', 5, 4),
-	GetDriver = _IOW('U', 8, UsbfsGetDriver.size),
-	SubmitUrb = _IOR('U', 10, UsbfsUrb.size),
+	GetDriver = _IOW('U', 8, GetDriverArgs.size),
+	SubmitUrb = _IOR('U', 10, Urb.size),
 	DiscardUrb = _IO('U', 11),
 	ReapUrb = _IOW('U', 12, 4),
 	ReapUrbNoDelay = _IOW('U', 13, 4),
-	DisconnectSignal = _IOR('U', 14, UsbfsDisconnectSignal.size),
+	DisconnectSignal = _IOR('U', 14, DisconnectSignalArgs.size),
 	ClaimInterface = _IOR('U', 15, 4),
 	ReleaseInterface = _IOR('U', 16, 4),
-	ConnectInfo = _IOW('U', 17, UsbfsConnectInfo.size),
-	Ioctl = _IOWR('U', 18, UsbfsIoctl.size),
+	ConnectInfo = _IOW('U', 17, ConnectInfoArgs.size),
+	Ioctl = _IOWR('U', 18, DriverIoctl.size),
 	Reset = _IO('U', 20),
 	ClearHalt = _IOR('U', 21, 4),
 	Disconnect = _IO('U', 22),
 	Connect = _IO('U', 23),
 	GetCapabilities = _IOR('U', 26, 4),
-	DisconnectClaim = _IOR('U', 27, UsbfsDisconnectClaim.size),
+	DisconnectClaim = _IOR('U', 27, DisconnectClaimArgs.size),
 	DropPrivileges = _IOW('U', 30, 4),
 	GetSpeed = _IO('U', 31),
 }
 
-/** @param length how much of {@link UsbfsConnectInfoEx} there is room for, in bytes */
-export const USBDEVFS_CONNINFO_EX = (length: number): number => _IOC(_IOC_READ, 'U', 32, length);
+/** @param length how much of {@link ConnectInfoEx} there is room for, in bytes */
+export const CONNINFO_EX = (length: number): number => _IOC(_IOC_READ, 'U', 32, length);
 
 /** What `USBDEVFS_CONTROL` takes. `data` is what to send, for a request that sends something. */
-export interface UsbfsControlRequest extends Pick<UsbfsControlTransfer, 'bRequestType' | 'bRequest' | 'wValue' | 'wIndex' | 'wLength'> {
+export interface ControlRequest extends Pick<ControlTransfer, 'bRequestType' | 'bRequest' | 'wValue' | 'wIndex' | 'wLength'> {
 	/** In milliseconds, or 0 to wait forever */
 	timeout: number;
 	data?: Uint8Array;
 }
 
 /** What `USBDEVFS_BULK` takes. `data` is what to send, for an `OUT` endpoint. */
-export interface UsbfsBulkRequest {
+export interface BulkRequest {
 	ep: number;
 	len: number;
 	/** In milliseconds, or 0 to wait forever */
@@ -308,24 +308,24 @@ export interface UsbfsBulkRequest {
 }
 
 /** What `USBDEVFS_IOCTL` takes. `data` is what the command takes, if it takes anything. */
-export interface UsbfsIoctlRequest {
+export interface DriverIoctlRequest {
 	ifno: number;
 	ioctl_code: number;
 	data?: Uint8Array;
 }
 
 /** What a command that can both return a number and fill a buffer answers with */
-export interface UsbfsResult {
+export interface Result {
 	/** What the ioctl returns, e.g. how many bytes were transferred */
 	value: number;
 	data: Uint8Array;
 }
 
 /** What `USBDEVFS_SUBMITURB` takes */
-export interface UsbfsUrbRequest {
+export interface UrbRequest {
 	/** What `USBDEVFS_REAPURB` tells the request apart by, and what `USBDEVFS_DISCARDURB` takes. This is its address, for programs with those. */
 	address: number;
-	type: UsbfsUrbType;
+	type: UrbType;
 	endpoint: number;
 	flags?: number;
 	/** What to send. For a control transfer this starts with the 8 byte setup packet, whichever way the data goes. */
@@ -340,7 +340,7 @@ export interface UsbfsUrbRequest {
 }
 
 /** What `USBDEVFS_REAPURB` answers with */
-export interface UsbfsReapedUrb {
+export interface ReapedUrb {
 	address: number;
 	/** 0, or a negative `errno` */
 	status: number;
@@ -353,7 +353,7 @@ export interface UsbfsReapedUrb {
 	data: Uint8Array;
 }
 
-const result_codec: IoctlCodec<UsbfsResult> = {
+const result_codec: IoctlCodec<Result> = {
 	size: 4,
 	decode: bytes => ({ value: uint32_codec.decode(bytes), data: bytes.subarray(4) }),
 	encode({ value, data }, into) {
@@ -364,7 +364,7 @@ const result_codec: IoctlCodec<UsbfsResult> = {
 	},
 };
 
-/** What comes before the packets and the data of a {@link UsbfsReapedUrb} */
+/** What comes before the packets and the data of a {@link ReapedUrb} */
 class ReapedHeader extends struct('usbfs_reaped_header', {
 	address: t.uint32,
 	status: t.int32,
@@ -376,7 +376,7 @@ class ReapedHeader extends struct('usbfs_reaped_header', {
 
 class ReapedPacket extends struct('usbfs_reaped_packet', { actual_length: t.uint32, status: t.int32 }) {}
 
-const reaped_codec: IoctlCodec<UsbfsReapedUrb> = {
+const reaped_codec: IoctlCodec<ReapedUrb> = {
 	size: ReapedHeader.size,
 	decode(bytes) {
 		const { address, status, actual_length, error_count, usercontext, number_of_packets } = struct_codec(ReapedHeader).decode(bytes);
@@ -402,43 +402,43 @@ const reaped_codec: IoctlCodec<UsbfsReapedUrb> = {
 	},
 };
 
-function gather_control(pointer: number, memory: GuestMemory): UsbfsControlRequest {
-	const { bRequestType, bRequest, wValue, wIndex, wLength, timeout, data } = struct_codec(UsbfsControlTransfer).decode(
-		memory.read(pointer, UsbfsControlTransfer.size)
+function gather_control(pointer: number, memory: GuestMemory): ControlRequest {
+	const { bRequestType, bRequest, wValue, wIndex, wLength, timeout, data } = struct_codec(ControlTransfer).decode(
+		memory.read(pointer, ControlTransfer.size)
 	);
-	const sent = bRequestType & USB_DIR_IN ? undefined : memory.read(data, wLength);
+	const sent = bRequestType & DIR_IN ? undefined : memory.read(data, wLength);
 	return { bRequestType, bRequest, wValue, wIndex, wLength, timeout, data: sent };
 }
 
-function gather_bulk(pointer: number, memory: GuestMemory): UsbfsBulkRequest {
-	const { ep, len, timeout, data } = struct_codec(UsbfsBulkTransfer).decode(memory.read(pointer, UsbfsBulkTransfer.size));
-	return { ep, len, timeout, data: ep & USB_DIR_IN ? undefined : memory.read(data, len) };
+function gather_bulk(pointer: number, memory: GuestMemory): BulkRequest {
+	const { ep, len, timeout, data } = struct_codec(BulkTransfer).decode(memory.read(pointer, BulkTransfer.size));
+	return { ep, len, timeout, data: ep & DIR_IN ? undefined : memory.read(data, len) };
 }
 
 const setupSize = 8;
 
-function read_urb(pointer: number, memory: GuestMemory): UsbfsUrb {
-	return struct_codec(UsbfsUrb).decode(memory.read(pointer, UsbfsUrb.size));
+function read_urb(pointer: number, memory: GuestMemory): Urb {
+	return struct_codec(Urb).decode(memory.read(pointer, Urb.size));
 }
 
-function gather_urb(pointer: number, memory: GuestMemory): UsbfsUrbRequest {
+function gather_urb(pointer: number, memory: GuestMemory): UrbRequest {
 	const { type, endpoint, flags, user_buffer, buffer_length, number_of_packets, signr, usercontext } = read_urb(pointer, memory);
-	const request: UsbfsUrbRequest = { address: pointer, type, endpoint, flags, buffer_length, signr, usercontext };
+	const request: UrbRequest = { address: pointer, type, endpoint, flags, buffer_length, signr, usercontext };
 	if (buffer_length > 0 && !user_buffer) throw withErrno('EINVAL');
 
-	if (type == UsbfsUrbType.Isochronous) {
+	if (type == UrbType.Isochronous) {
 		// The kernel refuses more than this, so there is no need to read them all
 		request.packets = Array.from({ length: Math.min(Math.max(number_of_packets, 0), 129) }, (_, index) => {
-			const packet = memory.read(pointer + UsbfsUrb.size + index * UsbfsIsoPacket.size, UsbfsIsoPacket.size);
-			return struct_codec(UsbfsIsoPacket).decode(packet).length;
+			const packet = memory.read(pointer + Urb.size + index * IsoPacket.size, IsoPacket.size);
+			return struct_codec(IsoPacket).decode(packet).length;
 		});
 		request.buffer_length = request.packets.reduce((total, length) => total + length, 0);
 	}
 
-	if (type == UsbfsUrbType.Control) {
-		const receives = buffer_length >= setupSize && memory.read(user_buffer, 1)[0] & USB_DIR_IN;
+	if (type == UrbType.Control) {
+		const receives = buffer_length >= setupSize && memory.read(user_buffer, 1)[0] & DIR_IN;
 		request.buffer = memory.read(user_buffer, receives ? setupSize : buffer_length);
-	} else if (!(endpoint & USB_DIR_IN)) request.buffer = memory.read(user_buffer, request.buffer_length!);
+	} else if (!(endpoint & DIR_IN)) request.buffer = memory.read(user_buffer, request.buffer_length!);
 
 	return request;
 }
@@ -451,14 +451,14 @@ function scatter_urb(pointer: number, answer: Uint8Array, memory: GuestMemory): 
 	const { address, status, actual_length, error_count, packets, data } = reaped_codec.decode(answer.slice());
 
 	const urb = read_urb(address, memory);
-	if (data.byteLength) memory.write(urb.user_buffer + (urb.type == UsbfsUrbType.Control ? setupSize : 0), data);
+	if (data.byteLength) memory.write(urb.user_buffer + (urb.type == UrbType.Control ? setupSize : 0), data);
 
 	Object.assign(urb, { status, actual_length, error_count });
 	memory.write(address, bytes_of(urb));
 
 	for (const [index, packet] of packets.entries()) {
-		const at = address + UsbfsUrb.size + index * UsbfsIsoPacket.size;
-		const descriptor = struct_codec(UsbfsIsoPacket).decode(memory.read(at, UsbfsIsoPacket.size));
+		const at = address + Urb.size + index * IsoPacket.size;
+		const descriptor = struct_codec(IsoPacket).decode(memory.read(at, IsoPacket.size));
 		memory.write(at, bytes_of(Object.assign(descriptor, packet)));
 	}
 
@@ -472,7 +472,7 @@ function data_pointer(pointer: number, size: number, memory: GuestMemory): numbe
 	return uint32_codec.decode(memory.read(pointer + size - 4, 4));
 }
 
-/** Take the data of a {@link UsbfsResult} to where a structure that ends with a pointer says */
+/** Take the data of a {@link Result} to where a structure that ends with a pointer says */
 function scatter_result(size: number) {
 	return (pointer: number, answer: Uint8Array, memory: GuestMemory): void => {
 		const { data } = result_codec.decode(answer.slice());
@@ -480,49 +480,49 @@ function scatter_result(size: number) {
 	};
 }
 
-const returns = (length: number, { value }: UsbfsResult): number => value;
+const returns = (length: number, { value }: Result): number => value;
 
-define_ioctl(UsbfsCommand.Control, {
+define_ioctl(Ioctl.Control, {
 	answer: result_codec,
 	returns,
-	pointers: { gather: gather_control, scatter: scatter_result(UsbfsControlTransfer.size) },
+	pointers: { gather: gather_control, scatter: scatter_result(ControlTransfer.size) },
 });
 
-define_ioctl(UsbfsCommand.Bulk, {
+define_ioctl(Ioctl.Bulk, {
 	answer: result_codec,
 	returns,
-	pointers: { gather: gather_bulk, scatter: scatter_result(UsbfsBulkTransfer.size) },
+	pointers: { gather: gather_bulk, scatter: scatter_result(BulkTransfer.size) },
 });
 
-define_ioctl(UsbfsCommand.Ioctl, {
+define_ioctl(Ioctl.Ioctl, {
 	answer: result_codec,
 	returns,
 	pointers: {
-		gather(pointer, memory): UsbfsIoctlRequest {
-			const { ifno, ioctl_code, data } = struct_codec(UsbfsIoctl).decode(memory.read(pointer, UsbfsIoctl.size));
+		gather(pointer, memory): DriverIoctlRequest {
+			const { ifno, ioctl_code, data } = struct_codec(DriverIoctl).decode(memory.read(pointer, DriverIoctl.size));
 			const takes_data = _IOC_DIR(ioctl_code) & _IOC_WRITE;
 			return { ifno, ioctl_code: ioctl_code >>> 0, data: takes_data ? memory.read(data, _IOC_SIZE(ioctl_code)) : undefined };
 		},
-		scatter: scatter_result(UsbfsIoctl.size),
+		scatter: scatter_result(DriverIoctl.size),
 	},
 });
 
-define_ioctl(UsbfsCommand.SubmitUrb, { pointers: { gather: gather_urb, scatter() {} } });
-define_ioctl(UsbfsCommand.DiscardUrb, { argument: 'value' });
+define_ioctl(Ioctl.SubmitUrb, { pointers: { gather: gather_urb, scatter() {} } });
+define_ioctl(Ioctl.DiscardUrb, { argument: 'value' });
 
-for (const command of [UsbfsCommand.ReapUrb, UsbfsCommand.ReapUrbNoDelay])
+for (const command of [Ioctl.ReapUrb, Ioctl.ReapUrbNoDelay])
 	define_ioctl(command, { answer: reaped_codec, pointers: { gather: () => undefined, scatter: scatter_urb } });
 
-define_ioctl(UsbfsCommand.SetConfiguration, { argument: uint32_codec });
-define_ioctl(UsbfsCommand.ClaimInterface, { argument: uint32_codec });
-define_ioctl(UsbfsCommand.ReleaseInterface, { argument: uint32_codec });
-define_ioctl(UsbfsCommand.ClearHalt, { argument: uint32_codec });
-define_ioctl(UsbfsCommand.DropPrivileges, { argument: uint32_codec });
-define_ioctl(UsbfsCommand.GetCapabilities, { answer: uint32_codec });
-define_ioctl(UsbfsCommand.SetInterface, { argument: struct_codec(UsbfsSetInterface) });
-define_ioctl(UsbfsCommand.DisconnectSignal, { argument: struct_codec(UsbfsDisconnectSignal) });
-define_ioctl(UsbfsCommand.GetDriver, { argument: struct_codec(UsbfsGetDriver), answer: struct_codec(UsbfsGetDriver) });
-define_ioctl(UsbfsCommand.ConnectInfo, { answer: struct_codec(UsbfsConnectInfo) });
-define_ioctl(UsbfsCommand.DisconnectClaim, { argument: struct_codec(UsbfsDisconnectClaim) });
+define_ioctl(Ioctl.SetConfiguration, { argument: uint32_codec });
+define_ioctl(Ioctl.ClaimInterface, { argument: uint32_codec });
+define_ioctl(Ioctl.ReleaseInterface, { argument: uint32_codec });
+define_ioctl(Ioctl.ClearHalt, { argument: uint32_codec });
+define_ioctl(Ioctl.DropPrivileges, { argument: uint32_codec });
+define_ioctl(Ioctl.GetCapabilities, { answer: uint32_codec });
+define_ioctl(Ioctl.SetInterface, { argument: struct_codec(SetInterfaceArgs) });
+define_ioctl(Ioctl.DisconnectSignal, { argument: struct_codec(DisconnectSignalArgs) });
+define_ioctl(Ioctl.GetDriver, { argument: struct_codec(GetDriverArgs), answer: struct_codec(GetDriverArgs) });
+define_ioctl(Ioctl.ConnectInfo, { answer: struct_codec(ConnectInfoArgs) });
+define_ioctl(Ioctl.DisconnectClaim, { argument: struct_codec(DisconnectClaimArgs) });
 
-define_ioctl<never, Uint8Array>(USBDEVFS_CONNINFO_EX(0), { answer: bytes_codec });
+define_ioctl<never, Uint8Array>(CONNINFO_EX(0), { answer: bytes_codec });

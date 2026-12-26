@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { DrmWebgpuLimits, GpuFeature } from '@zenfs/linux/uapi/webgpu_drm';
+import * as webgpu from '@zenfs/linux/uapi/webgpu_drm';
 import { Errno, withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import { RefCounted } from '../../../../kref.js';
@@ -19,8 +19,8 @@ export interface GpuFailure {
 	message: string;
 }
 
-/** The fields of `DrmWebgpuLimits` that are limits */
-export const limit_names = Object.keys(new DrmWebgpuLimits()) as (keyof GPUSupportedLimits & keyof DrmWebgpuLimits)[];
+/** The fields of `webgpu.Limits` that are limits */
+export const limit_names = Object.keys(new webgpu.Limits()) as (keyof GPUSupportedLimits & keyof webgpu.Limits)[];
 
 /** Something that a browser failed to do, for the program that asked for it */
 export function gpu_error({ code, message }: GpuFailure): Error {
@@ -67,7 +67,7 @@ export class GpuContext extends RefCounted {
 
 		const { features, limits, info } = adapter;
 		const device = await adapter.requestDevice({
-			requiredFeatures: [...features].filter(name => name in GpuFeature) as GPUFeatureName[],
+			requiredFeatures: [...features].filter(name => name in webgpu.Feature) as GPUFeatureName[],
 			requiredLimits: Object.fromEntries(limit_names.map(name => [name, limits[name] as number | undefined])),
 		});
 		return new GpuContext(device, info, when_lost);

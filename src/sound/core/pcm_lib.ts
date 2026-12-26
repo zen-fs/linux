@@ -4,16 +4,7 @@
  * @see `<linux>/sound/core/pcm_lib.c`
  */
 import { Clock } from '@zenfs/linux/uapi/abi';
-import {
-	SndPcmAccess,
-	SndPcmFormat,
-	SndPcmHwParam,
-	SndPcmState,
-	SndPcmStream,
-	SndPcmSubformat,
-	SndPcmTstampMode,
-	SndPcmTstampType,
-} from '@zenfs/linux/uapi/asound';
+import * as asound from '@zenfs/linux/uapi/asound';
 import { withErrno } from 'kerium';
 import { clock_now } from '../../timer.js';
 import { WaitQueue } from '../../wait.js';
@@ -23,9 +14,9 @@ import { PcmHwConstraints } from './pcm_params.js';
 
 /** What a driver says a substream can do, i.e. `struct snd_pcm_hardware`. Sizes are in bytes. */
 export interface PcmHardware {
-	/** `SndPcmInfoFlag`s */
+	/** `asound.PcmInfoFlag`s */
 	info: number;
-	formats: readonly SndPcmFormat[];
+	formats: readonly asound.PcmFormat[];
 	/** The rates there are, if only some between `rate_min` and `rate_max` are possible */
 	rates?: readonly number[];
 	rate_min: number;
@@ -47,7 +38,7 @@ const page_size = 4096;
  * Sizes, thresholds and pointers are in frames. Times are in milliseconds.
  */
 export class PcmRuntime {
-	public state: SndPcmState = SndPcmState.OPEN;
+	public state: asound.PcmState = asound.PcmState.OPEN;
 
 	/** Set by the driver when the substream is opened, along with any more constraints it has */
 	public hw?: PcmHardware;
@@ -57,9 +48,9 @@ export class PcmRuntime {
 	public readonly sleep = new WaitQueue();
 
 	public info: number = 0;
-	public access: SndPcmAccess = SndPcmAccess.MMAP_INTERLEAVED;
-	public format: SndPcmFormat = SndPcmFormat.S8;
-	public subformat: SndPcmSubformat = SndPcmSubformat.STD;
+	public access: asound.PcmAccess = asound.PcmAccess.MMAP_INTERLEAVED;
+	public format: asound.PcmFormat = asound.PcmFormat.S8;
+	public subformat: asound.PcmSubformat = asound.PcmSubformat.STD;
 	public channels: number = 0;
 	public rate: number = 0;
 	public rate_num: number = 0;
@@ -68,8 +59,8 @@ export class PcmRuntime {
 	public periods: number = 0;
 	public buffer_size: number = 0;
 
-	public tstamp_mode: SndPcmTstampMode = SndPcmTstampMode.NONE;
-	public tstamp_type: SndPcmTstampType = SndPcmTstampType.GetTimeOfDay;
+	public tstamp_mode: asound.PcmTstampMode = asound.PcmTstampMode.NONE;
+	public tstamp_type: asound.PcmTstampType = asound.PcmTstampType.GetTimeOfDay;
 	public period_step: number = 1;
 	public avail_min: number = 0;
 	public start_threshold: number = 1;
@@ -103,22 +94,22 @@ export class PcmRuntime {
 	/** How long the device has been going for */
 	public audio_tstamp: number = 0;
 
-	public constructor(public readonly stream: SndPcmStream) {}
+	public constructor(public readonly stream: asound.PcmStream) {}
 
 	/** The time on the clock that the program chose, i.e. `snd_pcm_gettime` */
 	public now(): number {
-		return clock_now(this.tstamp_type == SndPcmTstampType.GetTimeOfDay ? Clock.Realtime : Clock.Monotonic);
+		return clock_now(this.tstamp_type == asound.PcmTstampType.GetTimeOfDay ? Clock.Realtime : Clock.Monotonic);
 	}
 
 	/** Whether the device is moving the hardware pointer, i.e. `snd_pcm_running` */
 	public get running(): boolean {
-		return this.state == SndPcmState.RUNNING || (this.state == SndPcmState.DRAINING && this.stream == SndPcmStream.Playback);
+		return this.state == asound.PcmState.RUNNING || (this.state == asound.PcmState.DRAINING && this.stream == asound.PcmStream.Playback);
 	}
 
 	/** How many frames can be written, or read for a capture. This is more than the buffer has after it ran under or over. */
 	public get avail(): number {
 		const { hw_ptr, appl_ptr, boundary } = this;
-		const avail = hw_ptr - appl_ptr + (this.stream == SndPcmStream.Playback ? this.buffer_size : 0);
+		const avail = hw_ptr - appl_ptr + (this.stream == asound.PcmStream.Playback ? this.buffer_size : 0);
 		return avail < 0 ? avail + boundary : avail >= boundary ? avail - boundary : avail;
 	}
 
@@ -132,7 +123,7 @@ export class PcmRuntime {
 	 * There isn't such a place when the program wants to go on after running under or over.
 	 */
 	public get limit(): number | undefined {
-		if (this.state != SndPcmState.DRAINING && this.stop_threshold > this.buffer_size) return;
+		if (this.state != asound.PcmState.DRAINING && this.stop_threshold > this.buffer_size) return;
 		const elapsed = this.advance(this.hw_ptr, -this.hw_ptr_base);
 		return Math.max(0, elapsed + this.hw_avail);
 	}
@@ -148,24 +139,24 @@ export class PcmRuntime {
 	}
 
 	public get interleaved(): boolean {
-		return this.access == SndPcmAccess.RW_INTERLEAVED || this.access == SndPcmAccess.MMAP_INTERLEAVED;
+		return this.access == asound.PcmAccess.RW_INTERLEAVED || this.access == asound.PcmAccess.MMAP_INTERLEAVED;
 	}
 
 	/** Use a configuration, with a new buffer and the default software parameters */
 	public configure(params: PcmHwParams): void {
 		this.access = params.access;
 		this.format = params.format;
-		this.subformat = params.value(SndPcmHwParam.Subformat);
-		this.channels = params.value(SndPcmHwParam.Channels);
-		this.rate = params.value(SndPcmHwParam.Rate);
-		this.period_size = params.value(SndPcmHwParam.PeriodSize);
-		this.periods = params.value(SndPcmHwParam.Periods);
-		this.buffer_size = params.value(SndPcmHwParam.BufferSize);
+		this.subformat = params.value(asound.PcmHwParam.Subformat);
+		this.channels = params.value(asound.PcmHwParam.Channels);
+		this.rate = params.value(asound.PcmHwParam.Rate);
+		this.period_size = params.value(asound.PcmHwParam.PeriodSize);
+		this.periods = params.value(asound.PcmHwParam.Periods);
+		this.buffer_size = params.value(asound.PcmHwParam.BufferSize);
 		this.info = params.info;
 		this.rate_num = params.rate_num;
 		this.rate_den = params.rate_den;
 
-		this.tstamp_mode = SndPcmTstampMode.NONE;
+		this.tstamp_mode = asound.PcmTstampMode.NONE;
 		this.period_step = 1;
 		this.avail_min = this.period_size;
 		this.start_threshold = 1;
@@ -223,7 +214,7 @@ export class PcmRuntime {
 	 * @param hw_ptr where the device is now, or nothing if it only just started
 	 */
 	public play_silence(hw_ptr?: number): void {
-		if (this.stream != SndPcmStream.Playback || !this.silence_size) return;
+		if (this.stream != asound.PcmStream.Playback || !this.silence_size) return;
 		let frames: number;
 
 		if (this.silence_size < this.boundary) {
@@ -251,7 +242,7 @@ export class PcmRuntime {
 
 	/** Note the time if the program wants to know when things happened */
 	public update_tstamps(): void {
-		if (this.tstamp_mode != SndPcmTstampMode.ENABLE) return;
+		if (this.tstamp_mode != asound.PcmTstampMode.ENABLE) return;
 		this.driver_tstamp = this.now();
 		const elapsed = (this.hw_ptr * 1000) / this.rate;
 		if (elapsed == this.audio_tstamp) return;
@@ -262,16 +253,16 @@ export class PcmRuntime {
 	/** @throws EPIPE, or whatever else the state means for a program that wants to move data */
 	public assert_accessible(): void {
 		switch (this.state) {
-			case SndPcmState.PREPARED:
-			case SndPcmState.RUNNING:
-			case SndPcmState.PAUSED:
+			case asound.PcmState.PREPARED:
+			case asound.PcmState.RUNNING:
+			case asound.PcmState.PAUSED:
 				return;
-			case SndPcmState.DRAINING:
-				if (this.stream == SndPcmStream.Capture) return;
+			case asound.PcmState.DRAINING:
+				if (this.stream == asound.PcmStream.Capture) return;
 				break;
-			case SndPcmState.XRUN:
+			case asound.PcmState.XRUN:
 				throw withErrno('EPIPE');
-			case SndPcmState.SUSPENDED:
+			case asound.PcmState.SUSPENDED:
 				throw withErrno('ESTRPIPE');
 		}
 		throw withErrno('EBADFD');

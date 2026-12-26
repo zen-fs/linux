@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import * as abi from '@zenfs/linux/uapi/bluetooth';
-import { MGMT_INDEX_NONE, MgmtHeader, MgmtStatus } from '@zenfs/linux/uapi/mgmt';
+import * as mgmt from '@zenfs/linux/uapi/mgmt';
 import { AddressFamily, MessageFlag, SocketType } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
 import { Cap, capable } from '../../capability.js';
@@ -85,20 +85,20 @@ function hci_sk(socket: Socket): HciSock {
 }
 
 function hci_mgmt_cmd({ handlers }: HciMgmtChannel, sk: HciSock, packet: Uint8Array): void {
-	if (packet.byteLength < MgmtHeader.size) throw withErrno('EINVAL');
-	const { opcode, index, len } = new MgmtHeader(packet.buffer);
-	const data = packet.subarray(MgmtHeader.size);
+	if (packet.byteLength < mgmt.Header.size) throw withErrno('EINVAL');
+	const { opcode, index, len } = new mgmt.Header(packet.buffer);
+	const data = packet.subarray(mgmt.Header.size);
 	if (len != data.byteLength) throw withErrno('EINVAL');
 
 	const fail = (status: number): void => mgmt_cmd_status(sk, index, opcode, status);
 
 	const handler = handlers.get(opcode);
-	if (!handler) return fail(MgmtStatus.UnknownCommand);
-	if (!sk.flags.has(HciSockFlag.TRUSTED) && !handler.untrusted) return fail(MgmtStatus.PermissionDenied);
+	if (!handler) return fail(mgmt.Status.UnknownCommand);
+	if (!sk.flags.has(HciSockFlag.TRUSTED) && !handler.untrusted) return fail(mgmt.Status.PermissionDenied);
 
 	const hdev = hci_devices.get(index);
-	if (handler.no_hdev ? index != MGMT_INDEX_NONE : !hdev) return fail(MgmtStatus.InvalidIndex);
-	if (handler.variable ? len < handler.size : len != handler.size) return fail(MgmtStatus.InvalidParams);
+	if (handler.no_hdev ? index != mgmt.INDEX_NONE : !hdev) return fail(mgmt.Status.InvalidIndex);
+	if (handler.variable ? len < handler.size : len != handler.size) return fail(mgmt.Status.InvalidParams);
 
 	if (hdev) hdev.managed = true;
 	handler.handle(sk, hdev!, data);

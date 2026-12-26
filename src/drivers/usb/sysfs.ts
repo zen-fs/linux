@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { USB_DIR_IN, USB_ENDPOINT_XFERTYPE_MASK, UsbDeviceDescriptor, UsbTransferType } from '@zenfs/linux/uapi/usb';
+import * as usb from '@zenfs/linux/uapi/usb';
 import { withErrno } from 'kerium';
 import type { DeviceAttribute } from '../../device.js';
 import { usb_set_configuration } from './message.js';
@@ -51,7 +51,7 @@ export function device_attributes(udev: UsbDevice): Record<string, DeviceAttribu
 		devnum: read_only(() => udev.devnum),
 		devpath: read_only(() => udev.devpath),
 		version: read_only(() => (descriptor.bcdUSB >> 8).toString(16).padStart(2) + '.' + hex(descriptor.bcdUSB & 0xff)),
-		descriptors: { mode: 0o444, size: UsbDeviceDescriptor.size + maxConfigurationSize, show: () => usb_descriptors(udev) },
+		descriptors: { mode: 0o444, size: usb.DeviceDescriptor.size + maxConfigurationSize, show: () => usb_descriptors(udev) },
 	};
 
 	for (const name of ['manufacturer', 'product', 'serial'] as const) {
@@ -100,19 +100,19 @@ export function interface_attributes(usb_interface: UsbInterface): Record<string
 }
 
 const transfer_type_names = {
-	[UsbTransferType.Control]: 'Control',
-	[UsbTransferType.Isochronous]: 'Isoc',
-	[UsbTransferType.Bulk]: 'Bulk',
-	[UsbTransferType.Interrupt]: 'Interrupt',
+	[usb.TransferType.Control]: 'Control',
+	[usb.TransferType.Isochronous]: 'Isoc',
+	[usb.TransferType.Bulk]: 'Bulk',
+	[usb.TransferType.Interrupt]: 'Interrupt',
 };
 
 export function endpoint_attributes({ bEndpointAddress, bmAttributes, wMaxPacketSize }: UsbHostEndpoint): Record<string, DeviceAttribute> {
-	const type = (bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) as UsbTransferType;
+	const type = (bmAttributes & usb.ENDPOINT_XFERTYPE_MASK) as usb.TransferType;
 
 	const attributes: Record<string, DeviceAttribute> = {
 		bEndpointAddress: read_only(() => hex(bEndpointAddress)),
 		type: read_only(() => transfer_type_names[type]),
-		direction: read_only(() => (type == UsbTransferType.Control ? 'both' : bEndpointAddress & USB_DIR_IN ? 'in' : 'out')),
+		direction: read_only(() => (type == usb.TransferType.Control ? 'both' : bEndpointAddress & usb.DIR_IN ? 'in' : 'out')),
 	};
 
 	if (wMaxPacketSize) attributes.wMaxPacketSize = read_only(() => hex(wMaxPacketSize & 0x7ff, 4));

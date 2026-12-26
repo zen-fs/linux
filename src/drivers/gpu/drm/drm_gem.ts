@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** @see `<linux>/drivers/gpu/drm/drm_gem.c` */
-import type { DrmGemClose } from '@zenfs/linux/uapi/drm';
+import type * as drm from '@zenfs/linux/uapi/drm';
 import { withErrno } from 'kerium';
 import type { DeviceMapping } from '../../../fs/devtmpfs.js';
 import { RefCounted } from '../../../kref.js';
@@ -62,7 +62,7 @@ export function drm_gem_object_lookup(file: DrmFile, handle: number): GemObject 
 }
 
 /** `DRM_IOCTL_GEM_CLOSE` */
-export function drm_gem_close(file: DrmFile, { handle }: DrmGemClose): void {
+export function drm_gem_close(file: DrmFile, { handle }: drm.GemCloseArgs): void {
 	const object = file.objects.get(handle);
 	if (!object) throw withErrno('EINVAL');
 	file.objects.delete(handle);

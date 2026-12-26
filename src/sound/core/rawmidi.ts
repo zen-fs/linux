@@ -1,21 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { O_APPEND, O_NONBLOCK, O_RDWR, O_WRONLY } from '@zenfs/core/constants';
 import { Clock } from '@zenfs/linux/uapi/abi';
-import type { SndRawmidiInfo, SndRawmidiParams, SndRawmidiStatus } from '@zenfs/linux/uapi/asound';
-import {
-	SndControlIoctl,
-	SndRawmidiClock,
-	SndRawmidiFraming,
-	SndRawmidiFramingTstamp,
-	SndRawmidiInfoFlag,
-	SndRawmidiIoctl,
-	SndRawmidiStream,
-	SNDRV_PROTOCOL_VERSION,
-	SNDRV_RAWMIDI_FRAMING_DATA_LENGTH,
-	SNDRV_RAWMIDI_MODE_CLOCK_MASK,
-	SNDRV_RAWMIDI_MODE_FRAMING_MASK,
-	SNDRV_RAWMIDI_VERSION,
-} from '@zenfs/linux/uapi/asound';
+import * as asound from '@zenfs/linux/uapi/asound';
 import { withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import { pick } from 'utilium';
@@ -69,7 +55,7 @@ class RawMidiRuntime {
 	/** Input only, `SNDRV_RAWMIDI_MODE_*` */
 	public mode: number = 0;
 
-	public constructor(public readonly stream: SndRawmidiStream) {}
+	public constructor(public readonly stream: asound.RawmidiStream) {}
 
 	public get buffer_size(): number {
 		return this.buffer.byteLength;
@@ -77,7 +63,7 @@ class RawMidiRuntime {
 
 	/** How many bytes can be written, or read for an input */
 	public get avail(): number {
-		return this.stream == SndRawmidiStream.Input ? this.queued : this.buffer_size - this.queued;
+		return this.stream == asound.RawmidiStream.Input ? this.queued : this.buffer_size - this.queued;
 	}
 
 	public get ready(): boolean {
@@ -149,7 +135,7 @@ export class RawMidiSubstream {
 
 	public constructor(
 		public readonly rawmidi: RawMidi,
-		public readonly stream: SndRawmidiStream,
+		public readonly stream: asound.RawmidiStream,
 		public readonly number: number,
 		public readonly name: string,
 		protected readonly ops: RawMidiOps
@@ -162,7 +148,7 @@ export class RawMidiSubstream {
 	/** Whether someone can open it @param append whether they opened the device with `O_APPEND` */
 	public available(append: boolean): boolean {
 		if (!this.busy) return true;
-		return this.stream == SndRawmidiStream.Output && append && this.append && !this.closing;
+		return this.stream == asound.RawmidiStream.Output && append && this.append && !this.closing;
 	}
 
 	public async open(append: boolean, pid?: number): Promise<void> {
@@ -201,7 +187,7 @@ export class RawMidiSubstream {
 	}
 
 	protected async finish(): Promise<void> {
-		if (this.stream == SndRawmidiStream.Input) {
+		if (this.stream == asound.RawmidiStream.Input) {
 			this.trigger(false);
 			return;
 		}
@@ -246,7 +232,7 @@ export class RawMidiSubstream {
 		if (!this.opened || this.disconnected || !runtime) return 0;
 
 		let count: number;
-		if (((runtime.mode & SNDRV_RAWMIDI_MODE_FRAMING_MASK) as SndRawmidiFraming) == SndRawmidiFraming.Timestamp) {
+		if (((runtime.mode & asound.RAWMIDI_MODE_FRAMING_MASK) as asound.RawmidiFraming) == asound.RawmidiFraming.Timestamp) {
 			count = this.receive_framed(runtime, data);
 		} else {
 			count = runtime.put(data);
@@ -260,15 +246,15 @@ export class RawMidiSubstream {
 
 	/** i.e. `receive_with_tstamp_framing` */
 	protected receive_framed(runtime: RawMidiRuntime, data: Uint8Array): number {
-		const clock: SndRawmidiClock = runtime.mode & SNDRV_RAWMIDI_MODE_CLOCK_MASK;
-		const now = clock_now(clock == SndRawmidiClock.RealTime ? Clock.Realtime : Clock.Monotonic);
-		const timed = clock != SndRawmidiClock.None;
+		const clock: asound.RawmidiClock = runtime.mode & asound.RAWMIDI_MODE_CLOCK_MASK;
+		const now = clock_now(clock == asound.RawmidiClock.RealTime ? Clock.Realtime : Clock.Monotonic);
+		const timed = clock != asound.RawmidiClock.None;
 
 		let count = 0;
-		while (count < data.byteLength && runtime.buffer_size - runtime.queued >= SndRawmidiFramingTstamp.size) {
-			const part = data.subarray(count, count + SNDRV_RAWMIDI_FRAMING_DATA_LENGTH);
-			const bytes = new Uint8Array(SndRawmidiFramingTstamp.size);
-			const frame = new SndRawmidiFramingTstamp(bytes.buffer);
+		while (count < data.byteLength && runtime.buffer_size - runtime.queued >= asound.RawmidiFramingTstamp.size) {
+			const part = data.subarray(count, count + asound.RAWMIDI_FRAMING_DATA_LENGTH);
+			const bytes = new Uint8Array(asound.RawmidiFramingTstamp.size);
+			const frame = new asound.RawmidiFramingTstamp(bytes.buffer);
 			frame.length = part.byteLength;
 			if (timed) {
 				frame.tv_sec = BigInt(Math.floor(now / 1000));
@@ -346,7 +332,7 @@ export class RawMidiSubstream {
 	public drain(nowait: boolean): void | Promise<void> {
 		const runtime = this.open_runtime;
 
-		if (this.stream == SndRawmidiStream.Input) {
+		if (this.stream == asound.RawmidiStream.Input) {
 			this.trigger(false);
 			runtime.reset();
 			return;
@@ -374,34 +360,34 @@ export class RawMidiSubstream {
 		}
 	}
 
-	protected resize(runtime: RawMidiRuntime, { buffer_size, avail_min }: SndRawmidiParams): void {
+	protected resize(runtime: RawMidiRuntime, { buffer_size, avail_min }: asound.RawmidiParams): void {
 		if (buffer_size < 32 || buffer_size > 1024 * 1024) throw withErrno('EINVAL');
 		if (avail_min < 1 || avail_min > buffer_size) throw withErrno('EINVAL');
 		runtime.resize(buffer_size);
 		runtime.avail_min = avail_min;
 	}
 
-	public async output_params(params: SndRawmidiParams): Promise<void> {
+	public async output_params(params: asound.RawmidiParams): Promise<void> {
 		await this.drain(false);
 		if (this.append && this.use_count > 1) throw withErrno('EBUSY');
 		this.resize(this.open_runtime, params);
 		this.active_sensing = !(params.no_active_sensing & 1);
 	}
 
-	public input_params(params: SndRawmidiParams, mode: number): void {
+	public input_params(params: asound.RawmidiParams, mode: number): void {
 		void this.drain(true);
 
-		const framing: SndRawmidiFraming = mode & SNDRV_RAWMIDI_MODE_FRAMING_MASK;
-		const clock: SndRawmidiClock = mode & SNDRV_RAWMIDI_MODE_CLOCK_MASK;
-		if (framing == SndRawmidiFraming.None && clock != SndRawmidiClock.None) throw withErrno('EINVAL');
-		if (clock > SndRawmidiClock.MonotonicRaw || framing > SndRawmidiFraming.Timestamp) throw withErrno('EINVAL');
-		if (framing == SndRawmidiFraming.Timestamp && params.buffer_size % SndRawmidiFramingTstamp.size) throw withErrno('EINVAL');
+		const framing: asound.RawmidiFraming = mode & asound.RAWMIDI_MODE_FRAMING_MASK;
+		const clock: asound.RawmidiClock = mode & asound.RAWMIDI_MODE_CLOCK_MASK;
+		if (framing == asound.RawmidiFraming.None && clock != asound.RawmidiClock.None) throw withErrno('EINVAL');
+		if (clock > asound.RawmidiClock.MonotonicRaw || framing > asound.RawmidiFraming.Timestamp) throw withErrno('EINVAL');
+		if (framing == asound.RawmidiFraming.Timestamp && params.buffer_size % asound.RawmidiFramingTstamp.size) throw withErrno('EINVAL');
 
 		this.resize(this.open_runtime, params);
 		this.open_runtime.mode = framing | clock;
 	}
 
-	public info(): Partial<Omit<SndRawmidiInfo, 'constructor'>> {
+	public info(): Partial<Omit<asound.RawmidiInfo, 'constructor'>> {
 		const { rawmidi, stream } = this;
 		const siblings = rawmidi.streams[stream];
 		return {
@@ -417,10 +403,10 @@ export class RawMidiSubstream {
 		};
 	}
 
-	public status(): Partial<Omit<SndRawmidiStatus, 'constructor'>> {
+	public status(): Partial<Omit<asound.RawmidiStatus, 'constructor'>> {
 		const { stream } = this;
 		const { avail, xruns } = this.open_runtime;
-		if (stream == SndRawmidiStream.Input) this.open_runtime.xruns = 0;
+		if (stream == asound.RawmidiStream.Input) this.open_runtime.xruns = 0;
 		return { stream, avail, xruns };
 	}
 }
@@ -453,7 +439,7 @@ export class RawMidi implements SoundDevice {
 	public readonly info_flags: number;
 	public readonly device: Device;
 
-	public readonly streams: Readonly<Record<SndRawmidiStream, readonly RawMidiSubstream[]>>;
+	public readonly streams: Readonly<Record<asound.RawmidiStream, readonly RawMidiSubstream[]>>;
 
 	/** Where to wait for a substream to be free */
 	public readonly open_wait = new WaitQueue();
@@ -473,18 +459,18 @@ export class RawMidi implements SoundDevice {
 		this.id = id;
 		this.name = name;
 
-		const substreams = (stream: SndRawmidiStream, inits: readonly RawMidiSubstreamInit[]): RawMidiSubstream[] =>
+		const substreams = (stream: asound.RawmidiStream, inits: readonly RawMidiSubstreamInit[]): RawMidiSubstream[] =>
 			inits.map((init, index) => new RawMidiSubstream(this, stream, index, init.name, init.ops));
 
 		this.streams = {
-			[SndRawmidiStream.Input]: substreams(SndRawmidiStream.Input, inputs),
-			[SndRawmidiStream.Output]: substreams(SndRawmidiStream.Output, outputs),
+			[asound.RawmidiStream.Input]: substreams(asound.RawmidiStream.Input, inputs),
+			[asound.RawmidiStream.Output]: substreams(asound.RawmidiStream.Output, outputs),
 		};
 
 		this.info_flags =
-			(outputs.length ? SndRawmidiInfoFlag.Output : 0) |
-			(inputs.length ? SndRawmidiInfoFlag.Input : 0) |
-			(inputs.length && outputs.length ? SndRawmidiInfoFlag.Duplex : 0);
+			(outputs.length ? asound.RawmidiInfoFlag.Output : 0) |
+			(inputs.length ? asound.RawmidiInfoFlag.Input : 0) |
+			(inputs.length && outputs.length ? asound.RawmidiInfoFlag.Duplex : 0);
 
 		this.device = new Device({ name: `midiC${card.number}D${number}`, class: sound_class, parent: card.device });
 		card.devices.push(this);
@@ -506,7 +492,7 @@ export class RawMidi implements SoundDevice {
 	}
 
 	/** Find a substream to open, i.e. `assign_substream` @returns nothing if they are all in use */
-	protected assign_substream(stream: SndRawmidiStream, subdevice: number | undefined, append: boolean): RawMidiSubstream | undefined {
+	protected assign_substream(stream: asound.RawmidiStream, subdevice: number | undefined, append: boolean): RawMidiSubstream | undefined {
 		const substreams = this.streams[stream];
 		if (!substreams.length) throw withErrno('ENXIO');
 		if (subdevice === undefined) return substreams.find(substream => substream.available(append));
@@ -516,12 +502,12 @@ export class RawMidi implements SoundDevice {
 
 	/** Find what a file needs @returns nothing if some of it is in use */
 	protected assign(file: DeviceFile, subdevice: number | undefined): RawMidiSubstream[] | undefined {
-		const wanted: SndRawmidiStream[] = [];
-		const wants = (stream: SndRawmidiStream, excluded: number): boolean =>
+		const wanted: asound.RawmidiStream[] = [];
+		const wants = (stream: asound.RawmidiStream, excluded: number): boolean =>
 			file.shared ? this.streams[stream].length > 0 : (file.flags & (O_WRONLY | O_RDWR)) != excluded;
 
-		if (wants(SndRawmidiStream.Input, O_WRONLY)) wanted.push(SndRawmidiStream.Input);
-		if (wants(SndRawmidiStream.Output, 0)) wanted.push(SndRawmidiStream.Output);
+		if (wants(asound.RawmidiStream.Input, O_WRONLY)) wanted.push(asound.RawmidiStream.Input);
+		if (wants(asound.RawmidiStream.Output, 0)) wanted.push(asound.RawmidiStream.Output);
 
 		const substreams = wanted.map(stream => this.assign_substream(stream, subdevice, !!(file.flags & O_APPEND)));
 		return substreams.every(substream => substream !== undefined) ? substreams : undefined;
@@ -554,8 +540,8 @@ export class RawMidi implements SoundDevice {
 		}
 
 		file.private_data = {
-			input: substreams.find(({ stream }) => stream == SndRawmidiStream.Input),
-			output: substreams.find(({ stream }) => stream == SndRawmidiStream.Output),
+			input: substreams.find(({ stream }) => stream == asound.RawmidiStream.Input),
+			output: substreams.find(({ stream }) => stream == asound.RawmidiStream.Output),
 			user_pversion: 0,
 		};
 	}
@@ -600,9 +586,9 @@ export class RawMidi implements SoundDevice {
 	/** The substream of a file an ioctl is about @throws EINVAL if the file doesn't have it open */
 	protected static substream_of({ private_data }: DeviceFile<RawMidiFile>, stream: number): RawMidiSubstream {
 		const substream =
-			stream == (SndRawmidiStream.Input as number)
+			stream == (asound.RawmidiStream.Input as number)
 				? private_data.input
-				: stream == (SndRawmidiStream.Output as number)
+				: stream == (asound.RawmidiStream.Output as number)
 					? private_data.output
 					: undefined;
 		if (!substream) throw withErrno('EINVAL');
@@ -618,28 +604,28 @@ export class RawMidi implements SoundDevice {
 		poll: file => this.poll(file),
 		poll_wait: () => this.sleep,
 		ioctl: {
-			[SndRawmidiIoctl.ProtocolVersion]: () => SNDRV_RAWMIDI_VERSION,
-			[SndRawmidiIoctl.Info]($, { private_data: { input, output } }, { stream }: SndRawmidiInfo) {
+			[asound.RawmidiIoctl.ProtocolVersion]: () => asound.RAWMIDI_VERSION,
+			[asound.RawmidiIoctl.Info]($, { private_data: { input, output } }, { stream }: asound.RawmidiInfo) {
 				const substream = [output, input][stream];
-				if (stream != SndRawmidiStream.Output && stream != SndRawmidiStream.Input) throw withErrno('EINVAL');
+				if (stream != asound.RawmidiStream.Output && stream != asound.RawmidiStream.Input) throw withErrno('EINVAL');
 				if (!substream) throw withErrno('ENODEV');
 				return substream.info();
 			},
-			[SndRawmidiIoctl.UserProtocolVersion]: ($, { private_data }, version: number) => void (private_data.user_pversion = version),
-			[SndRawmidiIoctl.Parameters]({ nowait }, file, params: SndRawmidiParams) {
+			[asound.RawmidiIoctl.UserProtocolVersion]: ($, { private_data }, version: number) => void (private_data.user_pversion = version),
+			[asound.RawmidiIoctl.Parameters]({ nowait }, file, params: asound.RawmidiParams) {
 				const substream = RawMidi.substream_of(file, params.stream);
-				if (substream.stream == SndRawmidiStream.Output) {
+				if (substream.stream == asound.RawmidiStream.Output) {
 					if (nowait && substream.runtime?.queued) throw withErrno('ENOTSUP');
 					return substream.output_params(params);
 				}
-				substream.input_params(params, file.private_data.user_pversion < SNDRV_PROTOCOL_VERSION(2, 0, 2) ? 0 : params.mode);
+				substream.input_params(params, file.private_data.user_pversion < asound.PROTOCOL_VERSION(2, 0, 2) ? 0 : params.mode);
 			},
-			[SndRawmidiIoctl.Status]: ($, file, { stream }: SndRawmidiStatus) => RawMidi.substream_of(file, stream).status(),
-			[SndRawmidiIoctl.Drop]($, file, stream: number) {
-				if (stream != (SndRawmidiStream.Output as number)) throw withErrno('EINVAL');
+			[asound.RawmidiIoctl.Status]: ($, file, { stream }: asound.RawmidiStatus) => RawMidi.substream_of(file, stream).status(),
+			[asound.RawmidiIoctl.Drop]($, file, stream: number) {
+				if (stream != (asound.RawmidiStream.Output as number)) throw withErrno('EINVAL');
 				RawMidi.substream_of(file, stream).drop();
 			},
-			[SndRawmidiIoctl.Drain]: ({ nowait }, file, stream: number) => RawMidi.substream_of(file, stream).drain(nowait),
+			[asound.RawmidiIoctl.Drain]: ({ nowait }, file, stream: number) => RawMidi.substream_of(file, stream).drain(nowait),
 		},
 	};
 
@@ -647,14 +633,14 @@ export class RawMidi implements SoundDevice {
 	protected show_info(): string {
 		let text = this.name + '\n\n';
 
-		for (const { runtime, number, bytes, pid } of this.streams[SndRawmidiStream.Output]) {
+		for (const { runtime, number, bytes, pid } of this.streams[asound.RawmidiStream.Output]) {
 			text += `Output ${number}\n  Tx bytes     : ${bytes}\n`;
 			if (!runtime) continue;
 			text += `  Owner PID    : ${pid ?? 0}\n  Mode         : native\n`;
 			text += `  Buffer size  : ${runtime.buffer_size}\n  Avail        : ${runtime.avail}\n`;
 		}
 
-		for (const { runtime, number, bytes, pid } of this.streams[SndRawmidiStream.Input]) {
+		for (const { runtime, number, bytes, pid } of this.streams[asound.RawmidiStream.Input]) {
 			text += `Input ${number}\n  Rx bytes     : ${bytes}\n`;
 			if (!runtime) continue;
 			text += `  Owner PID    : ${pid ?? 0}\n`;
@@ -670,23 +656,23 @@ export function snd_rawmidi_search(card: SoundCard, number: number): RawMidi | u
 }
 
 snd_ctl_register_ioctl({
-	[SndControlIoctl.RawmidiNextDevice]({ card }: ControlFile, previous: number) {
+	[asound.CtlIoctl.RawmidiNextDevice]({ card }: ControlFile, previous: number) {
 		for (let number = Math.max(previous + 1, 0); number < SNDRV_RAWMIDI_DEVICES; number++) {
 			if (snd_rawmidi_search(card, number)) return number;
 		}
 		return -1;
 	},
-	[SndControlIoctl.RawmidiInfo]({ card }: ControlFile, { device, stream, subdevice }: SndRawmidiInfo) {
+	[asound.CtlIoctl.RawmidiInfo]({ card }: ControlFile, { device, stream, subdevice }: asound.RawmidiInfo) {
 		const rawmidi = snd_rawmidi_search(card, device);
 		if (!rawmidi) throw withErrno('ENXIO');
-		if (stream != SndRawmidiStream.Output && stream != SndRawmidiStream.Input) throw withErrno('EINVAL');
+		if (stream != asound.RawmidiStream.Output && stream != asound.RawmidiStream.Input) throw withErrno('EINVAL');
 
 		const substreams = rawmidi.streams[stream];
 		if (!substreams.length) throw withErrno('ENOENT');
 		if (!substreams[subdevice]) throw withErrno('ENXIO');
 		return substreams[subdevice].info();
 	},
-	[SndControlIoctl.RawmidiPreferSubdevice]({ preferred_subdevice }: ControlFile, subdevice: number) {
+	[asound.CtlIoctl.RawmidiPreferSubdevice]({ preferred_subdevice }: ControlFile, subdevice: number) {
 		preferred_subdevice.rawmidi = subdevice;
 	},
 });

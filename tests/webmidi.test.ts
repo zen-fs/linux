@@ -238,34 +238,34 @@ after(() => snd.dispose());
 suite('ABI', () => {
 	test('ioctl numbers', () => {
 		const numbers = [
-			[asound.SndControlIoctl.ProtocolVersion, 0x80045500],
-			[asound.SndControlIoctl.CardInfo, 0x81785501],
-			[asound.SndControlIoctl.ElementList, 0xc0485510],
-			[asound.SndControlIoctl.SubscribeEvents, 0xc0045516],
-			[asound.SndControlIoctl.RawmidiNextDevice, 0xc0045540],
-			[asound.SndControlIoctl.RawmidiInfo, 0xc10c5541],
-			[asound.SndControlIoctl.RawmidiPreferSubdevice, 0x40045542],
-			[asound.SndRawmidiIoctl.ProtocolVersion, 0x80045700],
-			[asound.SndRawmidiIoctl.Info, 0x810c5701],
-			[asound.SndRawmidiIoctl.UserProtocolVersion, 0x40045702],
-			[asound.SndRawmidiIoctl.Parameters, 0xc0205710],
-			[asound.SndRawmidiIoctl.Status, 0xc0305720],
-			[asound.SndRawmidiIoctl.Drop, 0x40045730],
-			[asound.SndRawmidiIoctl.Drain, 0x40045731],
-			[asound.SNDRV_CTL_VERSION, 0x2000a],
-			[asound.SNDRV_RAWMIDI_VERSION, 0x20005],
+			[asound.CtlIoctl.ProtocolVersion, 0x80045500],
+			[asound.CtlIoctl.CardInfo, 0x81785501],
+			[asound.CtlIoctl.ElementList, 0xc0485510],
+			[asound.CtlIoctl.SubscribeEvents, 0xc0045516],
+			[asound.CtlIoctl.RawmidiNextDevice, 0xc0045540],
+			[asound.CtlIoctl.RawmidiInfo, 0xc10c5541],
+			[asound.CtlIoctl.RawmidiPreferSubdevice, 0x40045542],
+			[asound.RawmidiIoctl.ProtocolVersion, 0x80045700],
+			[asound.RawmidiIoctl.Info, 0x810c5701],
+			[asound.RawmidiIoctl.UserProtocolVersion, 0x40045702],
+			[asound.RawmidiIoctl.Parameters, 0xc0205710],
+			[asound.RawmidiIoctl.Status, 0xc0305720],
+			[asound.RawmidiIoctl.Drop, 0x40045730],
+			[asound.RawmidiIoctl.Drain, 0x40045731],
+			[asound.CTL_VERSION, 0x2000a],
+			[asound.RAWMIDI_VERSION, 0x20005],
 		];
 		for (const [actual, expected] of numbers) assert.equal(actual, expected);
 	});
 
 	/** From compiling Linux's header with `clang --target=wasm32` */
 	const layouts = [
-		[asound.SndCtlCardInfo, 376, { id: 8, driver: 24, name: 40, longname: 72, mixername: 168, components: 248 }],
-		[asound.SndCtlElemList, 72, { used: 8, pids: 16 }],
-		[asound.SndRawmidiInfo, 268, { flags: 16, id: 20, name: 84, subname: 164, subdevices_count: 196, tied_device: 204 }],
-		[asound.SndRawmidiParams, 32, { buffer_size: 4, avail_min: 8, mode: 16, reserved: 20 }],
-		[asound.SndRawmidiStatus, 48, { tstamp_sec: 8, avail: 24, xruns: 28, reserved: 32 }],
-		[asound.SndRawmidiFramingTstamp, 32, { length: 1, tv_nsec: 4, tv_sec: 8, data: 16 }],
+		[asound.CtlCardInfo, 376, { id: 8, driver: 24, name: 40, longname: 72, mixername: 168, components: 248 }],
+		[asound.CtlElemList, 72, { used: 8, pids: 16 }],
+		[asound.RawmidiInfo, 268, { flags: 16, id: 20, name: 84, subname: 164, subdevices_count: 196, tied_device: 204 }],
+		[asound.RawmidiParams, 32, { buffer_size: 4, avail_min: 8, mode: 16, reserved: 20 }],
+		[asound.RawmidiStatus, 48, { tstamp_sec: 8, avail: 24, xruns: 28, reserved: 32 }],
+		[asound.RawmidiFramingTstamp, 32, { length: 1, tv_nsec: 4, tv_sec: 8, data: 16 }],
 	] as const;
 
 	for (const [Struct, size, offsets] of layouts) {
@@ -279,9 +279,9 @@ suite('ABI', () => {
 
 test('the info ioctl passes its stream from WebAssembly', () => {
 	const memory = make_memory();
-	const info = new Uint8Array(asound.SndRawmidiInfo.size).fill(1);
+	const info = new Uint8Array(asound.RawmidiInfo.size).fill(1);
 	memory.write(16, info);
-	assert.deepEqual(gather_ioctl(asound.SndRawmidiIoctl.Info, 16, memory), info);
+	assert.deepEqual(gather_ioctl(asound.RawmidiIoctl.Info, 16, memory), info);
 });
 
 suite('Permission', () => {
@@ -411,40 +411,40 @@ suite('Instruments', () => {
 		const proc = make_process();
 		const fd = await open(proc, O_RDONLY, control_path);
 
-		await ioctl(proc, fd, asound.SndControlIoctl.ProtocolVersion);
-		assert.equal(answer(proc, asound.SndControlIoctl.ProtocolVersion), 0x2000a);
+		await ioctl(proc, fd, asound.CtlIoctl.ProtocolVersion);
+		assert.equal(answer(proc, asound.CtlIoctl.ProtocolVersion), 0x2000a);
 
-		assert.equal(await ioctl(proc, fd, asound.SndControlIoctl.CardInfo), 0);
-		const card = answer<asound.SndCtlCardInfo>(proc, asound.SndControlIoctl.CardInfo);
+		assert.equal(await ioctl(proc, fd, asound.CtlIoctl.CardInfo), 0);
+		const card = answer<asound.CtlCardInfo>(proc, asound.CtlIoctl.CardInfo);
 		assert.deepEqual([card.card, card.id, card.driver, card.name], [0, 'A49', 'Web-MIDI', 'Acme Keys 49']);
 
 		for (const [previous, next] of [
 			[-1, 0],
 			[0, -1],
 		]) {
-			assert.equal(await ioctl(proc, fd, asound.SndControlIoctl.RawmidiNextDevice, previous), 0);
-			assert.equal(answer(proc, asound.SndControlIoctl.RawmidiNextDevice), next);
+			assert.equal(await ioctl(proc, fd, asound.CtlIoctl.RawmidiNextDevice, previous), 0);
+			assert.equal(answer(proc, asound.CtlIoctl.RawmidiNextDevice), next);
 		}
 
 		const ask = (fields: object): Promise<number> =>
-			ioctl(proc, fd, asound.SndControlIoctl.RawmidiInfo, { device: 0, subdevice: 0, stream: 1, ...fields });
+			ioctl(proc, fd, asound.CtlIoctl.RawmidiInfo, { device: 0, subdevice: 0, stream: 1, ...fields });
 		assert.equal(await ask({}), 0);
-		const info = answer<asound.SndRawmidiInfo>(proc, asound.SndControlIoctl.RawmidiInfo);
+		const info = answer<asound.RawmidiInfo>(proc, asound.CtlIoctl.RawmidiInfo);
 		assert.deepEqual([info.stream, info.flags, info.name, info.subdevices_count, info.subdevices_avail], [1, 7, 'Acme Keys 49', 1, 1]);
 		assert.equal(await ask({ device: 1 }), -Errno.ENXIO);
 		assert.equal(await ask({ subdevice: 1 }), -Errno.ENXIO);
 		assert.equal(await ask({ stream: 2 }), -Errno.EINVAL);
 
-		assert.equal(await ioctl(proc, fd, asound.SndControlIoctl.ElementList, { offset: 0, space: 4, pids: 64 }), 0);
-		const list = answer<asound.SndCtlElemList>(proc, asound.SndControlIoctl.ElementList);
+		assert.equal(await ioctl(proc, fd, asound.CtlIoctl.ElementList, { offset: 0, space: 4, pids: 64 }), 0);
+		const list = answer<asound.CtlElemList>(proc, asound.CtlIoctl.ElementList);
 		assert.deepEqual([list.space, list.used, list.count, list.pids], [4, 0, 0, 64]);
 
 		assert.equal(await syscall(proc, 'read', fd, 100, -1), -Errno.EBADFD);
-		await ioctl(proc, fd, asound.SndControlIoctl.SubscribeEvents, 1);
+		await ioctl(proc, fd, asound.CtlIoctl.SubscribeEvents, 1);
 		const reading = syscall(proc, 'read', fd, 100, -1);
 		midi.unplug(input);
 		assert.equal(await reading, -Errno.ENODEV);
-		assert.equal(await ioctl(proc, fd, asound.SndControlIoctl.ProtocolVersion), -Errno.ENODEV);
+		assert.equal(await ioctl(proc, fd, asound.CtlIoctl.ProtocolVersion), -Errno.ENODEV);
 		proc.exit();
 	});
 
@@ -469,16 +469,16 @@ suite('Instruments', () => {
 		const proc = make_process();
 		const fd = await open(proc, O_WRONLY);
 		await write(proc, fd, 0x90, 1);
-		assert.equal(await ioctl(proc, fd, asound.SndRawmidiIoctl.Drop, 0), 0);
+		assert.equal(await ioctl(proc, fd, asound.RawmidiIoctl.Drop, 0), 0);
 		assert.equal(output.cleared, 1);
 		await write(proc, fd, 2, 0x90, 3, 4);
 		assert.deepEqual(output.sent, [[0x90, 3, 4]]);
-		assert.equal(await ioctl(proc, fd, asound.SndRawmidiIoctl.Drain, 0), 0);
+		assert.equal(await ioctl(proc, fd, asound.RawmidiIoctl.Drain, 0), 0);
 		assert.equal(output.cleared, 1);
-		assert.equal(await ioctl(proc, fd, asound.SndRawmidiIoctl.Drain, 1), -Errno.EINVAL);
-		assert.equal(await ioctl(proc, fd, asound.SndRawmidiIoctl.Drop, 1), -Errno.EINVAL);
+		assert.equal(await ioctl(proc, fd, asound.RawmidiIoctl.Drain, 1), -Errno.EINVAL);
+		assert.equal(await ioctl(proc, fd, asound.RawmidiIoctl.Drop, 1), -Errno.EINVAL);
 
-		await ioctl(proc, fd, asound.SndRawmidiIoctl.Parameters, { stream: 0, buffer_size: 64, avail_min: 1, no_active_sensing: 0 });
+		await ioctl(proc, fd, asound.RawmidiIoctl.Parameters, { stream: 0, buffer_size: 64, avail_min: 1, no_active_sensing: 0 });
 		await syscall(proc, 'close', fd);
 		assert.deepEqual(output.sent.at(-1), [0xfe]);
 		proc.exit();
@@ -495,9 +495,9 @@ suite('Instruments', () => {
 		assert.deepEqual(await read(proc, fd), [1, 0xf7]);
 
 		const params = { stream: 1, buffer_size: 32, avail_min: 4, mode: 0 };
-		assert.equal(await ioctl(proc, fd, asound.SndRawmidiIoctl.Parameters, { ...params, buffer_size: 31 }), -Errno.EINVAL);
-		assert.equal(await ioctl(proc, fd, asound.SndRawmidiIoctl.Parameters, { ...params, avail_min: 33 }), -Errno.EINVAL);
-		assert.equal(await ioctl(proc, fd, asound.SndRawmidiIoctl.Parameters, params), 0);
+		assert.equal(await ioctl(proc, fd, asound.RawmidiIoctl.Parameters, { ...params, buffer_size: 31 }), -Errno.EINVAL);
+		assert.equal(await ioctl(proc, fd, asound.RawmidiIoctl.Parameters, { ...params, avail_min: 33 }), -Errno.EINVAL);
+		assert.equal(await ioctl(proc, fd, asound.RawmidiIoctl.Parameters, params), 0);
 
 		assert.equal(await syscall(proc, 'poll', [{ fd, events: EPOLLIN }], 0), 0);
 		midi.play(input, 0xc0, 1);
@@ -506,11 +506,11 @@ suite('Instruments', () => {
 		assert.equal(await syscall(proc, 'poll', [{ fd, events: EPOLLIN }], 0), 1);
 
 		for (const xruns of [3, 0]) {
-			assert.equal(await ioctl(proc, fd, asound.SndRawmidiIoctl.Status, { stream: 1 }), 0);
-			const status = answer<asound.SndRawmidiStatus>(proc, asound.SndRawmidiIoctl.Status);
+			assert.equal(await ioctl(proc, fd, asound.RawmidiIoctl.Status, { stream: 1 }), 0);
+			const status = answer<asound.RawmidiStatus>(proc, asound.RawmidiIoctl.Status);
 			assert.deepEqual([status.stream, status.avail, status.xruns], [1, 32, xruns]);
 		}
-		assert.equal(await ioctl(proc, fd, asound.SndRawmidiIoctl.Status, { stream: 0 }), -Errno.EINVAL);
+		assert.equal(await ioctl(proc, fd, asound.RawmidiIoctl.Status, { stream: 0 }), -Errno.EINVAL);
 		assert.equal((await read(proc, fd)).length, 32);
 		proc.exit();
 	});
@@ -519,12 +519,12 @@ suite('Instruments', () => {
 		const proc = make_process();
 		const fd = await open(proc, O_RDONLY);
 		const params = { stream: 1, buffer_size: 64, avail_min: 1, mode: 1 | (1 << 3) };
-		await ioctl(proc, fd, asound.SndRawmidiIoctl.UserProtocolVersion, asound.SNDRV_RAWMIDI_VERSION);
-		assert.equal(await ioctl(proc, fd, asound.SndRawmidiIoctl.Parameters, params), 0);
+		await ioctl(proc, fd, asound.RawmidiIoctl.UserProtocolVersion, asound.RAWMIDI_VERSION);
+		assert.equal(await ioctl(proc, fd, asound.RawmidiIoctl.Parameters, params), 0);
 		const reading = read(proc, fd);
 		await setImmediate();
 		midi.play(input, 0x90, 1, 2);
-		const frame = new asound.SndRawmidiFramingTstamp(new Uint8Array(await reading).buffer);
+		const frame = new asound.RawmidiFramingTstamp(new Uint8Array(await reading).buffer);
 		assert.deepEqual([frame.frame_type, frame.length, ...frame.data.subarray(0, 4)], [0, 3, 0x90, 1, 2, 0]);
 		assert.ok(Math.abs(Number(frame.tv_sec) - Date.now() / 1000) < 5);
 		proc.exit();
@@ -554,7 +554,7 @@ suite('Instruments', () => {
 		assert.ok(one >= 0 && two >= 0);
 		assert.equal(await open(second, O_WRONLY | O_NONBLOCK), -Errno.EBUSY);
 		const params = { stream: 0, buffer_size: 64, avail_min: 1, no_active_sensing: 1 };
-		assert.equal(await ioctl(first, one, asound.SndRawmidiIoctl.Parameters, params), -Errno.EBUSY);
+		assert.equal(await ioctl(first, one, asound.RawmidiIoctl.Parameters, params), -Errno.EBUSY);
 		assert.equal(await syscall(first, 'write', one, new Uint8Array(5000), -1), -Errno.EIO);
 		await write(first, one, 0x90, 1, 2);
 		await syscall(first, 'close', one);
@@ -593,7 +593,7 @@ suite('Instruments', () => {
 		assert.equal(await syscall(proc, 'poll', [{ fd, events: 0 }], 0), 1);
 		assert.equal(new Uint16Array(region_of(proc).buffer)[0], EPOLLERR | EPOLLHUP);
 		assert.equal(await write(proc, fd, 0x90, 1, 2), -Errno.ENODEV);
-		assert.equal(await ioctl(proc, fd, asound.SndRawmidiIoctl.ProtocolVersion), -Errno.ENODEV);
+		assert.equal(await ioctl(proc, fd, asound.RawmidiIoctl.ProtocolVersion), -Errno.ENODEV);
 
 		midi.plug('input', 'Acme Keys 49');
 		await setTimeout(20);
@@ -692,16 +692,16 @@ suite('A driver that plays slowly', () => {
 	test('writes wait for room and closing waits for the rest', async () => {
 		const proc = make_process();
 		const fd = await open(proc, O_WRONLY);
-		await ioctl(proc, fd, asound.SndRawmidiIoctl.Parameters, { stream: 0, buffer_size: 32, avail_min: 1, no_active_sensing: 1 });
+		await ioctl(proc, fd, asound.RawmidiIoctl.Parameters, { stream: 0, buffer_size: 32, avail_min: 1, no_active_sensing: 1 });
 		assert.equal(await syscall(proc, 'write', fd, new Uint8Array(40), -1), 32);
 		const writing = write(proc, fd, 1);
 		await setImmediate();
 
-		const [substream] = rawmidi.streams[asound.SndRawmidiStream.Output];
+		const [substream] = rawmidi.streams[asound.RawmidiStream.Output];
 		substream.transmit_ack(20);
 		assert.equal(await writing, 1);
-		await ioctl(proc, fd, asound.SndRawmidiIoctl.Status, { stream: 0 });
-		assert.equal(answer<asound.SndRawmidiStatus>(proc, asound.SndRawmidiIoctl.Status).avail, 19);
+		await ioctl(proc, fd, asound.RawmidiIoctl.Status, { stream: 0 });
+		assert.equal(answer<asound.RawmidiStatus>(proc, asound.RawmidiIoctl.Status).avail, 19);
 
 		const closing = syscall(proc, 'close', fd);
 		await setImmediate();
@@ -718,7 +718,7 @@ suite('A driver that plays slowly', () => {
 		const proc = make_process();
 		const fd = await open(proc, O_WRONLY);
 		await write(proc, fd, 1, 2, 3);
-		assert.equal(await ioctl(proc, fd, asound.SndRawmidiIoctl.Drain, 0), -Errno.EIO);
+		assert.equal(await ioctl(proc, fd, asound.RawmidiIoctl.Drain, 0), -Errno.EIO);
 		proc.exit();
 	});
 

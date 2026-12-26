@@ -1,22 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { StructValue } from '@zenfs/linux/uapi/ioctl';
-import type {
-	DrmWebgpuCreateRequest,
-	DrmWebgpuDestroy,
-	DrmWebgpuMmapOffset,
-	DrmWebgpuQuery,
-	DrmWebgpuSubmitRequest,
-} from '@zenfs/linux/uapi/webgpu_drm';
-import {
-	DrmWebgpuCommand,
-	DrmWebgpuError,
-	DrmWebgpuInfo,
-	DrmWebgpuLimits,
-	GpuCreateFlag,
-	GpuFeature,
-	GpuObjectType,
-	GpuQuery,
-} from '@zenfs/linux/uapi/webgpu_drm';
+import * as webgpu from '@zenfs/linux/uapi/webgpu_drm';
 import { withErrno } from 'kerium';
 import { Device } from '../../../../device.js';
 import { Module } from '../../../../module.js';
@@ -116,7 +100,7 @@ const bytes_of = <T extends object>(Struct: { new (): T; readonly size: number }
 
 function show_info({ info }: GpuContext): Uint8Array {
 	const { vendor, architecture, device, description, subgroupMinSize = 0, subgroupMaxSize = 0, isFallbackAdapter } = info;
-	return bytes_of(DrmWebgpuInfo, {
+	return bytes_of(webgpu.Info, {
 		...{ vendor, architecture, device, description },
 		subgroup_min_size: subgroupMinSize,
 		subgroup_max_size: subgroupMaxSize,
@@ -125,44 +109,44 @@ function show_info({ info }: GpuContext): Uint8Array {
 }
 
 function show_features({ device }: GpuContext): Uint8Array {
-	const features = [...device.features].flatMap(name => GpuFeature[name as keyof typeof GpuFeature] ?? []);
+	const features = [...device.features].flatMap(name => webgpu.Feature[name as keyof typeof webgpu.Feature] ?? []);
 	return new Uint8Array(new Uint32Array(features.sort((a, b) => a - b)).buffer);
 }
 
 function show_limits({ device }: GpuContext): Uint8Array {
-	const limits = new DrmWebgpuLimits();
+	const limits = new webgpu.Limits();
 	for (const name of limit_names) {
 		const limit = device.limits[name] ?? 0;
 		Object.assign(limits, { [name]: typeof limits[name] == 'bigint' ? BigInt(limit) : limit });
 	}
-	return bytes_of(DrmWebgpuLimits, limits);
+	return bytes_of(webgpu.Limits, limits);
 }
 
-function query(file: File, request: StructValue<DrmWebgpuQuery>, context: DrmIoctlContext): unknown {
+function query(file: File, request: StructValue<webgpu.QueryArgs>, context: DrmIoctlContext): unknown {
 	const answer = (data: Uint8Array): object => ({ ...request, size: data.byteLength, data });
 
-	switch (request.query as GpuQuery) {
-		case GpuQuery.Info:
+	switch (request.query as webgpu.QuerySubject) {
+		case webgpu.QuerySubject.Info:
 			return with_context(file, context, gpu => answer(show_info(gpu)));
-		case GpuQuery.Features:
+		case webgpu.QuerySubject.Features:
 			return with_context(file, context, gpu => answer(show_features(gpu)));
-		case GpuQuery.Limits:
+		case webgpu.QuerySubject.Limits:
 			return with_context(file, context, gpu => answer(show_limits(gpu)));
-		case GpuQuery.Error:
-			if (request.size) return answer(bytes_of(DrmWebgpuError, file.driver_data.take_error()));
-			return { ...request, size: DrmWebgpuError.size, data: undefined };
+		case webgpu.QuerySubject.Error:
+			if (request.size) return answer(bytes_of(webgpu.Error, file.driver_data.take_error()));
+			return { ...request, size: webgpu.Error.size, data: undefined };
 	}
 
 	throw withErrno('EINVAL');
 }
 
 /** Make an object, and wait to find out whether the browser could unless the program doesn't want to */
-function create(file: File, request: DrmWebgpuCreateRequest, context: DrmIoctlContext): unknown {
+function create(file: File, request: webgpu.CreateRequest, context: DrmIoctlContext): unknown {
 	const { type, flags, data, struct_size, pad } = request;
 	const { driver_data: gpu_file } = file;
-	if (pad || flags & ~GpuCreateFlag.Async || !(type in GpuObjectType)) throw withErrno('EINVAL');
+	if (pad || flags & ~webgpu.CreateFlag.Async || !(type in webgpu.ObjectType)) throw withErrno('EINVAL');
 	if (!data) throw withErrno('EFAULT');
-	if (context.nowait && !(flags & GpuCreateFlag.Async)) throw withErrno('ENOTSUP');
+	if (context.nowait && !(flags & webgpu.CreateFlag.Async)) throw withErrno('ENOTSUP');
 
 	const install = (object: ReturnType<typeof create_object>): object => {
 		if (!(object instanceof GemObject)) return { ...request, handle: gpu_file.objects.allocate(object) };
@@ -181,7 +165,7 @@ function create(file: File, request: DrmWebgpuCreateRequest, context: DrmIoctlCo
 			return failed;
 		});
 
-		if (flags & GpuCreateFlag.Async && result) {
+		if (flags & webgpu.CreateFlag.Async && result) {
 			finish_later(failing, 'webgpu');
 			return install(result);
 		}
@@ -194,7 +178,7 @@ function create(file: File, request: DrmWebgpuCreateRequest, context: DrmIoctlCo
 	});
 }
 
-function destroy({ driver_data: { objects } }: File, { handle, pad }: StructValue<DrmWebgpuDestroy>): void {
+function destroy({ driver_data: { objects } }: File, { handle, pad }: StructValue<webgpu.DestroyArgs>): void {
 	if (pad) throw withErrno('EINVAL');
 	const object = objects.get(handle);
 	if (!object) throw withErrno('ENOENT');
@@ -202,21 +186,21 @@ function destroy({ driver_data: { objects } }: File, { handle, pad }: StructValu
 	object.unref();
 }
 
-function get_mmap_offset(file: File, request: StructValue<DrmWebgpuMmapOffset>): object {
+function get_mmap_offset(file: File, request: StructValue<webgpu.MmapOffsetArgs>): object {
 	if (request.pad) throw withErrno('EINVAL');
 	return { ...request, offset: BigInt(drm_gem_object_lookup(file, request.handle).mmap_offset()) };
 }
 
 const flags = DrmIoctlFlag.RenderAllow;
 
-const webgpu_ioctls: Record<DrmWebgpuCommand, DrmIoctl> = {
-	[DrmWebgpuCommand.Query]: { flags, run: query },
-	[DrmWebgpuCommand.Create]: { flags, run: create },
-	[DrmWebgpuCommand.Destroy]: { flags, run: destroy },
-	[DrmWebgpuCommand.MmapOffset]: { flags, run: get_mmap_offset },
-	[DrmWebgpuCommand.Submit]: {
+const webgpu_ioctls: Record<webgpu.Ioctl, DrmIoctl> = {
+	[webgpu.Ioctl.Query]: { flags, run: query },
+	[webgpu.Ioctl.Create]: { flags, run: create },
+	[webgpu.Ioctl.Destroy]: { flags, run: destroy },
+	[webgpu.Ioctl.MmapOffset]: { flags, run: get_mmap_offset },
+	[webgpu.Ioctl.Submit]: {
 		flags,
-		run: (file: File, request: DrmWebgpuSubmitRequest, context) => with_context(file, context, gpu => submit(file, gpu, request)),
+		run: (file: File, request: webgpu.SubmitRequest, context) => with_context(file, context, gpu => submit(file, gpu, request)),
 	},
 };
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { SndPcmFormat, SndPcmStream } from '@zenfs/linux/uapi/asound';
+import * as asound from '@zenfs/linux/uapi/asound';
 import { withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import { finish_later } from '../../wait.js';
@@ -9,13 +9,13 @@ import { pcm_worklet } from './entry.js';
 import type { PcmControl, PcmProcessorOptions, PcmTransport, SampleType } from './pcm_worklet.js';
 
 /** The formats that the audio thread can convert */
-export const sample_types: Partial<Record<SndPcmFormat, SampleType>> = {
-	[SndPcmFormat.U8]: 'uint8',
-	[SndPcmFormat.S16_LE]: 'int16',
-	[SndPcmFormat.S24_LE]: 'int24',
-	[SndPcmFormat.S24_3LE]: 'packed24',
-	[SndPcmFormat.S32_LE]: 'int32',
-	[SndPcmFormat.FLOAT_LE]: 'float32',
+export const sample_types: Partial<Record<asound.PcmFormat, SampleType>> = {
+	[asound.PcmFormat.U8]: 'uint8',
+	[asound.PcmFormat.S16_LE]: 'int16',
+	[asound.PcmFormat.S24_LE]: 'int24',
+	[asound.PcmFormat.S24_3LE]: 'packed24',
+	[asound.PcmFormat.S32_LE]: 'int32',
+	[asound.PcmFormat.FLOAT_LE]: 'float32',
 };
 
 /** Which channel of ALSA each channel of the Web Audio API is, when they aren't in the same order */
@@ -59,7 +59,7 @@ export class AudioTransport {
 	) {}
 
 	protected get capture(): boolean {
-		return this.substream.stream == SndPcmStream.Capture;
+		return this.substream.stream == asound.PcmStream.Capture;
 	}
 
 	/** Set up everything for the configuration that the substream has. This asks for the microphone when it is for one. */

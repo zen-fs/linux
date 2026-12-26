@@ -10,14 +10,14 @@ import { cstring, long, ulong } from './abi.js';
 import type { GuestMemory, IoctlCodec } from './ioctl.js';
 import { _IO, _IOR, _IOW, _IOWR, bytes_codec, define_ioctl, int32_codec, struct_codec } from './ioctl.js';
 
-export const SNDRV_PROTOCOL_VERSION = (major: number, minor: number, subminor: number): number => (major << 16) | (minor << 8) | subminor;
+export const PROTOCOL_VERSION = (major: number, minor: number, subminor: number): number => (major << 16) | (minor << 8) | subminor;
 
-export const SNDRV_CTL_VERSION = SNDRV_PROTOCOL_VERSION(2, 0, 10),
-	SNDRV_PCM_VERSION = SNDRV_PROTOCOL_VERSION(2, 0, 18),
-	SNDRV_RAWMIDI_VERSION = SNDRV_PROTOCOL_VERSION(2, 0, 5);
+export const CTL_VERSION = PROTOCOL_VERSION(2, 0, 10),
+	PCM_VERSION = PROTOCOL_VERSION(2, 0, 18),
+	RAWMIDI_VERSION = PROTOCOL_VERSION(2, 0, 5);
 
 /** `struct snd_ctl_card_info` */
-export class SndCtlCardInfo extends struct('snd_ctl_card_info', {
+export class CtlCardInfo extends struct('snd_ctl_card_info', {
 	card: t.int32,
 	pad: t.int32,
 	id: cstring(16),
@@ -29,21 +29,21 @@ export class SndCtlCardInfo extends struct('snd_ctl_card_info', {
 	components: cstring(128),
 }) {}
 
-/** What a program can ask for more of than there is room for in {@link SndCtlCardInfo}, i.e. `SND_CTL_CARD_BTYPE_*` */
-export enum SndCtlCardBytesType {
+/** What a program can ask for more of than there is room for in {@link CtlCardInfo}, i.e. `SND_CTL_CARD_BTYPE_*` */
+export enum CtlCardBytesType {
 	Components = 1,
 }
 
 /** `struct snd_ctl_card_bytes` */
-export class SndCtlCardBytes extends struct('snd_ctl_card_bytes', {
-	type: t.uint32.$type<SndCtlCardBytesType>(),
+export class CtlCardBytes extends struct('snd_ctl_card_bytes', {
+	type: t.uint32.$type<CtlCardBytesType>(),
 	data_allocated: t.uint32,
 	data_len: t.uint32,
 	reserved: t.uint32,
 	data: ulong,
 }) {}
 
-export enum SndCtlElemType {
+export enum CtlElemType {
 	None = 0,
 	Boolean = 1,
 	Integer = 2,
@@ -54,7 +54,7 @@ export enum SndCtlElemType {
 }
 
 /** What an element is part of */
-export enum SndCtlElemIface {
+export enum CtlElemIface {
 	Card = 0,
 	Hwdep = 1,
 	Mixer = 2,
@@ -64,7 +64,7 @@ export enum SndCtlElemIface {
 	Sequencer = 6,
 }
 
-export enum SndCtlElemAccess {
+export enum CtlElemAccess {
 	Read = 1 << 0,
 	Write = 1 << 1,
 	Volatile = 1 << 2,
@@ -79,10 +79,10 @@ export enum SndCtlElemAccess {
 }
 
 /** `struct snd_ctl_elem_id` */
-export class SndCtlElemId extends struct('snd_ctl_elem_id', {
+export class CtlElemId extends struct('snd_ctl_elem_id', {
 	/** 0 when the rest says which element it is */
 	numid: t.uint32,
-	iface: t.int32.$type<SndCtlElemIface>(),
+	iface: t.int32.$type<CtlElemIface>(),
 	device: t.uint32,
 	subdevice: t.uint32,
 	name: cstring(44),
@@ -90,9 +90,9 @@ export class SndCtlElemId extends struct('snd_ctl_elem_id', {
 }) {}
 
 /** `struct snd_ctl_elem_info` */
-export class SndCtlElemInfo extends struct('snd_ctl_elem_info', {
-	id: SndCtlElemId,
-	type: t.int32.$type<SndCtlElemType>(),
+export class CtlElemInfo extends struct('snd_ctl_elem_info', {
+	id: CtlElemId,
+	type: t.int32.$type<CtlElemType>(),
 	access: t.uint32,
 	/** How many values it has */
 	count: t.uint32,
@@ -105,18 +105,18 @@ export class SndCtlElemInfo extends struct('snd_ctl_elem_info', {
 }) {}
 
 /** `struct snd_ctl_elem_value` */
-export class SndCtlElemValue extends struct('snd_ctl_elem_value', {
-	id: SndCtlElemId,
+export class CtlElemValue extends struct('snd_ctl_elem_value', {
+	id: CtlElemId,
 	indirect: t.uint32,
 	value: union('snd_ctl_elem_value.value', { integer: long(128), bytes: t.uint8(512) }),
 	reserved: t.uint8(128).align(1),
 }) {}
 
 /** `struct snd_ctl_tlv`, which the data follows */
-export class SndCtlTlv extends struct('snd_ctl_tlv', { numid: t.uint32, length: t.uint32 }) {}
+export class CtlTlv extends struct('snd_ctl_tlv', { numid: t.uint32, length: t.uint32 }) {}
 
 /** What the first word of an element's extra data says it is */
-export enum SndCtlTlvType {
+export enum CtlTlvType {
 	/** The lowest volume and the size of a step, in hundredths of a decibel */
 	DbScale = 1,
 }
@@ -125,7 +125,7 @@ export enum SndCtlTlvType {
 export const TLV_DB_SCALE_MUTE = 0x10000;
 
 /** What happened to an element, i.e. `SNDRV_CTL_EVENT_MASK_*` */
-export enum SndCtlEventMask {
+export enum CtlEventMask {
 	Value = 1 << 0,
 	Info = 1 << 1,
 	Add = 1 << 2,
@@ -133,10 +133,10 @@ export enum SndCtlEventMask {
 }
 
 /** `struct snd_ctl_event`, what reading a control device gives. The only type is `SNDRV_CTL_EVENT_ELEM`. */
-export class SndCtlEvent extends struct('snd_ctl_event', { type: t.int32, mask: t.uint32, id: SndCtlElemId }) {}
+export class CtlEvent extends struct('snd_ctl_event', { type: t.int32, mask: t.uint32, id: CtlElemId }) {}
 
 /** `struct snd_ctl_elem_list` */
-export class SndCtlElemList extends struct('snd_ctl_elem_list', {
+export class CtlElemList extends struct('snd_ctl_elem_list', {
 	offset: t.uint32,
 	space: t.uint32,
 	used: t.uint32,
@@ -145,15 +145,15 @@ export class SndCtlElemList extends struct('snd_ctl_elem_list', {
 	reserved: t.uint8(50).align(1),
 }) {}
 
-/** `SNDRV_CTL_POWER_D0`, the only power state */
-export const SNDRV_CTL_POWER_D0 = 0;
+/** `CTL_POWER_D0`, the only power state */
+export const CTL_POWER_D0 = 0;
 
-export enum SndPcmStream {
+export enum PcmStream {
 	Playback = 0,
 	Capture = 1,
 }
 
-export enum SndPcmClass {
+export enum PcmClass {
 	Generic = 0,
 	Multi = 1,
 	Modem = 2,
@@ -161,7 +161,7 @@ export enum SndPcmClass {
 }
 
 /** How the samples are laid out, and how a program gets to them */
-export enum SndPcmAccess {
+export enum PcmAccess {
 	MMAP_INTERLEAVED = 0,
 	MMAP_NONINTERLEAVED = 1,
 	MMAP_COMPLEX = 2,
@@ -169,7 +169,7 @@ export enum SndPcmAccess {
 	RW_NONINTERLEAVED = 4,
 }
 
-export enum SndPcmFormat {
+export enum PcmFormat {
 	S8 = 0,
 	U8 = 1,
 	S16_LE = 2,
@@ -224,7 +224,7 @@ export enum SndPcmFormat {
 	DSD_U32_BE = 52,
 }
 
-export enum SndPcmSubformat {
+export enum PcmSubformat {
 	STD = 0,
 	MSBITS_MAX = 1,
 	MSBITS_20 = 2,
@@ -232,7 +232,7 @@ export enum SndPcmSubformat {
 }
 
 /** What a PCM device can do */
-export enum SndPcmInfoFlag {
+export enum PcmInfoFlag {
 	Mmap = 0x1,
 	MmapValid = 0x2,
 	Batch = 0x10,
@@ -243,11 +243,11 @@ export enum SndPcmInfoFlag {
 	BlockTransfer = 0x10000,
 	Resume = 0x40000,
 	Pause = 0x80000,
-	/** The pointers can't be mapped, so programs have to use `SndPcmIoctl.SyncPtr` */
+	/** The pointers can't be mapped, so programs have to use `PcmIoctl.SyncPtr` */
 	ExplicitSync = 0x10000000,
 }
 
-export enum SndPcmState {
+export enum PcmState {
 	OPEN = 0,
 	SETUP = 1,
 	PREPARED = 2,
@@ -260,7 +260,7 @@ export enum SndPcmState {
 }
 
 /** What part of a PCM device to map */
-export enum SndPcmMmapOffset {
+export enum PcmMmapOffset {
 	Data = 0,
 	StatusOld = 0x80000000,
 	ControlOld = 0x81000000,
@@ -269,15 +269,15 @@ export enum SndPcmMmapOffset {
 }
 
 /** `struct snd_pcm_info` */
-export class SndPcmInfo extends struct('snd_pcm_info', {
+export class PcmInfo extends struct('snd_pcm_info', {
 	device: t.uint32,
 	subdevice: t.uint32,
-	stream: t.int32.$type<SndPcmStream>(),
+	stream: t.int32.$type<PcmStream>(),
 	card: t.int32,
 	id: cstring(64),
 	name: cstring(80),
 	subname: cstring(32),
-	dev_class: t.int32.$type<SndPcmClass>(),
+	dev_class: t.int32.$type<PcmClass>(),
 	dev_subclass: t.int32,
 	subdevices_count: t.uint32,
 	subdevices_avail: t.uint32,
@@ -286,7 +286,7 @@ export class SndPcmInfo extends struct('snd_pcm_info', {
 }) {}
 
 /** The parameters of the hardware. Those up to `Subformat` are masks, and the rest are intervals. */
-export enum SndPcmHwParam {
+export enum PcmHwParam {
 	Access = 0,
 	Format = 1,
 	Subformat = 2,
@@ -311,10 +311,10 @@ export enum SndPcmHwParam {
 }
 
 /** How many words are in a `struct snd_mask` */
-export const sndMaskWords = 8;
+export const mask_words = 8;
 
 /** What is special about a `struct snd_interval` */
-export enum SndIntervalFlag {
+export enum IntervalFlag {
 	/** The minimum isn't part of it */
 	OpenMin = 1 << 0,
 	/** The maximum isn't part of it */
@@ -324,12 +324,12 @@ export enum SndIntervalFlag {
 }
 
 /** `struct snd_pcm_hw_params` */
-export class SndPcmHwParams extends struct('snd_pcm_hw_params', {
+export class PcmHwParams extends struct('snd_pcm_hw_params', {
 	flags: t.uint32,
 	/** 3 of `struct snd_mask` */
-	masks: t.uint32(3 * sndMaskWords),
-	mres: t.uint32(5 * sndMaskWords),
-	/** 12 of `struct snd_interval`, with a minimum, a maximum and a {@link SndIntervalFlag} each */
+	masks: t.uint32(3 * mask_words),
+	mres: t.uint32(5 * mask_words),
+	/** 12 of `struct snd_interval`, with a minimum, a maximum and a {@link IntervalFlag} each */
 	intervals: t.uint32(12 * 3),
 	ires: t.uint32(9 * 3),
 	rmask: t.uint32,
@@ -344,21 +344,21 @@ export class SndPcmHwParams extends struct('snd_pcm_hw_params', {
 }) {}
 
 /** Whether to keep track of when things happened */
-export enum SndPcmTstampMode {
+export enum PcmTstampMode {
 	NONE = 0,
 	ENABLE = 1,
 }
 
 /** The clock that timestamps are from */
-export enum SndPcmTstampType {
+export enum PcmTstampType {
 	GetTimeOfDay = 0,
 	Monotonic = 1,
 	MonotonicRaw = 2,
 }
 
 /** `struct snd_pcm_sw_params` */
-export class SndPcmSwParams extends struct('snd_pcm_sw_params', {
-	tstamp_mode: t.int32.$type<SndPcmTstampMode>(),
+export class PcmSwParams extends struct('snd_pcm_sw_params', {
+	tstamp_mode: t.int32.$type<PcmTstampMode>(),
 	period_step: t.uint32,
 	sleep_min: t.uint32,
 	avail_min: ulong,
@@ -369,12 +369,12 @@ export class SndPcmSwParams extends struct('snd_pcm_sw_params', {
 	silence_size: ulong,
 	boundary: ulong,
 	proto: t.uint32,
-	tstamp_type: t.uint32.$type<SndPcmTstampType>(),
+	tstamp_type: t.uint32.$type<PcmTstampType>(),
 	reserved: t.uint8(56).align(1),
 }) {}
 
 /** `struct snd_pcm_channel_info` */
-export class SndPcmChannelInfo extends struct('snd_pcm_channel_info', {
+export class PcmChannelInfo extends struct('snd_pcm_channel_info', {
 	channel: t.uint32,
 	/** What to map, in bytes */
 	offset: long,
@@ -385,14 +385,14 @@ export class SndPcmChannelInfo extends struct('snd_pcm_channel_info', {
 }) {}
 
 /** What `audio_tstamp` is, i.e. `SNDRV_PCM_AUDIO_TSTAMP_TYPE_*` */
-export enum SndPcmAudioTstampType {
+export enum PcmAudioTstampType {
 	Compat = 0,
 	Default = 1,
 }
 
 /** `struct snd_pcm_status` */
-export class SndPcmStatus extends struct('snd_pcm_status', {
-	state: t.int32.$type<SndPcmState>(),
+export class PcmStatus extends struct('snd_pcm_status', {
+	state: t.int32.$type<PcmState>(),
 	trigger_tstamp_sec: long,
 	trigger_tstamp_nsec: long,
 	tstamp_sec: long,
@@ -403,7 +403,7 @@ export class SndPcmStatus extends struct('snd_pcm_status', {
 	avail: ulong,
 	avail_max: ulong,
 	overrange: ulong,
-	suspended_state: t.int32.$type<SndPcmState>(),
+	suspended_state: t.int32.$type<PcmState>(),
 	audio_tstamp_data: t.uint32,
 	audio_tstamp_sec: long,
 	audio_tstamp_nsec: long,
@@ -413,8 +413,8 @@ export class SndPcmStatus extends struct('snd_pcm_status', {
 	reserved: t.uint8(20).align(1),
 }) {}
 
-/** What {@link SndPcmSyncPtr} is for. Without `Appl` or `AvailMin`, those are set instead of read. */
-export enum SndPcmSyncPtrFlag {
+/** What {@link PcmSyncPtr} is for. Without `Appl` or `AvailMin`, those are set instead of read. */
+export enum PcmSyncPtrFlag {
 	/** Find out where the hardware is first */
 	Hwsync = 1 << 0,
 	Appl = 1 << 1,
@@ -422,13 +422,13 @@ export enum SndPcmSyncPtrFlag {
 }
 
 /** `struct snd_pcm_sync_ptr`, with a `struct snd_pcm_mmap_status` and a `struct snd_pcm_mmap_control` in it */
-export class SndPcmSyncPtr extends struct('snd_pcm_sync_ptr', {
+export class PcmSyncPtr extends struct('snd_pcm_sync_ptr', {
 	flags: t.uint32,
-	state: t.int32.align(8).$type<SndPcmState>(),
+	state: t.int32.align(8).$type<PcmState>(),
 	hw_ptr: ulong,
 	tstamp_sec: long,
 	tstamp_nsec: long,
-	suspended_state: t.int32.$type<SndPcmState>(),
+	suspended_state: t.int32.$type<PcmState>(),
 	audio_tstamp_sec: long,
 	audio_tstamp_nsec: long,
 	__status_pad: t.uint8(8).align(1),
@@ -438,39 +438,39 @@ export class SndPcmSyncPtr extends struct('snd_pcm_sync_ptr', {
 }) {}
 
 /** `struct snd_xferi` and `struct snd_xfern`, which only differ in what the pointer is to */
-export class SndXfer extends struct('snd_xfer', { result: long, buf: t.uint32, frames: ulong }) {}
+export class Xfer extends struct('snd_xfer', { result: long, buf: t.uint32, frames: ulong }) {}
 
-/** What `SndPcmIoctl.WriteiFrames` and `SndPcmIoctl.ReadiFrames` take */
-export interface SndPcmTransfer {
+/** What `PcmIoctl.WriteiFrames` and `PcmIoctl.ReadiFrames` take */
+export interface PcmTransfer {
 	frames: number;
 	/** What to write, or where to read to. This can be longer than it has to be. Writing nothing writes silence. */
 	data?: Uint8Array;
 }
 
-/** What `SndPcmIoctl.WritenFrames` and `SndPcmIoctl.ReadnFrames` take */
-export interface SndPcmChannelTransfer {
+/** What `PcmIoctl.WritenFrames` and `PcmIoctl.ReadnFrames` take */
+export interface PcmChannelTransfer {
 	frames: number;
-	/** The same as {@link SndPcmTransfer.data} for each channel. There can be more of these than there are channels. */
+	/** The same as {@link PcmTransfer.data} for each channel. There can be more of these than there are channels. */
 	channels: readonly (Uint8Array | undefined)[];
 }
 
-export enum SndRawmidiStream {
+export enum RawmidiStream {
 	Output = 0,
 	Input = 1,
 }
 
 /** What a raw MIDI device can do */
-export enum SndRawmidiInfoFlag {
+export enum RawmidiInfoFlag {
 	Output = 0x01,
 	Input = 0x02,
 	Duplex = 0x04,
 }
 
 /** `struct snd_rawmidi_info` */
-export class SndRawmidiInfo extends struct('snd_rawmidi_info', {
+export class RawmidiInfo extends struct('snd_rawmidi_info', {
 	device: t.uint32,
 	subdevice: t.uint32,
-	stream: t.int32.$type<SndRawmidiStream>(),
+	stream: t.int32.$type<RawmidiStream>(),
 	card: t.int32,
 	flags: t.uint32,
 	id: cstring(64),
@@ -483,38 +483,38 @@ export class SndRawmidiInfo extends struct('snd_rawmidi_info', {
 }) {}
 
 /** How input is framed */
-export enum SndRawmidiFraming {
+export enum RawmidiFraming {
 	None = 0 << 0,
 	Timestamp = 1 << 0,
 }
 
 /** The clock that timestamps are from */
-export enum SndRawmidiClock {
+export enum RawmidiClock {
 	None = 0 << 3,
 	RealTime = 1 << 3,
 	Monotonic = 2 << 3,
 	MonotonicRaw = 3 << 3,
 }
 
-export const SNDRV_RAWMIDI_MODE_FRAMING_MASK = 7 << 0,
-	SNDRV_RAWMIDI_MODE_CLOCK_MASK = 7 << 3;
+export const RAWMIDI_MODE_FRAMING_MASK = 7 << 0,
+	RAWMIDI_MODE_CLOCK_MASK = 7 << 3;
 
-export const SNDRV_RAWMIDI_FRAMING_DATA_LENGTH = 16;
+export const RAWMIDI_FRAMING_DATA_LENGTH = 16;
 
 /** `struct snd_rawmidi_framing_tstamp`, what a read gives when input is framed */
-export class SndRawmidiFramingTstamp extends struct('snd_rawmidi_framing_tstamp', {
+export class RawmidiFramingTstamp extends struct('snd_rawmidi_framing_tstamp', {
 	frame_type: t.uint8,
 	/** How many bytes of `data` are used */
 	length: t.uint8,
 	reserved: t.uint8(2).align(1),
 	tv_nsec: t.uint32,
 	tv_sec: t.uint64,
-	data: t.uint8(SNDRV_RAWMIDI_FRAMING_DATA_LENGTH).align(1),
+	data: t.uint8(RAWMIDI_FRAMING_DATA_LENGTH).align(1),
 }) {}
 
 /** `struct snd_rawmidi_params` */
-export class SndRawmidiParams extends struct('snd_rawmidi_params', {
-	stream: t.int32.$type<SndRawmidiStream>(),
+export class RawmidiParams extends struct('snd_rawmidi_params', {
+	stream: t.int32.$type<RawmidiStream>(),
 	buffer_size: t.uint32,
 	avail_min: t.uint32,
 	/** A bit field, of which only the lowest bit is used */
@@ -524,8 +524,8 @@ export class SndRawmidiParams extends struct('snd_rawmidi_params', {
 }) {}
 
 /** `struct snd_rawmidi_status` */
-export class SndRawmidiStatus extends struct('snd_rawmidi_status', {
-	stream: t.int32.$type<SndRawmidiStream>(),
+export class RawmidiStatus extends struct('snd_rawmidi_status', {
+	stream: t.int32.$type<RawmidiStream>(),
 	pad1: t.uint32,
 	tstamp_sec: long,
 	tstamp_nsec: long,
@@ -534,45 +534,48 @@ export class SndRawmidiStatus extends struct('snd_rawmidi_status', {
 	reserved: t.uint8(16).align(1),
 }) {}
 
+/** The sizes of structures that ioctls have the same names as */
+const sizes = { PcmInfo: PcmInfo.size, RawmidiInfo: RawmidiInfo.size };
+
 /** The ioctls of a control device */
-export enum SndControlIoctl {
+export enum CtlIoctl {
 	ProtocolVersion = _IOR('U', 0x00, 4),
-	CardInfo = _IOR('U', 0x01, SndCtlCardInfo.size),
-	CardBytes = _IOWR('U', 0x02, SndCtlCardBytes.size),
-	ElementList = _IOWR('U', 0x10, SndCtlElemList.size),
-	ElementInfo = _IOWR('U', 0x11, SndCtlElemInfo.size),
-	ElementRead = _IOWR('U', 0x12, SndCtlElemValue.size),
-	ElementWrite = _IOWR('U', 0x13, SndCtlElemValue.size),
-	ElementLock = _IOW('U', 0x14, SndCtlElemId.size),
-	ElementUnlock = _IOW('U', 0x15, SndCtlElemId.size),
+	CardInfo = _IOR('U', 0x01, CtlCardInfo.size),
+	CardBytes = _IOWR('U', 0x02, CtlCardBytes.size),
+	ElementList = _IOWR('U', 0x10, CtlElemList.size),
+	ElementInfo = _IOWR('U', 0x11, CtlElemInfo.size),
+	ElementRead = _IOWR('U', 0x12, CtlElemValue.size),
+	ElementWrite = _IOWR('U', 0x13, CtlElemValue.size),
+	ElementLock = _IOW('U', 0x14, CtlElemId.size),
+	ElementUnlock = _IOW('U', 0x15, CtlElemId.size),
 	SubscribeEvents = _IOWR('U', 0x16, 4),
-	TlvRead = _IOWR('U', 0x1a, SndCtlTlv.size),
+	TlvRead = _IOWR('U', 0x1a, CtlTlv.size),
 	PcmNextDevice = _IOR('U', 0x30, 4),
-	PcmInfo = _IOWR('U', 0x31, SndPcmInfo.size),
+	PcmInfo = _IOWR('U', 0x31, sizes.PcmInfo),
 	PcmPreferSubdevice = _IOW('U', 0x32, 4),
 	RawmidiNextDevice = _IOWR('U', 0x40, 4),
-	RawmidiInfo = _IOWR('U', 0x41, SndRawmidiInfo.size),
+	RawmidiInfo = _IOWR('U', 0x41, sizes.RawmidiInfo),
 	RawmidiPreferSubdevice = _IOW('U', 0x42, 4),
 	PowerState = _IOR('U', 0xd1, 4),
 }
 
 /** The ioctls of a PCM device */
-export enum SndPcmIoctl {
+export enum PcmIoctl {
 	ProtocolVersion = _IOR('A', 0x00, 4),
-	Info = _IOR('A', 0x01, SndPcmInfo.size),
+	Info = _IOR('A', 0x01, PcmInfo.size),
 	Tstamp = _IOW('A', 0x02, 4),
 	TstampType = _IOW('A', 0x03, 4),
 	UserProtocolVersion = _IOW('A', 0x04, 4),
-	HwRefine = _IOWR('A', 0x10, SndPcmHwParams.size),
-	HwParams = _IOWR('A', 0x11, SndPcmHwParams.size),
+	HwRefine = _IOWR('A', 0x10, PcmHwParams.size),
+	HwParams = _IOWR('A', 0x11, PcmHwParams.size),
 	HwFree = _IO('A', 0x12),
-	SwParams = _IOWR('A', 0x13, SndPcmSwParams.size),
-	Status = _IOR('A', 0x20, SndPcmStatus.size),
+	SwParams = _IOWR('A', 0x13, PcmSwParams.size),
+	Status = _IOR('A', 0x20, PcmStatus.size),
 	Delay = _IOR('A', 0x21, 8),
 	Hwsync = _IO('A', 0x22),
-	SyncPtr = _IOWR('A', 0x23, SndPcmSyncPtr.size),
-	StatusExt = _IOWR('A', 0x24, SndPcmStatus.size),
-	ChannelInfo = _IOR('A', 0x32, SndPcmChannelInfo.size),
+	SyncPtr = _IOWR('A', 0x23, PcmSyncPtr.size),
+	StatusExt = _IOWR('A', 0x24, PcmStatus.size),
+	ChannelInfo = _IOR('A', 0x32, PcmChannelInfo.size),
 	Prepare = _IO('A', 0x40),
 	Reset = _IO('A', 0x41),
 	Start = _IO('A', 0x42),
@@ -583,55 +586,53 @@ export enum SndPcmIoctl {
 	Resume = _IO('A', 0x47),
 	Xrun = _IO('A', 0x48),
 	Forward = _IOW('A', 0x49, 8),
-	WriteiFrames = _IOW('A', 0x50, SndXfer.size),
-	ReadiFrames = _IOR('A', 0x51, SndXfer.size),
-	WritenFrames = _IOW('A', 0x52, SndXfer.size),
-	ReadnFrames = _IOR('A', 0x53, SndXfer.size),
+	WriteiFrames = _IOW('A', 0x50, Xfer.size),
+	ReadiFrames = _IOR('A', 0x51, Xfer.size),
+	WritenFrames = _IOW('A', 0x52, Xfer.size),
+	ReadnFrames = _IOR('A', 0x53, Xfer.size),
 	Link = _IOW('A', 0x60, 4),
 	Unlink = _IO('A', 0x61),
 }
 
 /** The ioctls of a raw MIDI device */
-export enum SndRawmidiIoctl {
+export enum RawmidiIoctl {
 	ProtocolVersion = _IOR('W', 0x00, 4),
-	Info = _IOR('W', 0x01, SndRawmidiInfo.size),
+	Info = _IOR('W', 0x01, RawmidiInfo.size),
 	UserProtocolVersion = _IOW('W', 0x02, 4),
-	Parameters = _IOWR('W', 0x10, SndRawmidiParams.size),
-	Status = _IOWR('W', 0x20, SndRawmidiStatus.size),
+	Parameters = _IOWR('W', 0x10, RawmidiParams.size),
+	Status = _IOWR('W', 0x20, RawmidiStatus.size),
 	Drop = _IOW('W', 0x30, 4),
 	Drain = _IOW('W', 0x31, 4),
 }
 
-/** What `SndControlIoctl.ElementList` answers with */
-export interface SndCtlElements extends Pick<SndCtlElemList, 'offset' | 'space' | 'used' | 'count' | 'pids'> {
-	ids: readonly SndCtlElemId[];
+/** What `CtlIoctl.ElementList` answers with */
+export interface CtlElements extends Pick<CtlElemList, 'offset' | 'space' | 'used' | 'count' | 'pids'> {
+	ids: readonly CtlElemId[];
 }
 
-const elements_codec: IoctlCodec<SndCtlElements> = {
-	size: SndCtlElemList.size,
+const elements_codec: IoctlCodec<CtlElements> = {
+	size: CtlElemList.size,
 	decode(bytes) {
-		const { offset, space, used, count, pids } = struct_codec(SndCtlElemList).decode(bytes);
-		const ids = Array.from({ length: used }, (_, i) =>
-			struct_codec(SndCtlElemId).decode(bytes.subarray(SndCtlElemList.size + i * SndCtlElemId.size))
-		);
+		const { offset, space, used, count, pids } = struct_codec(CtlElemList).decode(bytes);
+		const ids = Array.from({ length: used }, (_, i) => struct_codec(CtlElemId).decode(bytes.subarray(CtlElemList.size + i * CtlElemId.size)));
 		return { offset, space, used, count, pids, ids };
 	},
 	encode({ ids, ...list }, into) {
-		if (SndCtlElemList.size + ids.length * SndCtlElemId.size > into.byteLength) throw withErrno('ENOMEM');
-		struct_codec(SndCtlElemList).encode(list, into);
-		for (const [i, id] of ids.entries()) struct_codec(SndCtlElemId).encode(id, into.subarray(SndCtlElemList.size + i * SndCtlElemId.size));
-		return SndCtlElemList.size + ids.length * SndCtlElemId.size;
+		if (CtlElemList.size + ids.length * CtlElemId.size > into.byteLength) throw withErrno('ENOMEM');
+		struct_codec(CtlElemList).encode(list, into);
+		for (const [i, id] of ids.entries()) struct_codec(CtlElemId).encode(id, into.subarray(CtlElemList.size + i * CtlElemId.size));
+		return CtlElemList.size + ids.length * CtlElemId.size;
 	},
 };
 
-/** What `SndControlIoctl.CardBytes` takes */
-export interface SndCtlCardBytesRequest extends Pick<SndCtlCardBytes, 'type' | 'data_allocated'> {
+/** What `CtlIoctl.CardBytes` takes */
+export interface CtlCardBytesRequest extends Pick<CtlCardBytes, 'type' | 'data_allocated'> {
 	/** Whether to answer with the data and not only with how long it is */
 	wants_data: boolean;
 }
 
-/** What `SndControlIoctl.TlvRead` takes */
-export type SndCtlTlvRequest = Pick<SndCtlTlv, 'numid' | 'length'>;
+/** What `CtlIoctl.TlvRead` takes */
+export type CtlTlvRequest = Pick<CtlTlv, 'numid' | 'length'>;
 
 const long_codec: IoctlCodec<number> = {
 	size: 8,
@@ -656,13 +657,13 @@ function memory_at(pointer: number, memory: GuestMemory): Uint8Array | undefined
 	return pointer ? memory.view(pointer) : undefined;
 }
 
-function gather_transfer(pointer: number, memory: GuestMemory): SndPcmTransfer {
-	const { buf, frames } = struct_codec(SndXfer).decode(memory.read(pointer, SndXfer.size));
+function gather_transfer(pointer: number, memory: GuestMemory): PcmTransfer {
+	const { buf, frames } = struct_codec(Xfer).decode(memory.read(pointer, Xfer.size));
 	return { frames, data: memory_at(buf, memory) };
 }
 
-function gather_channels(pointer: number, memory: GuestMemory): SndPcmChannelTransfer {
-	const { buf, frames } = struct_codec(SndXfer).decode(memory.read(pointer, SndXfer.size));
+function gather_channels(pointer: number, memory: GuestMemory): PcmChannelTransfer {
+	const { buf, frames } = struct_codec(Xfer).decode(memory.read(pointer, Xfer.size));
 	const { buffer, byteOffset, byteLength } = memory.view(buf);
 	const pointers = new DataView(buffer, byteOffset, Math.min(byteLength, max_channels * pointer_size));
 	const count = Math.floor(pointers.byteLength / pointer_size);
@@ -671,87 +672,87 @@ function gather_channels(pointer: number, memory: GuestMemory): SndPcmChannelTra
 
 const scatter_start = (pointer: number, answer: Uint8Array, memory: GuestMemory): void => memory.write(pointer, answer);
 
-define_ioctl(SndControlIoctl.ProtocolVersion, { answer: int32_codec });
-define_ioctl(SndControlIoctl.CardInfo, { answer: struct_codec(SndCtlCardInfo) });
-define_ioctl<SndCtlCardBytesRequest, Uint8Array>(SndControlIoctl.CardBytes, {
+define_ioctl(CtlIoctl.ProtocolVersion, { answer: int32_codec });
+define_ioctl(CtlIoctl.CardInfo, { answer: struct_codec(CtlCardInfo) });
+define_ioctl<CtlCardBytesRequest, Uint8Array>(CtlIoctl.CardBytes, {
 	answer: bytes_codec,
 	pointers: {
-		gather(pointer, memory): SndCtlCardBytesRequest {
-			const { type, data_allocated, data } = struct_codec(SndCtlCardBytes).decode(memory.read(pointer, SndCtlCardBytes.size));
+		gather(pointer, memory): CtlCardBytesRequest {
+			const { type, data_allocated, data } = struct_codec(CtlCardBytes).decode(memory.read(pointer, CtlCardBytes.size));
 			return { type, data_allocated, wants_data: !!data && !!data_allocated };
 		},
 		scatter(pointer, answer, memory) {
-			const request = struct_codec(SndCtlCardBytes).decode(memory.read(pointer, SndCtlCardBytes.size));
+			const request = struct_codec(CtlCardBytes).decode(memory.read(pointer, CtlCardBytes.size));
 			if (request.data && request.data_allocated) memory.write(request.data, answer);
 			memory.write(pointer, bytes_of(Object.assign(request, { data_len: answer.byteLength })));
 		},
 	},
 });
-define_ioctl(SndControlIoctl.ElementList, {
-	argument: struct_codec(SndCtlElemList),
+define_ioctl(CtlIoctl.ElementList, {
+	argument: struct_codec(CtlElemList),
 	answer: elements_codec,
 	pointers: {
-		gather: (pointer, memory) => struct_codec(SndCtlElemList).decode(memory.read(pointer, SndCtlElemList.size)),
+		gather: (pointer, memory) => struct_codec(CtlElemList).decode(memory.read(pointer, CtlElemList.size)),
 		scatter(pointer, answer, memory) {
-			const list = struct_codec(SndCtlElemList).decode(memory.read(pointer, SndCtlElemList.size));
-			const { used, count } = struct_codec(SndCtlElemList).decode(answer);
-			if (used) memory.write(list.pids, answer.subarray(SndCtlElemList.size));
+			const list = struct_codec(CtlElemList).decode(memory.read(pointer, CtlElemList.size));
+			const { used, count } = struct_codec(CtlElemList).decode(answer);
+			if (used) memory.write(list.pids, answer.subarray(CtlElemList.size));
 			memory.write(pointer, bytes_of(Object.assign(list, { used, count })));
 		},
 	},
 });
-define_ioctl(SndControlIoctl.ElementInfo, { argument: struct_codec(SndCtlElemInfo), answer: struct_codec(SndCtlElemInfo) });
-define_ioctl(SndControlIoctl.ElementRead, { argument: struct_codec(SndCtlElemValue), answer: struct_codec(SndCtlElemValue) });
-define_ioctl(SndControlIoctl.ElementWrite, { argument: struct_codec(SndCtlElemValue), answer: struct_codec(SndCtlElemValue) });
-define_ioctl(SndControlIoctl.ElementLock, { argument: struct_codec(SndCtlElemId) });
-define_ioctl(SndControlIoctl.ElementUnlock, { argument: struct_codec(SndCtlElemId) });
-define_ioctl<SndCtlTlvRequest, Uint8Array>(SndControlIoctl.TlvRead, {
+define_ioctl(CtlIoctl.ElementInfo, { argument: struct_codec(CtlElemInfo), answer: struct_codec(CtlElemInfo) });
+define_ioctl(CtlIoctl.ElementRead, { argument: struct_codec(CtlElemValue), answer: struct_codec(CtlElemValue) });
+define_ioctl(CtlIoctl.ElementWrite, { argument: struct_codec(CtlElemValue), answer: struct_codec(CtlElemValue) });
+define_ioctl(CtlIoctl.ElementLock, { argument: struct_codec(CtlElemId) });
+define_ioctl(CtlIoctl.ElementUnlock, { argument: struct_codec(CtlElemId) });
+define_ioctl<CtlTlvRequest, Uint8Array>(CtlIoctl.TlvRead, {
 	answer: bytes_codec,
 	pointers: {
-		gather(pointer, memory): SndCtlTlvRequest {
-			const { numid, length } = struct_codec(SndCtlTlv).decode(memory.read(pointer, SndCtlTlv.size));
+		gather(pointer, memory): CtlTlvRequest {
+			const { numid, length } = struct_codec(CtlTlv).decode(memory.read(pointer, CtlTlv.size));
 			return { numid, length };
 		},
-		scatter: (pointer, answer, memory) => memory.write(pointer + SndCtlTlv.size, answer),
+		scatter: (pointer, answer, memory) => memory.write(pointer + CtlTlv.size, answer),
 	},
 });
-define_ioctl(SndControlIoctl.PcmNextDevice, { argument: int32_codec, answer: int32_codec });
-define_ioctl(SndControlIoctl.PcmInfo, { argument: struct_codec(SndPcmInfo), answer: struct_codec(SndPcmInfo) });
-define_ioctl(SndControlIoctl.PcmPreferSubdevice, { argument: int32_codec });
-define_ioctl(SndControlIoctl.PowerState, { answer: int32_codec });
-define_ioctl(SndControlIoctl.SubscribeEvents, { argument: int32_codec, answer: int32_codec });
-define_ioctl(SndControlIoctl.RawmidiNextDevice, { argument: int32_codec, answer: int32_codec });
-define_ioctl(SndControlIoctl.RawmidiInfo, { argument: struct_codec(SndRawmidiInfo), answer: struct_codec(SndRawmidiInfo) });
-define_ioctl(SndControlIoctl.RawmidiPreferSubdevice, { argument: int32_codec });
+define_ioctl(CtlIoctl.PcmNextDevice, { argument: int32_codec, answer: int32_codec });
+define_ioctl(CtlIoctl.PcmInfo, { argument: struct_codec(PcmInfo), answer: struct_codec(PcmInfo) });
+define_ioctl(CtlIoctl.PcmPreferSubdevice, { argument: int32_codec });
+define_ioctl(CtlIoctl.PowerState, { answer: int32_codec });
+define_ioctl(CtlIoctl.SubscribeEvents, { argument: int32_codec, answer: int32_codec });
+define_ioctl(CtlIoctl.RawmidiNextDevice, { argument: int32_codec, answer: int32_codec });
+define_ioctl(CtlIoctl.RawmidiInfo, { argument: struct_codec(RawmidiInfo), answer: struct_codec(RawmidiInfo) });
+define_ioctl(CtlIoctl.RawmidiPreferSubdevice, { argument: int32_codec });
 
-define_ioctl(SndRawmidiIoctl.ProtocolVersion, { answer: int32_codec });
-define_ioctl(SndRawmidiIoctl.Info, { argument: struct_codec(SndRawmidiInfo), answer: struct_codec(SndRawmidiInfo) });
-define_ioctl(SndRawmidiIoctl.UserProtocolVersion, { argument: int32_codec });
-define_ioctl(SndRawmidiIoctl.Parameters, { argument: struct_codec(SndRawmidiParams) });
-define_ioctl(SndRawmidiIoctl.Status, { argument: struct_codec(SndRawmidiStatus), answer: struct_codec(SndRawmidiStatus) });
-define_ioctl(SndRawmidiIoctl.Drop, { argument: int32_codec });
-define_ioctl(SndRawmidiIoctl.Drain, { argument: int32_codec });
+define_ioctl(RawmidiIoctl.ProtocolVersion, { answer: int32_codec });
+define_ioctl(RawmidiIoctl.Info, { argument: struct_codec(RawmidiInfo), answer: struct_codec(RawmidiInfo) });
+define_ioctl(RawmidiIoctl.UserProtocolVersion, { argument: int32_codec });
+define_ioctl(RawmidiIoctl.Parameters, { argument: struct_codec(RawmidiParams) });
+define_ioctl(RawmidiIoctl.Status, { argument: struct_codec(RawmidiStatus), answer: struct_codec(RawmidiStatus) });
+define_ioctl(RawmidiIoctl.Drop, { argument: int32_codec });
+define_ioctl(RawmidiIoctl.Drain, { argument: int32_codec });
 
-define_ioctl(SndPcmIoctl.ProtocolVersion, { answer: int32_codec });
-define_ioctl(SndPcmIoctl.Info, { answer: struct_codec(SndPcmInfo) });
-define_ioctl(SndPcmIoctl.Tstamp, { argument: int32_codec });
-define_ioctl(SndPcmIoctl.TstampType, { argument: int32_codec });
-define_ioctl(SndPcmIoctl.UserProtocolVersion, { argument: int32_codec });
-define_ioctl(SndPcmIoctl.HwRefine, { argument: struct_codec(SndPcmHwParams), answer: struct_codec(SndPcmHwParams) });
-define_ioctl(SndPcmIoctl.HwParams, { argument: struct_codec(SndPcmHwParams), answer: struct_codec(SndPcmHwParams) });
-define_ioctl(SndPcmIoctl.SwParams, { argument: struct_codec(SndPcmSwParams), answer: struct_codec(SndPcmSwParams) });
-define_ioctl(SndPcmIoctl.Status, { answer: struct_codec(SndPcmStatus) });
-define_ioctl(SndPcmIoctl.StatusExt, { argument: struct_codec(SndPcmStatus), answer: struct_codec(SndPcmStatus) });
-define_ioctl(SndPcmIoctl.Delay, { answer: long_codec });
-define_ioctl(SndPcmIoctl.SyncPtr, { argument: struct_codec(SndPcmSyncPtr), answer: struct_codec(SndPcmSyncPtr) });
-define_ioctl(SndPcmIoctl.ChannelInfo, { argument: struct_codec(SndPcmChannelInfo), answer: struct_codec(SndPcmChannelInfo) });
-define_ioctl(SndPcmIoctl.Pause, { argument: 'value' });
-define_ioctl(SndPcmIoctl.Rewind, { argument: long_codec, answer: long_codec });
-define_ioctl(SndPcmIoctl.Forward, { argument: long_codec, answer: long_codec });
-define_ioctl(SndPcmIoctl.Link, { argument: 'value' });
+define_ioctl(PcmIoctl.ProtocolVersion, { answer: int32_codec });
+define_ioctl(PcmIoctl.Info, { answer: struct_codec(PcmInfo) });
+define_ioctl(PcmIoctl.Tstamp, { argument: int32_codec });
+define_ioctl(PcmIoctl.TstampType, { argument: int32_codec });
+define_ioctl(PcmIoctl.UserProtocolVersion, { argument: int32_codec });
+define_ioctl(PcmIoctl.HwRefine, { argument: struct_codec(PcmHwParams), answer: struct_codec(PcmHwParams) });
+define_ioctl(PcmIoctl.HwParams, { argument: struct_codec(PcmHwParams), answer: struct_codec(PcmHwParams) });
+define_ioctl(PcmIoctl.SwParams, { argument: struct_codec(PcmSwParams), answer: struct_codec(PcmSwParams) });
+define_ioctl(PcmIoctl.Status, { answer: struct_codec(PcmStatus) });
+define_ioctl(PcmIoctl.StatusExt, { argument: struct_codec(PcmStatus), answer: struct_codec(PcmStatus) });
+define_ioctl(PcmIoctl.Delay, { answer: long_codec });
+define_ioctl(PcmIoctl.SyncPtr, { argument: struct_codec(PcmSyncPtr), answer: struct_codec(PcmSyncPtr) });
+define_ioctl(PcmIoctl.ChannelInfo, { argument: struct_codec(PcmChannelInfo), answer: struct_codec(PcmChannelInfo) });
+define_ioctl(PcmIoctl.Pause, { argument: 'value' });
+define_ioctl(PcmIoctl.Rewind, { argument: long_codec, answer: long_codec });
+define_ioctl(PcmIoctl.Forward, { argument: long_codec, answer: long_codec });
+define_ioctl(PcmIoctl.Link, { argument: 'value' });
 
-for (const command of [SndPcmIoctl.WriteiFrames, SndPcmIoctl.ReadiFrames])
-	define_ioctl<SndPcmTransfer, number>(command, { answer: long_codec, pointers: { gather: gather_transfer, scatter: scatter_start } });
+for (const command of [PcmIoctl.WriteiFrames, PcmIoctl.ReadiFrames])
+	define_ioctl<PcmTransfer, number>(command, { answer: long_codec, pointers: { gather: gather_transfer, scatter: scatter_start } });
 
-for (const command of [SndPcmIoctl.WritenFrames, SndPcmIoctl.ReadnFrames])
-	define_ioctl<SndPcmChannelTransfer, number>(command, { answer: long_codec, pointers: { gather: gather_channels, scatter: scatter_start } });
+for (const command of [PcmIoctl.WritenFrames, PcmIoctl.ReadnFrames])
+	define_ioctl<PcmChannelTransfer, number>(command, { answer: long_codec, pointers: { gather: gather_channels, scatter: scatter_start } });

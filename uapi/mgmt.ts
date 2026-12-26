@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /**
  * What goes over a Bluetooth management socket.
- * Every packet starts with a {@link MgmtHeader}, and a structure can be followed by a list.
+ * Every packet starts with a {@link Header}, and a structure can be followed by a list.
  * @see `<linux>/include/net/bluetooth/mgmt.h`
  */
 import { packed, struct, types as t } from 'memium';
 import type { BluetoothAddressType } from './bluetooth.js';
 
-export const MGMT_INDEX_NONE = 0xffff;
+export const INDEX_NONE = 0xffff;
 
 /** What a command ended with */
-export enum MgmtStatus {
+export enum Status {
 	Success = 0x00,
 	UnknownCommand = 0x01,
 	NotConnected = 0x02,
@@ -26,7 +26,7 @@ export enum MgmtStatus {
 }
 
 /** Commands */
-export enum MgmtOpcode {
+export enum Opcode {
 	ReadVersion = 0x0001,
 	ReadCommands = 0x0002,
 	ReadIndexList = 0x0003,
@@ -41,7 +41,7 @@ export enum MgmtOpcode {
 }
 
 /** Events */
-export enum MgmtEvent {
+export enum Event {
 	CommandComplete = 0x0001,
 	CommandStatus = 0x0002,
 	IndexAdded = 0x0004,
@@ -57,18 +57,18 @@ export enum MgmtEvent {
 }
 
 /** Settings of a controller */
-export enum MgmtSetting {
+export enum Setting {
 	Powered = 1 << 0,
 	LowEnergy = 1 << 9,
 }
 
 /** Why a device was disconnected */
-export enum MgmtDisconnectReason {
+export enum DisconnectReason {
 	Unknown = 0,
 	LocalHost = 2,
 }
 
-export const MGMT_DEV_FOUND_INITIATED_CONN = 1 << 3;
+export const DEV_FOUND_INITIATED_CONN = 1 << 3;
 
 /** Which devices to look for */
 export enum DiscoveryType {
@@ -90,30 +90,22 @@ export enum EirType {
 export const HCI_MAX_NAME_LENGTH = 248,
 	HCI_MAX_SHORT_NAME_LENGTH = 10;
 
-export class MgmtHeader extends struct('mgmt_hdr', { opcode: t.uint16, index: t.uint16, len: t.uint16 }, packed) {}
+export class Header extends struct('mgmt_hdr', { opcode: t.uint16, index: t.uint16, len: t.uint16 }, packed) {}
 
 /** Followed by what the command answers with */
-export class MgmtCommandComplete extends struct(
-	'mgmt_ev_cmd_complete',
-	{ opcode: t.uint16.$type<MgmtOpcode>(), status: t.uint8.$type<MgmtStatus>() },
-	packed
-) {}
+export class CommandComplete extends struct('mgmt_ev_cmd_complete', { opcode: t.uint16.$type<Opcode>(), status: t.uint8.$type<Status>() }, packed) {}
 
-export class MgmtCommandStatus extends struct(
-	'mgmt_ev_cmd_status',
-	{ opcode: t.uint16.$type<MgmtOpcode>(), status: t.uint8.$type<MgmtStatus>() },
-	packed
-) {}
+export class CommandStatus extends struct('mgmt_ev_cmd_status', { opcode: t.uint16.$type<Opcode>(), status: t.uint8.$type<Status>() }, packed) {}
 
 /** The device a command or event is about, i.e. `struct mgmt_addr_info` */
-export class MgmtAddress extends struct('mgmt_addr_info', { bdaddr: t.uint8(6), type: t.uint8.$type<BluetoothAddressType>() }, packed) {}
+export class Address extends struct('mgmt_addr_info', { bdaddr: t.uint8(6), type: t.uint8.$type<BluetoothAddressType>() }, packed) {}
 
-export class MgmtVersion extends struct('mgmt_rp_read_version', { version: t.uint8, revision: t.uint16 }, packed) {}
+export class Version extends struct('mgmt_rp_read_version', { version: t.uint8, revision: t.uint16 }, packed) {}
 
 /** Followed by the opcode of each command, and then of each event */
-export class MgmtCommands extends struct('mgmt_rp_read_commands', { num_commands: t.uint16, num_events: t.uint16 }, packed) {}
+export class Commands extends struct('mgmt_rp_read_commands', { num_commands: t.uint16, num_events: t.uint16 }, packed) {}
 
-export class MgmtInfo extends struct(
+export class Info extends struct(
 	'mgmt_rp_read_info',
 	{
 		bdaddr: t.uint8(6),
@@ -129,7 +121,7 @@ export class MgmtInfo extends struct(
 ) {}
 
 /** Followed by EIR data */
-export class MgmtExtendedInfo extends struct(
+export class ExtendedInfo extends struct(
 	'mgmt_rp_read_ext_info',
 	{
 		bdaddr: t.uint8(6),
@@ -143,39 +135,35 @@ export class MgmtExtendedInfo extends struct(
 ) {}
 
 /** One controller in the answer to `MGMT_OP_READ_EXT_INDEX_LIST` */
-export class MgmtExtendedIndex extends struct('mgmt_rp_read_ext_index_list_entry', { index: t.uint16, type: t.uint8, bus: t.uint8 }, packed) {}
+export class ExtendedIndex extends struct('mgmt_rp_read_ext_index_list_entry', { index: t.uint16, type: t.uint8, bus: t.uint8 }, packed) {}
 
 /** Followed by the 16 bytes of each UUID */
-export class MgmtStartServiceDiscovery extends struct(
-	'mgmt_cp_start_service_discovery',
-	{ type: t.uint8, rssi: t.int8, uuid_count: t.uint16 },
-	packed
-) {}
+export class StartServiceDiscovery extends struct('mgmt_cp_start_service_discovery', { type: t.uint8, rssi: t.int8, uuid_count: t.uint16 }, packed) {}
 
 /** Followed by EIR data */
-export class MgmtDeviceConnected extends struct(
+export class DeviceConnected extends struct(
 	'mgmt_ev_device_connected',
 	{ bdaddr: t.uint8(6), type: t.uint8, flags: t.uint32, eir_len: t.uint16 },
 	packed
 ) {}
 
-export class MgmtDeviceDisconnected extends struct(
+export class DeviceDisconnected extends struct(
 	'mgmt_ev_device_disconnected',
-	{ bdaddr: t.uint8(6), type: t.uint8.$type<BluetoothAddressType>(), reason: t.uint8.$type<MgmtDisconnectReason>() },
+	{ bdaddr: t.uint8(6), type: t.uint8.$type<BluetoothAddressType>(), reason: t.uint8.$type<DisconnectReason>() },
 	packed
 ) {}
 
-export class MgmtConnectFailed extends struct(
+export class ConnectFailed extends struct(
 	'mgmt_ev_connect_failed',
-	{ bdaddr: t.uint8(6), type: t.uint8.$type<BluetoothAddressType>(), status: t.uint8.$type<MgmtStatus>() },
+	{ bdaddr: t.uint8(6), type: t.uint8.$type<BluetoothAddressType>(), status: t.uint8.$type<Status>() },
 	packed
 ) {}
 
 /** Followed by EIR data */
-export class MgmtDeviceFound extends struct(
+export class DeviceFound extends struct(
 	'mgmt_ev_device_found',
 	{ bdaddr: t.uint8(6), type: t.uint8, rssi: t.int8, flags: t.uint32, eir_len: t.uint16 },
 	packed
 ) {}
 
-export class MgmtDiscovering extends struct('mgmt_ev_discovering', { type: t.uint8.$type<DiscoveryType>(), discovering: t.uint8 }, packed) {}
+export class Discovering extends struct('mgmt_ev_discovering', { type: t.uint8.$type<DiscoveryType>(), discovering: t.uint8 }, packed) {}

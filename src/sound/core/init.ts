@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { SndCtlEventMask } from '@zenfs/linux/uapi/asound';
+import * as asound from '@zenfs/linux/uapi/asound';
 import { withErrno } from 'kerium';
 import { pick } from 'utilium';
 import { Device } from '../../device.js';
@@ -121,7 +121,7 @@ export class SoundCard {
 		id.numid = 0;
 		if (this.elements.some(other => other.matches(id))) throw withErrno('EBUSY');
 		this.elements.push(element);
-		element.notify(SndCtlEventMask.Add);
+		element.notify(asound.CtlEventMask.Add);
 		return element;
 	}
 

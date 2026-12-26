@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /// <reference types="w3c-web-usb" preserve="true" />
-import { USB_DIR_IN, USB_RECIP_MASK, USB_TYPE_MASK, UsbRequestType, UsbTransferType } from '@zenfs/linux/uapi/usb';
+import * as usb from '@zenfs/linux/uapi/usb';
 import { Errno, withErrno } from 'kerium';
 import { err, warn } from 'kerium/log';
 import { Device } from '../../device.js';
@@ -177,9 +177,9 @@ function packet_results<Packet extends { readonly status: USBTransferStatus }>(
 }
 
 const request_types: Record<number, USBRequestType> = {
-	[UsbRequestType.Standard]: 'standard',
-	[UsbRequestType.Class]: 'class',
-	[UsbRequestType.Vendor]: 'vendor',
+	[usb.RequestType.Standard]: 'standard',
+	[usb.RequestType.Class]: 'class',
+	[usb.RequestType.Vendor]: 'vendor',
 };
 
 const recipients: USBRecipient[] = ['device', 'interface', 'endpoint', 'other'];
@@ -217,13 +217,13 @@ class WebUsbOperations implements UsbDeviceOperations {
 	}
 
 	public submit(urb: Urb): void {
-		if (urb.type == UsbTransferType.Bulk || urb.type == UsbTransferType.Interrupt) {
+		if (urb.type == usb.TransferType.Bulk || urb.type == usb.TransferType.Interrupt) {
 			if (urb.receives) this.pipe(urb).submit(urb);
 			else this.run(urb, this.send(urb));
 			return;
 		}
 
-		this.run(urb, urb.type == UsbTransferType.Control ? this.control(urb) : this.isochronous(urb));
+		this.run(urb, urb.type == usb.TransferType.Control ? this.control(urb) : this.isochronous(urb));
 	}
 
 	public cancel(urb: Urb): void {
@@ -258,8 +258,8 @@ class WebUsbOperations implements UsbDeviceOperations {
 	protected async control({ setup, data, length, usb_device }: Urb): Promise<[status: number, result?: UrbResult]> {
 		const { bRequestType, bRequest: request, wValue: value, wIndex: index } = setup!;
 
-		const requestType = request_types[bRequestType & USB_TYPE_MASK];
-		const recipient = recipients[bRequestType & USB_RECIP_MASK];
+		const requestType = request_types[bRequestType & usb.TYPE_MASK];
+		const recipient = recipients[bRequestType & usb.RECIP_MASK];
 		if (!requestType || !recipient) return [-Errno.EINVAL];
 
 		// WebUSB doesn't ask the device about endpoints it can't find, which is what a device would refuse
@@ -267,7 +267,7 @@ class WebUsbOperations implements UsbDeviceOperations {
 
 		const parameters = { requestType, recipient, request, value, index };
 
-		if (!(bRequestType & USB_DIR_IN)) {
+		if (!(bRequestType & usb.DIR_IN)) {
 			const { bytesWritten: actual_length, status } = await this.usb.controlTransferOut(parameters, data);
 			return [status_of(status), { actual_length }];
 		}
@@ -318,7 +318,7 @@ class WebUsbOperations implements UsbDeviceOperations {
 	}
 
 	public async clear_halt(udev: UsbDevice, address: number): Promise<void> {
-		await attempt(this.usb.clearHalt(address & USB_DIR_IN ? 'in' : 'out', address & 0xf));
+		await attempt(this.usb.clearHalt(address & usb.DIR_IN ? 'in' : 'out', address & 0xf));
 	}
 
 	public async reset(): Promise<void> {
@@ -328,9 +328,9 @@ class WebUsbOperations implements UsbDeviceOperations {
 }
 
 const transfer_types = {
-	bulk: UsbTransferType.Bulk,
-	interrupt: UsbTransferType.Interrupt,
-	isochronous: UsbTransferType.Isochronous,
+	bulk: usb.TransferType.Bulk,
+	interrupt: usb.TransferType.Interrupt,
+	isochronous: usb.TransferType.Isochronous,
 };
 
 function convert_setting(bInterfaceNumber: number, alternate: USBAlternateInterface): UsbHostInterface {
@@ -342,7 +342,7 @@ function convert_setting(bInterfaceNumber: number, alternate: USBAlternateInterf
 		bInterfaceProtocol: alternate.interfaceProtocol,
 		string: alternate.interfaceName || undefined,
 		endpoints: alternate.endpoints.map(({ endpointNumber, direction, type, packetSize }) => ({
-			bEndpointAddress: endpointNumber | (direction == 'in' ? USB_DIR_IN : 0),
+			bEndpointAddress: endpointNumber | (direction == 'in' ? usb.DIR_IN : 0),
 			bmAttributes: transfer_types[type],
 			wMaxPacketSize: packetSize,
 		})),

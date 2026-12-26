@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** @see `<linux>/drivers/gpu/drm/drm_ioctl.c` */
-import type { DrmGetCap, DrmSetClientNameRequest, DrmSetVersion } from '@zenfs/linux/uapi/drm';
-import { DRM_IOCTL_BASE, DrmCapability, DrmCommand, DrmPrimeCapability } from '@zenfs/linux/uapi/drm';
+import * as drm from '@zenfs/linux/uapi/drm';
 import type { StructValue } from '@zenfs/linux/uapi/ioctl';
 import { _IOC_ANY_SIZE, _IOC_NR, _IOC_TYPE } from '@zenfs/linux/uapi/ioctl';
 import { withErrno } from 'kerium';
@@ -63,7 +62,7 @@ function get_unique({ master }: DrmFile, { unique_len }: { unique_len: number })
 	return { unique_len: unique.byteLength, unique: unique_len >= unique.byteLength ? unique : undefined };
 }
 
-function set_version({ dev, master }: DrmFile, version: StructValue<DrmSetVersion>): object {
+function set_version({ dev, master }: DrmFile, version: StructValue<drm.SetVersionArgs>): object {
 	const { driver, unique } = dev;
 
 	if (version.drm_di_major != -1) {
@@ -85,17 +84,17 @@ function set_version({ dev, master }: DrmFile, version: StructValue<DrmSetVersio
 	};
 }
 
-function get_cap({ dev }: DrmFile, { capability }: StructValue<DrmGetCap>): object {
+function get_cap({ dev }: DrmFile, { capability }: StructValue<drm.GetCapArgs>): object {
 	const answer = (value: number | boolean): object => ({ capability, value: BigInt(value) });
 
-	switch (Number(capability) as DrmCapability) {
-		case DrmCapability.TimestampMonotonic:
+	switch (Number(capability) as drm.Capability) {
+		case drm.Capability.TimestampMonotonic:
 			return answer(1);
-		case DrmCapability.Prime:
-			return answer(DrmPrimeCapability.Import | DrmPrimeCapability.Export);
-		case DrmCapability.Syncobj:
+		case drm.Capability.Prime:
+			return answer(drm.PrimeCapability.Import | drm.PrimeCapability.Export);
+		case drm.Capability.Syncobj:
 			return answer(dev.has_feature(DrmDriverFeature.Syncobj));
-		case DrmCapability.SyncobjTimeline:
+		case drm.Capability.SyncobjTimeline:
 			return answer(dev.has_feature(DrmDriverFeature.SyncobjTimeline));
 	}
 
@@ -107,7 +106,7 @@ function set_client_cap({ dev }: DrmFile): never {
 	throw withErrno(dev.has_feature(DrmDriverFeature.Modeset) ? 'EINVAL' : 'ENOTSUP');
 }
 
-function set_client_name(file: DrmFile, { name_len, name }: DrmSetClientNameRequest): void {
+function set_client_name(file: DrmFile, { name_len, name }: drm.SetClientNameRequest): void {
 	if (name_len && !name) throw withErrno('EFAULT');
 	const text = name && decodeUTF8(name);
 	if (text && !/^[!-~]+$/.test(text)) throw withErrno('EINVAL');
@@ -116,27 +115,27 @@ function set_client_name(file: DrmFile, { name_len, name }: DrmSetClientNameRequ
 
 const { RenderAllow, Master } = DrmIoctlFlag;
 
-const core_ioctls: Record<DrmCommand, DrmIoctl> = {
-	[DrmCommand.Version]: { flags: RenderAllow, run: get_version },
-	[DrmCommand.GetUnique]: { flags: 0, run: get_unique },
-	[DrmCommand.SetVersion]: { flags: Master, run: set_version },
-	[DrmCommand.GemClose]: { flags: RenderAllow, run: drm_gem_close },
-	[DrmCommand.GetCap]: { flags: RenderAllow, run: get_cap },
-	[DrmCommand.SetClientCap]: { flags: 0, run: set_client_cap },
-	[DrmCommand.PrimeHandleToFd]: { flags: RenderAllow, run: drm_prime_handle_to_fd },
-	[DrmCommand.PrimeFdToHandle]: { flags: RenderAllow, run: drm_prime_fd_to_handle },
-	[DrmCommand.SyncobjCreate]: { flags: RenderAllow, run: syncobj.create },
-	[DrmCommand.SyncobjDestroy]: { flags: RenderAllow, run: syncobj.destroy },
-	[DrmCommand.SyncobjHandleToFd]: { flags: RenderAllow, run: syncobj.handle_to_fd },
-	[DrmCommand.SyncobjFdToHandle]: { flags: RenderAllow, run: syncobj.fd_to_handle },
-	[DrmCommand.SyncobjWait]: { flags: RenderAllow, run: syncobj.wait },
-	[DrmCommand.SyncobjReset]: { flags: RenderAllow, run: syncobj.reset },
-	[DrmCommand.SyncobjSignal]: { flags: RenderAllow, run: syncobj.signal },
-	[DrmCommand.SyncobjTimelineWait]: { flags: RenderAllow, run: syncobj.timeline_wait },
-	[DrmCommand.SyncobjQuery]: { flags: RenderAllow, run: syncobj.query },
-	[DrmCommand.SyncobjTransfer]: { flags: RenderAllow, run: syncobj.transfer },
-	[DrmCommand.SyncobjTimelineSignal]: { flags: RenderAllow, run: syncobj.timeline_signal },
-	[DrmCommand.SetClientName]: { flags: RenderAllow, run: set_client_name },
+const core_ioctls: Record<drm.Ioctl, DrmIoctl> = {
+	[drm.Ioctl.Version]: { flags: RenderAllow, run: get_version },
+	[drm.Ioctl.GetUnique]: { flags: 0, run: get_unique },
+	[drm.Ioctl.SetVersion]: { flags: Master, run: set_version },
+	[drm.Ioctl.GemClose]: { flags: RenderAllow, run: drm_gem_close },
+	[drm.Ioctl.GetCap]: { flags: RenderAllow, run: get_cap },
+	[drm.Ioctl.SetClientCap]: { flags: 0, run: set_client_cap },
+	[drm.Ioctl.PrimeHandleToFd]: { flags: RenderAllow, run: drm_prime_handle_to_fd },
+	[drm.Ioctl.PrimeFdToHandle]: { flags: RenderAllow, run: drm_prime_fd_to_handle },
+	[drm.Ioctl.SyncobjCreate]: { flags: RenderAllow, run: syncobj.create },
+	[drm.Ioctl.SyncobjDestroy]: { flags: RenderAllow, run: syncobj.destroy },
+	[drm.Ioctl.SyncobjHandleToFd]: { flags: RenderAllow, run: syncobj.handle_to_fd },
+	[drm.Ioctl.SyncobjFdToHandle]: { flags: RenderAllow, run: syncobj.fd_to_handle },
+	[drm.Ioctl.SyncobjWait]: { flags: RenderAllow, run: syncobj.wait },
+	[drm.Ioctl.SyncobjReset]: { flags: RenderAllow, run: syncobj.reset },
+	[drm.Ioctl.SyncobjSignal]: { flags: RenderAllow, run: syncobj.signal },
+	[drm.Ioctl.SyncobjTimelineWait]: { flags: RenderAllow, run: syncobj.timeline_wait },
+	[drm.Ioctl.SyncobjQuery]: { flags: RenderAllow, run: syncobj.query },
+	[drm.Ioctl.SyncobjTransfer]: { flags: RenderAllow, run: syncobj.transfer },
+	[drm.Ioctl.SyncobjTimelineSignal]: { flags: RenderAllow, run: syncobj.timeline_signal },
+	[drm.Ioctl.SetClientName]: { flags: RenderAllow, run: set_client_name },
 };
 
 /** i.e. `drm_ioctl_permit` */
@@ -176,7 +175,7 @@ const modeset_ioctls: readonly [first: number, last: number][] = [
 /** What is left for `drm_ioctl` to say about ioctls that nothing has */
 export const drm_ioctl: DeviceIoctl<DrmFile> = ({ command }, { private_data: file }) => {
 	if (file.dev.unplugged) throw withErrno('ENODEV');
-	if (_IOC_TYPE(command) != DRM_IOCTL_BASE) throw withErrno('ENOTTY');
+	if (_IOC_TYPE(command) != drm.IOCTL_BASE) throw withErrno('ENOTTY');
 
 	const nr = _IOC_NR(command);
 	if (!modeset_ioctls.some(([first, last]) => nr >= first && nr <= last)) throw withErrno('EINVAL');

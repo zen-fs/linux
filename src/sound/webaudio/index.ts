@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { SndCtlElemType, SndCtlTlvType, SndPcmHwParam, SndPcmInfoFlag, SndPcmStream, TLV_DB_SCALE_MUTE } from '@zenfs/linux/uapi/asound';
+import * as asound from '@zenfs/linux/uapi/asound';
 import { withErrno } from 'kerium';
 import { Device } from '../../device.js';
 import type { PlatformDevice } from '../../drivers/base/platform.js';
@@ -27,14 +27,14 @@ const playback_channels = [1, 2, 4, 6];
 
 const common_hardware = {
 	info:
-		SndPcmInfoFlag.Mmap |
-		SndPcmInfoFlag.MmapValid |
-		SndPcmInfoFlag.Interleaved |
-		SndPcmInfoFlag.Noninterleaved |
-		SndPcmInfoFlag.BlockTransfer |
-		SndPcmInfoFlag.Pause |
-		SndPcmInfoFlag.PerfectDrain |
-		SndPcmInfoFlag.ExplicitSync,
+		asound.PcmInfoFlag.Mmap |
+		asound.PcmInfoFlag.MmapValid |
+		asound.PcmInfoFlag.Interleaved |
+		asound.PcmInfoFlag.Noninterleaved |
+		asound.PcmInfoFlag.BlockTransfer |
+		asound.PcmInfoFlag.Pause |
+		asound.PcmInfoFlag.PerfectDrain |
+		asound.PcmInfoFlag.ExplicitSync,
 	formats: Object.keys(sample_types).map(Number),
 	// What every browser has to support
 	rate_min: 8000,
@@ -47,9 +47,9 @@ const common_hardware = {
 	periods_max: 1024,
 };
 
-const hardware: Record<SndPcmStream, PcmHardware> = {
-	[SndPcmStream.Playback]: { ...common_hardware, channels_max: Math.max(...playback_channels) },
-	[SndPcmStream.Capture]: { ...common_hardware, channels_max: 2 },
+const hardware: Record<asound.PcmStream, PcmHardware> = {
+	[asound.PcmStream.Playback]: { ...common_hardware, channels_max: Math.max(...playback_channels) },
+	[asound.PcmStream.Capture]: { ...common_hardware, channels_max: 2 },
 };
 
 /** The driver, created when the module is loaded since the platform bus does not exist before then. */
@@ -88,8 +88,8 @@ function close_transport(substream: PcmSubstream): void {
 const pcm_ops: PcmOps = {
 	open({ open_runtime: runtime, stream }) {
 		runtime.hw = hardware[stream];
-		runtime.constraints.minmax(SndPcmHwParam.PeriodSize, render_quantum);
-		if (stream == SndPcmStream.Playback) runtime.constraints.list(SndPcmHwParam.Channels, playback_channels);
+		runtime.constraints.minmax(asound.PcmHwParam.PeriodSize, render_quantum);
+		if (stream == asound.PcmStream.Playback) runtime.constraints.list(asound.PcmHwParam.Channels, playback_channels);
 	},
 	close: close_transport,
 	async hw_params(substream) {
@@ -145,9 +145,9 @@ function probe(device: PlatformDevice): boolean {
 
 	card.add_element({
 		name: 'Master Playback Volume',
-		type: SndCtlElemType.Integer,
+		type: asound.CtlElemType.Integer,
 		max: volume_max,
-		tlv: new Uint32Array([SndCtlTlvType.DbScale, 8, -volume_max * 100, 100 | TLV_DB_SCALE_MUTE]),
+		tlv: new Uint32Array([asound.CtlTlvType.DbScale, 8, -volume_max * 100, 100 | asound.TLV_DB_SCALE_MUTE]),
 		get: () => [master.volume],
 		put([volume]) {
 			master.volume = volume;
@@ -156,7 +156,7 @@ function probe(device: PlatformDevice): boolean {
 	});
 	card.add_element({
 		name: 'Master Playback Switch',
-		type: SndCtlElemType.Boolean,
+		type: asound.CtlElemType.Boolean,
 		get: () => [+master.on],
 		put([on]) {
 			master.on = !!on;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // How a program encodes what the `webgpu` driver takes.
-import * as uapi from '@zenfs/linux/uapi/webgpu_drm';
+import * as webgpu from '@zenfs/linux/uapi/webgpu_drm';
 import { encodeUTF8 } from 'utilium';
 
 type StructType = { new (buffer: ArrayBufferLike, offset: number): object; readonly size: number };
@@ -65,9 +65,9 @@ export function encode(Struct: StructType, fields: Fields): Uint8Array {
 	return encoded;
 }
 
-export function command(type: uapi.GpuCommand, Struct: StructType = uapi.GpuCommandHeader, fields: Fields = {}): Uint8Array {
+export function command(type: webgpu.Command, Struct: StructType = webgpu.CommandHeader, fields: Fields = {}): Uint8Array {
 	const encoded = encode(Struct, fields);
-	Object.assign(new uapi.GpuCommandHeader(encoded.buffer, 0), { type, struct_size: Struct.size, size: encoded.byteLength });
+	Object.assign(new webgpu.CommandHeader(encoded.buffer, 0), { type, struct_size: Struct.size, size: encoded.byteLength });
 	return encoded;
 }
 

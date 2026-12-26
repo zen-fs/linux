@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { BDADDR_ANY, BluetoothAddressType } from '@zenfs/linux/uapi/bluetooth';
-import type { DiscoveryType } from '@zenfs/linux/uapi/mgmt';
+import type * as mgmt from '@zenfs/linux/uapi/mgmt';
 import type { Exception } from 'kerium';
 import { withErrno } from 'kerium';
 import type { DeviceType } from '../../device.js';
@@ -167,7 +167,7 @@ export const hci_devices: Map<number, HciDev> = new Map();
 
 /** What a controller is looking for, i.e. `struct discovery_state` */
 export interface Discovery {
-	readonly type: DiscoveryType;
+	readonly type: mgmt.DiscoveryType;
 }
 
 /** A controller, i.e. `struct hci_dev` and `/sys/class/bluetooth/hci<n>` */

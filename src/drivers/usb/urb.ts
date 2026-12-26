@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { USB_DIR_IN, UsbConfigDescriptor, UsbDescriptorType, UsbDeviceDescriptor, UsbRequest, UsbTransferType } from '@zenfs/linux/uapi/usb';
+import * as usb from '@zenfs/linux/uapi/usb';
 import { struct_codec } from '@zenfs/linux/uapi/ioctl';
 import { Errno, withErrno } from 'kerium';
 import { debug } from 'kerium/log';
@@ -22,7 +22,7 @@ export interface UrbPacket {
 }
 
 export interface UrbInit {
-	type: UsbTransferType;
+	type: usb.TransferType;
 	/** The address of the endpoint. For a control transfer only the direction means something. */
 	endpoint: number;
 	setup?: UsbControlSetup;
@@ -54,7 +54,7 @@ export class Urb {
 	/** What to send, or what was received */
 	public data: Uint8Array<ArrayBuffer>;
 
-	public readonly type: UsbTransferType;
+	public readonly type: usb.TransferType;
 	public readonly endpoint: number;
 	public readonly setup?: UsbControlSetup;
 	public readonly length: number;
@@ -79,7 +79,7 @@ export class Urb {
 	}
 
 	public get receives(): boolean {
-		return !!(this.endpoint & USB_DIR_IN);
+		return !!(this.endpoint & usb.DIR_IN);
 	}
 }
 
@@ -93,7 +93,7 @@ export interface UrbResult extends Partial<Pick<Urb, 'actual_length' | 'data' | 
 export function usb_submit_urb(urb: Urb): void {
 	const { usb_device } = urb;
 	if (!usb_device.connected) throw withErrno('ENODEV');
-	if (urb.type != UsbTransferType.Control && !usb_device.find_endpoint(urb.endpoint)) throw withErrno('ENOENT');
+	if (urb.type != usb.TransferType.Control && !usb_device.find_endpoint(urb.endpoint)) throw withErrno('ENOENT');
 
 	usb_device.urbs.add(urb);
 	usb_device.urbnum++;
@@ -135,7 +135,7 @@ export function usb_flush_endpoints({ usb_device, cur_altsetting }: UsbInterface
 	const addresses = new Set(cur_altsetting.endpoints.map(({ bEndpointAddress }) => bEndpointAddress));
 
 	for (const urb of [...usb_device.urbs]) {
-		if (urb.type != UsbTransferType.Control && addresses.has(urb.endpoint)) usb_kill_urb(urb, -Errno.ESHUTDOWN);
+		if (urb.type != usb.TransferType.Control && addresses.has(urb.endpoint)) usb_kill_urb(urb, -Errno.ESHUTDOWN);
 	}
 }
 
@@ -171,14 +171,14 @@ export async function usb_control_msg(
 	timeout?: number
 ): Promise<Urb> {
 	const init = typeof data == 'number' ? { length: data } : { data };
-	return await usb_transfer(udev, { type: UsbTransferType.Control, endpoint: setup.bRequestType & USB_DIR_IN, setup, ...init }, timeout);
+	return await usb_transfer(udev, { type: usb.TransferType.Control, endpoint: setup.bRequestType & usb.DIR_IN, setup, ...init }, timeout);
 }
 
 /** How long to wait for a descriptor in milliseconds, i.e. `USB_CTRL_GET_TIMEOUT` */
 const descriptorTimeout = 5000;
 
 async function get_descriptor(udev: UsbDevice, type: number, index: number, size: number): Promise<Uint8Array> {
-	const setup: UsbControlSetup = { bRequestType: USB_DIR_IN, bRequest: UsbRequest.GetDescriptor, wValue: (type << 8) | index, wIndex: 0 };
+	const setup: UsbControlSetup = { bRequestType: usb.DIR_IN, bRequest: usb.Request.GetDescriptor, wValue: (type << 8) | index, wIndex: 0 };
 	const { data } = await usb_control_msg(udev, setup, size, descriptorTimeout);
 	if (data[1] != type) throw withErrno('EINVAL');
 	return data;
@@ -190,14 +190,14 @@ async function get_descriptor(udev: UsbDevice, type: number, index: number, size
  */
 export async function usb_read_descriptors(udev: UsbDevice): Promise<boolean> {
 	try {
-		const device = await get_descriptor(udev, UsbDescriptorType.Device, 0, UsbDeviceDescriptor.size);
-		if (device.byteLength != UsbDeviceDescriptor.size) throw withErrno('EINVAL');
+		const device = await get_descriptor(udev, usb.DescriptorType.Device, 0, usb.DeviceDescriptor.size);
+		if (device.byteLength != usb.DeviceDescriptor.size) throw withErrno('EINVAL');
 
 		const raw = [device];
 		for (let index = 0; index < udev.configurations.length; index++) {
-			const start = await get_descriptor(udev, UsbDescriptorType.Configuration, index, UsbConfigDescriptor.size);
-			const { wTotalLength } = struct_codec(UsbConfigDescriptor).decode(start);
-			raw.push(await get_descriptor(udev, UsbDescriptorType.Configuration, index, wTotalLength));
+			const start = await get_descriptor(udev, usb.DescriptorType.Configuration, index, usb.ConfigDescriptor.size);
+			const { wTotalLength } = struct_codec(usb.ConfigDescriptor).decode(start);
+			raw.push(await get_descriptor(udev, usb.DescriptorType.Configuration, index, wTotalLength));
 		}
 
 		udev.raw_descriptors = raw;

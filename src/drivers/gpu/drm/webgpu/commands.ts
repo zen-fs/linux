@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import * as uapi from '@zenfs/linux/uapi/webgpu_drm';
-import { GpuCommand, GpuDepthStencilFlag, GpuObjectType, gpuUndefined } from '@zenfs/linux/uapi/webgpu_drm';
+import * as webgpu from '@zenfs/linux/uapi/webgpu_drm';
 import { withErrno } from 'kerium';
 import type { StructType } from './data.js';
 import { check_flags, name_of, number_of, read_array, read_numbers, read_struct, required_name } from './data.js';
@@ -38,64 +37,64 @@ interface CommandType<T> {
 
 const command = <T>(scope: CommandScope, Struct: StructType<T>, read: ReadCommand<T>): CommandType<T> => ({ scope, Struct, read });
 
-const texel_buffer = (references: GpuReferences, { handle, bytes_per_row, rows_per_image, offset }: uapi.GpuTexelBuffer): GPUTexelCopyBufferInfo => ({
+const texel_buffer = (references: GpuReferences, { handle, bytes_per_row, rows_per_image, offset }: webgpu.TexelBuffer): GPUTexelCopyBufferInfo => ({
 	buffer: references.buffer(handle).resource,
 	bytesPerRow: bytes_per_row || undefined,
 	rowsPerImage: rows_per_image || undefined,
 	offset: number_of(offset),
 });
 
-const texel_texture = (references: GpuReferences, { texture, mip_level, x, y, z, aspect }: uapi.GpuTexelTexture): GPUTexelCopyTextureInfo => ({
+const texel_texture = (references: GpuReferences, { texture, mip_level, x, y, z, aspect }: webgpu.TexelTexture): GPUTexelCopyTextureInfo => ({
 	texture: references.texture(texture),
 	mipLevel: mip_level,
 	origin: [x, y, z],
-	aspect: name_of(uapi.GpuTextureAspect, aspect),
+	aspect: name_of(webgpu.TextureAspect, aspect),
 });
 
-const defined = (value: number): number | undefined => (value == gpuUndefined ? undefined : value);
+const defined = (value: number): number | undefined => (value == webgpu.UNDEFINED ? undefined : value);
 
 function timestamp_writes(
 	references: GpuReferences,
-	{ query_set, beginning_index, end_index }: uapi.GpuTimestampWrites
+	{ query_set, beginning_index, end_index }: webgpu.TimestampWrites
 ): GPUComputePassTimestampWrites | undefined {
 	if (!query_set) return;
 	return {
-		querySet: references.find(GpuObjectType.QuerySet, query_set),
+		querySet: references.find(webgpu.ObjectType.QuerySet, query_set),
 		beginningOfPassWriteIndex: defined(beginning_index),
 		endOfPassWriteIndex: defined(end_index),
 	};
 }
 
-function color_attachment(references: GpuReferences, attachment: uapi.GpuColorAttachment): GPURenderPassColorAttachment | null {
+function color_attachment(references: GpuReferences, attachment: webgpu.ColorAttachment): GPURenderPassColorAttachment | null {
 	const { view, resolve_target, depth_slice, load_operation, store_operation, clear_value } = attachment;
 	if (!view) return null;
 	return {
-		view: references.find(GpuObjectType.TextureView, view),
-		resolveTarget: resolve_target ? references.find(GpuObjectType.TextureView, resolve_target) : undefined,
+		view: references.find(webgpu.ObjectType.TextureView, view),
+		resolveTarget: resolve_target ? references.find(webgpu.ObjectType.TextureView, resolve_target) : undefined,
 		depthSlice: defined(depth_slice),
-		loadOp: required_name(uapi.GpuLoadOp, load_operation),
-		storeOp: required_name(uapi.GpuStoreOp, store_operation),
+		loadOp: required_name(webgpu.LoadOp, load_operation),
+		storeOp: required_name(webgpu.StoreOp, store_operation),
 		clearValue: [...clear_value],
 	};
 }
 
 function depth_stencil_attachment(
 	references: GpuReferences,
-	attachment: uapi.GpuDepthStencilAttachment
+	attachment: webgpu.DepthStencilAttachment
 ): GPURenderPassDepthStencilAttachment | undefined {
 	const { view, flags } = attachment;
-	check_flags(flags, GpuDepthStencilFlag.DepthReadOnly | GpuDepthStencilFlag.StencilReadOnly);
+	check_flags(flags, webgpu.DepthStencilFlag.DepthReadOnly | webgpu.DepthStencilFlag.StencilReadOnly);
 	if (!view) return;
 	return {
-		view: references.find(GpuObjectType.TextureView, view),
-		depthLoadOp: name_of(uapi.GpuLoadOp, attachment.depth_load_operation),
-		depthStoreOp: name_of(uapi.GpuStoreOp, attachment.depth_store_operation),
+		view: references.find(webgpu.ObjectType.TextureView, view),
+		depthLoadOp: name_of(webgpu.LoadOp, attachment.depth_load_operation),
+		depthStoreOp: name_of(webgpu.StoreOp, attachment.depth_store_operation),
 		depthClearValue: attachment.depth_clear_value,
-		depthReadOnly: !!(flags & GpuDepthStencilFlag.DepthReadOnly),
-		stencilLoadOp: name_of(uapi.GpuLoadOp, attachment.stencil_load_operation),
-		stencilStoreOp: name_of(uapi.GpuStoreOp, attachment.stencil_store_operation),
+		depthReadOnly: !!(flags & webgpu.DepthStencilFlag.DepthReadOnly),
+		stencilLoadOp: name_of(webgpu.LoadOp, attachment.stencil_load_operation),
+		stencilStoreOp: name_of(webgpu.StoreOp, attachment.stencil_store_operation),
 		stencilClearValue: attachment.stencil_clear_value,
-		stencilReadOnly: !!(flags & GpuDepthStencilFlag.StencilReadOnly),
+		stencilReadOnly: !!(flags & webgpu.DepthStencilFlag.StencilReadOnly),
 	};
 }
 
@@ -106,158 +105,158 @@ const copy_size = ({ width, height, depth_or_layers }: { width: number; height: 
 ];
 
 const commands = {
-	[GpuCommand.CopyBufferToBuffer]: command(CommandScope.Encoder, uapi.GpuCopyBufferToBuffer, (copy, references) => {
+	[webgpu.Command.CopyBufferToBuffer]: command(CommandScope.Encoder, webgpu.CopyBufferToBuffer, (copy, references) => {
 		const { resource: source } = references.buffer(copy.source);
 		const { resource: destination } = references.buffer(copy.destination);
 		const [source_offset, destination_offset, size] = [copy.source_offset, copy.destination_offset, copy.size].map(number_of);
 		return ({ encoder }) => encoder.copyBufferToBuffer(source, source_offset, destination, destination_offset, size);
 	}),
 
-	[GpuCommand.CopyBufferToTexture]: command(CommandScope.Encoder, uapi.GpuCopyBufferToTexture, (copy, references) => {
+	[webgpu.Command.CopyBufferToTexture]: command(CommandScope.Encoder, webgpu.CopyBufferToTexture, (copy, references) => {
 		const source = texel_buffer(references, copy.source);
 		const destination = texel_texture(references, copy.destination);
 		return ({ encoder }) => encoder.copyBufferToTexture(source, destination, copy_size(copy));
 	}),
 
-	[GpuCommand.CopyTextureToBuffer]: command(CommandScope.Encoder, uapi.GpuCopyTextureToBuffer, (copy, references) => {
+	[webgpu.Command.CopyTextureToBuffer]: command(CommandScope.Encoder, webgpu.CopyTextureToBuffer, (copy, references) => {
 		const source = texel_texture(references, copy.source);
 		const destination = texel_buffer(references, copy.destination);
 		return ({ encoder }) => encoder.copyTextureToBuffer(source, destination, copy_size(copy));
 	}),
 
-	[GpuCommand.CopyTextureToTexture]: command(CommandScope.Encoder, uapi.GpuCopyTextureToTexture, (copy, references) => {
+	[webgpu.Command.CopyTextureToTexture]: command(CommandScope.Encoder, webgpu.CopyTextureToTexture, (copy, references) => {
 		const source = texel_texture(references, copy.source);
 		const destination = texel_texture(references, copy.destination);
 		return ({ encoder }) => encoder.copyTextureToTexture(source, destination, copy_size(copy));
 	}),
 
-	[GpuCommand.ClearBuffer]: command(CommandScope.Encoder, uapi.GpuClearBuffer, (clear, references) => {
+	[webgpu.Command.ClearBuffer]: command(CommandScope.Encoder, webgpu.ClearBuffer, (clear, references) => {
 		const { resource } = references.buffer(clear.handle);
 		const [offset, size] = [clear.offset, clear.size].map(number_of);
 		return ({ encoder }) => encoder.clearBuffer(resource, offset, size || undefined);
 	}),
 
-	[GpuCommand.ResolveQuerySet]: command(CommandScope.Encoder, uapi.GpuResolveQuerySet, (resolve, references) => {
-		const query_set = references.find(GpuObjectType.QuerySet, resolve.query_set);
+	[webgpu.Command.ResolveQuerySet]: command(CommandScope.Encoder, webgpu.ResolveQuerySet, (resolve, references) => {
+		const query_set = references.find(webgpu.ObjectType.QuerySet, resolve.query_set);
 		const { resource: destination } = references.buffer(resolve.destination);
 		const { first_query, query_count } = resolve;
 		const offset = number_of(resolve.destination_offset);
 		return ({ encoder }) => encoder.resolveQuerySet(query_set, first_query, query_count, destination, offset);
 	}),
 
-	[GpuCommand.BeginComputePass]: command(CommandScope.Encoder, uapi.GpuBeginComputePass, ({ timestamps }, references) => {
+	[webgpu.Command.BeginComputePass]: command(CommandScope.Encoder, webgpu.BeginComputePass, ({ timestamps }, references) => {
 		const timestampWrites = timestamp_writes(references, timestamps);
 		return recorder => void (recorder.compute = recorder.encoder.beginComputePass({ timestampWrites }));
 	}),
 
-	[GpuCommand.BeginRenderPass]: command(CommandScope.Encoder, uapi.GpuBeginRenderPass, (pass, references, data) => {
+	[webgpu.Command.BeginRenderPass]: command(CommandScope.Encoder, webgpu.BeginRenderPass, (pass, references, data) => {
 		const { occlusion_query_set } = pass;
 		const descriptor: GPURenderPassDescriptor = {
-			colorAttachments: read_array(uapi.GpuColorAttachment, data, pass.color_attachments).map(each => color_attachment(references, each)),
+			colorAttachments: read_array(webgpu.ColorAttachment, data, pass.color_attachments).map(each => color_attachment(references, each)),
 			depthStencilAttachment: depth_stencil_attachment(references, pass.depth_stencil),
-			occlusionQuerySet: occlusion_query_set ? references.find(GpuObjectType.QuerySet, occlusion_query_set) : undefined,
+			occlusionQuerySet: occlusion_query_set ? references.find(webgpu.ObjectType.QuerySet, occlusion_query_set) : undefined,
 			timestampWrites: timestamp_writes(references, pass.timestamps),
 		};
 		return recorder => void (recorder.render = recorder.encoder.beginRenderPass(descriptor));
 	}),
 
-	[GpuCommand.EndPass]: command(CommandScope.Pass, uapi.GpuCommandHeader, () => recorder => {
+	[webgpu.Command.EndPass]: command(CommandScope.Pass, webgpu.CommandHeader, () => recorder => {
 		(recorder.compute ?? recorder.render)!.end();
 		recorder.compute = recorder.render = undefined;
 	}),
 
-	[GpuCommand.SetPipeline]: command(CommandScope.Pass, uapi.GpuSetPipeline, ({ pipeline }, references, data, scope) => {
+	[webgpu.Command.SetPipeline]: command(CommandScope.Pass, webgpu.SetPipeline, ({ pipeline }, references, data, scope) => {
 		if (scope == CommandScope.Compute) {
-			const resource = references.find(GpuObjectType.ComputePipeline, pipeline);
+			const resource = references.find(webgpu.ObjectType.ComputePipeline, pipeline);
 			return ({ compute }) => compute!.setPipeline(resource);
 		}
-		const resource = references.find(GpuObjectType.RenderPipeline, pipeline);
+		const resource = references.find(webgpu.ObjectType.RenderPipeline, pipeline);
 		return ({ render }) => render!.setPipeline(resource);
 	}),
 
-	[GpuCommand.SetBindGroup]: command(CommandScope.Pass, uapi.GpuSetBindGroup, ({ index, bind_group, dynamic_offsets }, references, data) => {
-		const resource = bind_group ? references.find(GpuObjectType.BindGroup, bind_group) : null;
+	[webgpu.Command.SetBindGroup]: command(CommandScope.Pass, webgpu.SetBindGroup, ({ index, bind_group, dynamic_offsets }, references, data) => {
+		const resource = bind_group ? references.find(webgpu.ObjectType.BindGroup, bind_group) : null;
 		const offsets = read_numbers(data, dynamic_offsets);
 		return ({ compute, render }) => (compute ?? render)!.setBindGroup(index, resource, offsets);
 	}),
 
-	[GpuCommand.Dispatch]: command(
+	[webgpu.Command.Dispatch]: command(
 		CommandScope.Compute,
-		uapi.GpuDispatch,
+		webgpu.Dispatch,
 		({ x, y, z }) =>
 			({ compute }) =>
 				compute!.dispatchWorkgroups(x, y, z)
 	),
 
-	[GpuCommand.DispatchIndirect]: command(CommandScope.Compute, uapi.GpuIndirect, (indirect, references) => {
+	[webgpu.Command.DispatchIndirect]: command(CommandScope.Compute, webgpu.Indirect, (indirect, references) => {
 		const { resource } = references.buffer(indirect.handle);
 		const offset = number_of(indirect.offset);
 		return ({ compute }) => compute!.dispatchWorkgroupsIndirect(resource, offset);
 	}),
 
-	[GpuCommand.SetVertexBuffer]: command(CommandScope.Render, uapi.GpuSetVertexBuffer, ({ slot, handle, ...range }, references) => {
+	[webgpu.Command.SetVertexBuffer]: command(CommandScope.Render, webgpu.SetVertexBuffer, ({ slot, handle, ...range }, references) => {
 		const resource = handle ? references.buffer(handle).resource : null;
 		const [offset, size] = [range.offset, range.size].map(number_of);
 		return ({ render }) => render!.setVertexBuffer(slot, resource, offset, size || undefined);
 	}),
 
-	[GpuCommand.SetIndexBuffer]: command(CommandScope.Render, uapi.GpuSetIndexBuffer, ({ handle, format, ...range }, references) => {
+	[webgpu.Command.SetIndexBuffer]: command(CommandScope.Render, webgpu.SetIndexBuffer, ({ handle, format, ...range }, references) => {
 		const { resource } = references.buffer(handle);
-		const index_format = required_name(uapi.GpuIndexFormat, format);
+		const index_format = required_name(webgpu.IndexFormat, format);
 		const [offset, size] = [range.offset, range.size].map(number_of);
 		return ({ render }) => render!.setIndexBuffer(resource, index_format, offset, size || undefined);
 	}),
 
-	[GpuCommand.Draw]: command(CommandScope.Render, uapi.GpuDraw, ({ vertex_count, instance_count, first_vertex, first_instance }) => {
+	[webgpu.Command.Draw]: command(CommandScope.Render, webgpu.Draw, ({ vertex_count, instance_count, first_vertex, first_instance }) => {
 		return ({ render }) => render!.draw(vertex_count, instance_count, first_vertex, first_instance);
 	}),
 
-	[GpuCommand.DrawIndexed]: command(CommandScope.Render, uapi.GpuDrawIndexed, draw => {
+	[webgpu.Command.DrawIndexed]: command(CommandScope.Render, webgpu.DrawIndexed, draw => {
 		const { index_count, instance_count, first_index, base_vertex, first_instance } = draw;
 		return ({ render }) => render!.drawIndexed(index_count, instance_count, first_index, base_vertex, first_instance);
 	}),
 
-	[GpuCommand.DrawIndirect]: command(CommandScope.Render, uapi.GpuIndirect, (indirect, references) => {
+	[webgpu.Command.DrawIndirect]: command(CommandScope.Render, webgpu.Indirect, (indirect, references) => {
 		const { resource } = references.buffer(indirect.handle);
 		const offset = number_of(indirect.offset);
 		return ({ render }) => render!.drawIndirect(resource, offset);
 	}),
 
-	[GpuCommand.DrawIndexedIndirect]: command(CommandScope.Render, uapi.GpuIndirect, (indirect, references) => {
+	[webgpu.Command.DrawIndexedIndirect]: command(CommandScope.Render, webgpu.Indirect, (indirect, references) => {
 		const { resource } = references.buffer(indirect.handle);
 		const offset = number_of(indirect.offset);
 		return ({ render }) => render!.drawIndexedIndirect(resource, offset);
 	}),
 
-	[GpuCommand.SetViewport]: command(CommandScope.Render, uapi.GpuSetViewport, ({ x, y, width, height, min_depth, max_depth }) => {
+	[webgpu.Command.SetViewport]: command(CommandScope.Render, webgpu.SetViewport, ({ x, y, width, height, min_depth, max_depth }) => {
 		return ({ render }) => render!.setViewport(x, y, width, height, min_depth, max_depth);
 	}),
 
-	[GpuCommand.SetScissor]: command(CommandScope.Render, uapi.GpuSetScissor, ({ x, y, width, height }) => {
+	[webgpu.Command.SetScissor]: command(CommandScope.Render, webgpu.SetScissor, ({ x, y, width, height }) => {
 		return ({ render }) => render!.setScissorRect(x, y, width, height);
 	}),
 
-	[GpuCommand.SetBlendConstant]: command(CommandScope.Render, uapi.GpuSetBlendConstant, ({ color }) => {
+	[webgpu.Command.SetBlendConstant]: command(CommandScope.Render, webgpu.SetBlendConstant, ({ color }) => {
 		const values = [...color];
 		return ({ render }) => render!.setBlendConstant(values);
 	}),
 
-	[GpuCommand.SetStencilReference]: command(CommandScope.Render, uapi.GpuSetNumber, ({ value }) => {
+	[webgpu.Command.SetStencilReference]: command(CommandScope.Render, webgpu.SetNumber, ({ value }) => {
 		return ({ render }) => render!.setStencilReference(value);
 	}),
 
-	[GpuCommand.BeginOcclusionQuery]: command(CommandScope.Render, uapi.GpuSetNumber, ({ value }) => {
+	[webgpu.Command.BeginOcclusionQuery]: command(CommandScope.Render, webgpu.SetNumber, ({ value }) => {
 		return ({ render }) => render!.beginOcclusionQuery(value);
 	}),
 
-	[GpuCommand.EndOcclusionQuery]: command(
+	[webgpu.Command.EndOcclusionQuery]: command(
 		CommandScope.Render,
-		uapi.GpuCommandHeader,
+		webgpu.CommandHeader,
 		() =>
 			({ render }) =>
 				render!.endOcclusionQuery()
 	),
-} satisfies Record<GpuCommand, unknown>;
+} satisfies Record<webgpu.Command, unknown>;
 
 /**
  * Read the commands of a submission.
@@ -268,8 +267,8 @@ export function read_commands(bytes: Uint8Array, references: GpuReferences): Rec
 	let scope = CommandScope.Encoder;
 
 	for (let start = 0; start < bytes.byteLength;) {
-		const { type, struct_size, size } = read_struct(uapi.GpuCommandHeader, bytes, start, uapi.GpuCommandHeader.size);
-		if (size % 8 || struct_size < uapi.GpuCommandHeader.size || struct_size > size) throw withErrno('EINVAL');
+		const { type, struct_size, size } = read_struct(webgpu.CommandHeader, bytes, start, webgpu.CommandHeader.size);
+		if (size % 8 || struct_size < webgpu.CommandHeader.size || struct_size > size) throw withErrno('EINVAL');
 		if (start + size > bytes.byteLength) throw withErrno('EINVAL');
 
 		const found = (commands as unknown as Partial<Record<number, CommandType<object>>>)[type];
@@ -282,9 +281,9 @@ export function read_commands(bytes: Uint8Array, references: GpuReferences): Rec
 		recorded.push(found.read(read_struct(found.Struct, data, 0, struct_size), references, data, scope));
 		start += size;
 
-		if ((type as GpuCommand) == GpuCommand.BeginComputePass) scope = CommandScope.Compute;
-		else if ((type as GpuCommand) == GpuCommand.BeginRenderPass) scope = CommandScope.Render;
-		else if ((type as GpuCommand) == GpuCommand.EndPass) scope = CommandScope.Encoder;
+		if ((type as webgpu.Command) == webgpu.Command.BeginComputePass) scope = CommandScope.Compute;
+		else if ((type as webgpu.Command) == webgpu.Command.BeginRenderPass) scope = CommandScope.Render;
+		else if ((type as webgpu.Command) == webgpu.Command.EndPass) scope = CommandScope.Encoder;
 	}
 
 	if (scope != CommandScope.Encoder) throw withErrno('EINVAL');

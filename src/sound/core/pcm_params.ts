@@ -3,34 +3,33 @@
  * Narrowing down the parameters of a PCM device until there is only one configuration left.
  * @see `<linux>/sound/core/pcm_native.c`
  */
-import type { SndPcmAccess, SndPcmHwParams } from '@zenfs/linux/uapi/asound';
-import { SndIntervalFlag, sndMaskWords, SndPcmFormat, SndPcmHwParam as Param, SndPcmSubformat } from '@zenfs/linux/uapi/asound';
+import * as asound from '@zenfs/linux/uapi/asound';
 import { withErrno } from 'kerium';
 import { snd_pcm_format_linear, snd_pcm_format_physical_width, snd_pcm_format_width } from './pcm_misc.js';
 
 const uint_max = 0xffffffff;
 
-type MaskParam = Param.Access | Param.Format | Param.Subformat;
-type IntervalParam = Exclude<Param, MaskParam>;
+type MaskParam = asound.PcmHwParam.Access | asound.PcmHwParam.Format | asound.PcmHwParam.Subformat;
+type IntervalParam = Exclude<asound.PcmHwParam, MaskParam>;
 
-const mask_params: readonly MaskParam[] = [Param.Access, Param.Format, Param.Subformat];
+const mask_params: readonly MaskParam[] = [asound.PcmHwParam.Access, asound.PcmHwParam.Format, asound.PcmHwParam.Subformat];
 
 const interval_params: readonly IntervalParam[] = [
-	Param.SampleBits,
-	Param.FrameBits,
-	Param.Channels,
-	Param.Rate,
-	Param.PeriodTime,
-	Param.PeriodSize,
-	Param.PeriodBytes,
-	Param.Periods,
-	Param.BufferTime,
-	Param.BufferSize,
-	Param.BufferBytes,
-	Param.TickTime,
+	asound.PcmHwParam.SampleBits,
+	asound.PcmHwParam.FrameBits,
+	asound.PcmHwParam.Channels,
+	asound.PcmHwParam.Rate,
+	asound.PcmHwParam.PeriodTime,
+	asound.PcmHwParam.PeriodSize,
+	asound.PcmHwParam.PeriodBytes,
+	asound.PcmHwParam.Periods,
+	asound.PcmHwParam.BufferTime,
+	asound.PcmHwParam.BufferSize,
+	asound.PcmHwParam.BufferBytes,
+	asound.PcmHwParam.TickTime,
 ];
 
-const all_formats = Object.values(SndPcmFormat).filter(format => typeof format == 'number');
+const all_formats = Object.values(asound.PcmFormat).filter(format => typeof format == 'number');
 
 /** A range of numbers that a parameter can be, i.e. `struct snd_interval` */
 export interface Interval {
@@ -150,7 +149,7 @@ function range_of_list(interval: Interval, list: readonly number[]): Interval {
 export type Mask = Uint32Array;
 
 export function mask_of(values: Iterable<number>): Mask {
-	const mask = new Uint32Array(sndMaskWords);
+	const mask = new Uint32Array(asound.mask_words);
 	for (const value of values) mask[value >> 5] |= 1 << (value & 31);
 	return mask;
 }
@@ -181,13 +180,13 @@ const words_per_interval = 3;
 export class PcmHwParams {
 	public readonly flags: number;
 
-	/** Which parameters to refine, as `1 << Param` */
+	/** Which parameters to refine, as `1 << asound.PcmHwParam` */
 	public rmask: number;
 
 	/** Which parameters changed */
 	public cmask: number;
 
-	/** `SndPcmInfoFlag`s */
+	/** `asound.PcmInfoFlag`s */
 	public info: number;
 	/** How many bits of a sample are used */
 	public msbits: number;
@@ -199,7 +198,7 @@ export class PcmHwParams {
 	protected readonly masks: Record<MaskParam, Mask>;
 	protected readonly intervals: Record<IntervalParam, Interval>;
 
-	public constructor(protected readonly source: SndPcmHwParams) {
+	public constructor(protected readonly source: asound.PcmHwParams) {
 		const { flags, rmask, cmask, info, msbits, rate_num, rate_den, fifo_size, masks, intervals } = source;
 		this.flags = flags;
 		this.rmask = rmask;
@@ -212,7 +211,7 @@ export class PcmHwParams {
 
 		const words = Uint32Array.from(masks);
 		this.masks = Object.fromEntries(
-			mask_params.map((param, i) => [param, words.slice(i * sndMaskWords, (i + 1) * sndMaskWords)])
+			mask_params.map((param, i) => [param, words.slice(i * asound.mask_words, (i + 1) * asound.mask_words)])
 		) as typeof this.masks;
 
 		this.intervals = Object.fromEntries(
@@ -221,10 +220,10 @@ export class PcmHwParams {
 				const interval: Interval = {
 					min,
 					max,
-					openmin: !!(bits & SndIntervalFlag.OpenMin),
-					openmax: !!(bits & SndIntervalFlag.OpenMax),
-					integer: !!(bits & SndIntervalFlag.Integer),
-					empty: !!(bits & SndIntervalFlag.Empty),
+					openmin: !!(bits & asound.IntervalFlag.OpenMin),
+					openmax: !!(bits & asound.IntervalFlag.OpenMax),
+					integer: !!(bits & asound.IntervalFlag.Integer),
+					empty: !!(bits & asound.IntervalFlag.Empty),
 				};
 				return [param, interval];
 			})
@@ -232,16 +231,16 @@ export class PcmHwParams {
 	}
 
 	/** Put everything back into the structure, which keeps what is reserved in it */
-	public to_struct(): SndPcmHwParams {
+	public to_struct(): asound.PcmHwParams {
 		const { flags, rmask, cmask, info, msbits, rate_num, rate_den, fifo_size } = this;
 		const masks = mask_params.flatMap(param => Array.from(this.masks[param]));
 		const intervals = interval_params.flatMap(param => {
 			const { min, max, openmin, openmax, integer, empty } = this.intervals[param];
 			const bits =
-				(openmin ? SndIntervalFlag.OpenMin : 0) |
-				(openmax ? SndIntervalFlag.OpenMax : 0) |
-				(integer ? SndIntervalFlag.Integer : 0) |
-				(empty ? SndIntervalFlag.Empty : 0);
+				(openmin ? asound.IntervalFlag.OpenMin : 0) |
+				(openmax ? asound.IntervalFlag.OpenMax : 0) |
+				(integer ? asound.IntervalFlag.Integer : 0) |
+				(empty ? asound.IntervalFlag.Empty : 0);
 			return [min, max, bits];
 		});
 		return Object.assign(this.source, { flags, rmask, cmask, info, msbits, rate_num, rate_den, fifo_size, masks, intervals });
@@ -256,21 +255,21 @@ export class PcmHwParams {
 	}
 
 	/** What a parameter with only one possibility left is, i.e. `params_*` */
-	public value(param: Param): number {
+	public value(param: asound.PcmHwParam): number {
 		return is_mask(param) ? mask_values(this.masks[param])[0] : interval_value(this.intervals[param]);
 	}
 
-	public get access(): SndPcmAccess {
-		return this.value(Param.Access);
+	public get access(): asound.PcmAccess {
+		return this.value(asound.PcmHwParam.Access);
 	}
 
-	public get format(): SndPcmFormat {
-		return this.value(Param.Format);
+	public get format(): asound.PcmFormat {
+		return this.value(asound.PcmHwParam.Format);
 	}
 
 	/** The only format that is left, if there is only one */
-	public single_format(): SndPcmFormat | undefined {
-		const formats = mask_values(this.masks[Param.Format]);
+	public single_format(): asound.PcmFormat | undefined {
+		const formats = mask_values(this.masks[asound.PcmHwParam.Format]);
 		return formats.length == 1 ? formats[0] : undefined;
 	}
 
@@ -281,7 +280,7 @@ export class PcmHwParams {
 	}
 
 	/** Leave only the first possibility for a parameter, or the last, i.e. `_snd_pcm_hw_param_first` */
-	public narrow(param: Param, last: boolean): void {
+	public narrow(param: asound.PcmHwParam, last: boolean): void {
 		if (is_mask(param)) {
 			const values = mask_values(this.masks[param]);
 			if (!values.length) throw withErrno('EINVAL');
@@ -307,16 +306,16 @@ export class PcmHwParams {
 	}
 }
 
-function is_mask(param: Param): param is MaskParam {
-	return param <= Param.Subformat;
+function is_mask(param: asound.PcmHwParam): param is MaskParam {
+	return param <= asound.PcmHwParam.Subformat;
 }
 
 /** Narrows a parameter down to what others allow, i.e. `struct snd_pcm_hw_rule` */
 interface Rule {
 	/** The parameter it is about. Nobody is told that it changed when this is left out. */
-	param?: Param;
+	param?: asound.PcmHwParam;
 	/** What it depends on */
-	dependencies: readonly Param[];
+	dependencies: readonly asound.PcmHwParam[];
 	/** @returns whether anything changed */
 	apply(params: PcmHwParams): boolean;
 }
@@ -329,59 +328,66 @@ export class PcmHwConstraints {
 
 	/** Starts with how the parameters depend on each other, i.e. `snd_pcm_hw_constraints_init` */
 	public constructor() {
-		const any = Array.from({ length: sndMaskWords * 32 }, (_, i) => i);
+		const any = Array.from({ length: asound.mask_words * 32 }, (_, i) => i);
 		this.masks = Object.fromEntries(mask_params.map(param => [param, mask_of(any)])) as typeof this.masks;
 		this.intervals = Object.fromEntries(interval_params.map(param => [param, make_interval()])) as typeof this.intervals;
 
-		for (const param of [Param.Channels, Param.BufferSize, Param.BufferBytes, Param.PeriodBytes, Param.SampleBits, Param.FrameBits] as const)
+		for (const param of [
+			asound.PcmHwParam.Channels,
+			asound.PcmHwParam.BufferSize,
+			asound.PcmHwParam.BufferBytes,
+			asound.PcmHwParam.PeriodBytes,
+			asound.PcmHwParam.SampleBits,
+			asound.PcmHwParam.FrameBits,
+		] as const)
 			this.integer(param);
 
 		this.add_rule({
-			param: Param.Format,
-			dependencies: [Param.SampleBits],
+			param: asound.PcmHwParam.Format,
+			dependencies: [asound.PcmHwParam.SampleBits],
 			apply(params) {
-				const { min, max } = params.interval(Param.SampleBits);
+				const { min, max } = params.interval(asound.PcmHwParam.SampleBits);
 				const wrong = all_formats.filter(format => {
 					const bits = snd_pcm_format_physical_width(format);
 					return bits && (bits < min || bits > max);
 				});
 				const removed = mask_of(wrong);
 				return refine_mask(
-					params.mask(Param.Format),
+					params.mask(asound.PcmHwParam.Format),
 					removed.map(word => ~word)
 				);
 			},
 		});
 
 		this.add_rule({
-			param: Param.SampleBits,
-			dependencies: [Param.Format, Param.SampleBits],
+			param: asound.PcmHwParam.SampleBits,
+			dependencies: [asound.PcmHwParam.Format, asound.PcmHwParam.SampleBits],
 			apply(params) {
-				const formats = all_formats.filter(format => test_mask(params.mask(Param.Format), format));
+				const formats = all_formats.filter(format => test_mask(params.mask(asound.PcmHwParam.Format), format));
 				const widths = formats.flatMap(format => snd_pcm_format_physical_width(format) ?? []);
 				const range = make_interval({ min: Math.min(uint_max, ...widths), max: Math.max(0, ...widths), integer: true });
-				return refine_interval(params.interval(Param.SampleBits), range);
+				return refine_interval(params.interval(asound.PcmHwParam.SampleBits), range);
 			},
 		});
 
-		this.quotient(Param.SampleBits, Param.FrameBits, Param.Channels);
-		this.product(Param.FrameBits, Param.SampleBits, Param.Channels);
-		this.quotient(Param.FrameBits, Param.PeriodBytes, Param.PeriodSize, 8);
-		this.quotient(Param.FrameBits, Param.BufferBytes, Param.BufferSize, 8);
-		this.quotient(Param.Channels, Param.FrameBits, Param.SampleBits);
-		this.quotient(Param.Rate, Param.PeriodSize, Param.PeriodTime, 1e6);
-		this.quotient(Param.Rate, Param.BufferSize, Param.BufferTime, 1e6);
-		this.quotient(Param.Periods, Param.BufferSize, Param.PeriodSize);
-		this.quotient(Param.PeriodSize, Param.BufferSize, Param.Periods);
-		this.quotient(Param.PeriodSize, Param.PeriodBytes, Param.FrameBits, 8);
-		this.product(Param.PeriodSize, Param.PeriodTime, Param.Rate, 1e6);
-		this.product(Param.BufferSize, Param.PeriodSize, Param.Periods);
-		this.quotient(Param.BufferSize, Param.BufferBytes, Param.FrameBits, 8);
-		this.product(Param.BufferSize, Param.BufferTime, Param.Rate, 1e6);
-		this.product(Param.PeriodBytes, Param.PeriodSize, Param.FrameBits, 8);
-		this.product(Param.BufferBytes, Param.BufferSize, Param.FrameBits, 8);
-		this.quotient(Param.PeriodTime, Param.PeriodSize, Param.Rate, 1e6);
-		this.quotient(Param.BufferTime, Param.BufferSize, Param.Rate, 1e6);
+		this.quotient(asound.PcmHwParam.SampleBits, asound.PcmHwParam.FrameBits, asound.PcmHwParam.Channels);
+		this.product(asound.PcmHwParam.FrameBits, asound.PcmHwParam.SampleBits, asound.PcmHwParam.Channels);
+		this.quotient(asound.PcmHwParam.FrameBits, asound.PcmHwParam.PeriodBytes, asound.PcmHwParam.PeriodSize, 8);
+		this.quotient(asound.PcmHwParam.FrameBits, asound.PcmHwParam.BufferBytes, asound.PcmHwParam.BufferSize, 8);
+		this.quotient(asound.PcmHwParam.Channels, asound.PcmHwParam.FrameBits, asound.PcmHwParam.SampleBits);
+		this.quotient(asound.PcmHwParam.Rate, asound.PcmHwParam.PeriodSize, asound.PcmHwParam.PeriodTime, 1e6);
+		this.quotient(asound.PcmHwParam.Rate, asound.PcmHwParam.BufferSize, asound.PcmHwParam.BufferTime, 1e6);
+		this.quotient(asound.PcmHwParam.Periods, asound.PcmHwParam.BufferSize, asound.PcmHwParam.PeriodSize);
+		this.quotient(asound.PcmHwParam.PeriodSize, asound.PcmHwParam.BufferSize, asound.PcmHwParam.Periods);
+		this.quotient(asound.PcmHwParam.PeriodSize, asound.PcmHwParam.PeriodBytes, asound.PcmHwParam.FrameBits, 8);
+		this.product(asound.PcmHwParam.PeriodSize, asound.PcmHwParam.PeriodTime, asound.PcmHwParam.Rate, 1e6);
+		this.product(asound.PcmHwParam.BufferSize, asound.PcmHwParam.PeriodSize, asound.PcmHwParam.Periods);
+		this.quotient(asound.PcmHwParam.BufferSize, asound.PcmHwParam.BufferBytes, asound.PcmHwParam.FrameBits, 8);
+		this.product(asound.PcmHwParam.BufferSize, asound.PcmHwParam.BufferTime, asound.PcmHwParam.Rate, 1e6);
+		this.product(asound.PcmHwParam.PeriodBytes, asound.PcmHwParam.PeriodSize, asound.PcmHwParam.FrameBits, 8);
+		this.product(asound.PcmHwParam.BufferBytes, asound.PcmHwParam.BufferSize, asound.PcmHwParam.FrameBits, 8);
+		this.quotient(asound.PcmHwParam.PeriodTime, asound.PcmHwParam.PeriodSize, asound.PcmHwParam.Rate, 1e6);
+		this.quotient(asound.PcmHwParam.BufferTime, asound.PcmHwParam.BufferSize, asound.PcmHwParam.Rate, 1e6);
 	}
 
 	public add_rule(rule: Rule): void {
@@ -440,11 +446,13 @@ export class PcmHwConstraints {
 	/** Which subformats there are depends on the formats, i.e. `snd_pcm_hw_constraint_subformats` */
 	public subformats(): void {
 		this.add_rule({
-			dependencies: [Param.Subformat, Param.Format],
+			dependencies: [asound.PcmHwParam.Subformat, asound.PcmHwParam.Format],
 			apply(params) {
-				const has_linear = all_formats.some(format => test_mask(params.mask(Param.Format), format) && snd_pcm_format_linear(format));
-				const subformats = has_linear ? [SndPcmSubformat.STD, SndPcmSubformat.MSBITS_MAX] : [SndPcmSubformat.STD];
-				return refine_mask(params.mask(Param.Subformat), mask_of(subformats));
+				const has_linear = all_formats.some(
+					format => test_mask(params.mask(asound.PcmHwParam.Format), format) && snd_pcm_format_linear(format)
+				);
+				const subformats = has_linear ? [asound.PcmSubformat.STD, asound.PcmSubformat.MSBITS_MAX] : [asound.PcmSubformat.STD];
+				return refine_mask(params.mask(asound.PcmHwParam.Subformat), mask_of(subformats));
 			},
 		});
 	}
@@ -454,11 +462,11 @@ export class PcmHwConstraints {
 	 * @throws EINVAL if none are left
 	 */
 	public refine(params: PcmHwParams): void {
-		const requested = (param: Param): boolean => !!(params.rmask & (1 << param));
+		const requested = (param: asound.PcmHwParam): boolean => !!(params.rmask & (1 << param));
 
 		params.info = params.fifo_size = 0;
-		if (requested(Param.SampleBits)) params.msbits = 0;
-		if (requested(Param.Rate)) params.rate_num = params.rate_den = 0;
+		if (requested(asound.PcmHwParam.SampleBits)) params.msbits = 0;
+		if (requested(asound.PcmHwParam.Rate)) params.rate_num = params.rate_den = 0;
 
 		for (const param of mask_params) {
 			if (params.mask(param).every(word => !word)) throw withErrno('EINVAL');
@@ -476,7 +484,9 @@ export class PcmHwConstraints {
 
 	/** Apply rules until none of them change anything. One is only needed after something it depends on changed. */
 	protected apply_rules(params: PcmHwParams): void {
-		const changed_at = Array.from<unknown, number>({ length: Param.TickTime + 1 }, (_, param) => (params.rmask & (1 << param) ? 1 : 0));
+		const changed_at = Array.from<unknown, number>({ length: asound.PcmHwParam.TickTime + 1 }, (_, param) =>
+			params.rmask & (1 << param) ? 1 : 0
+		);
 		const applied_at = this.rules.map(() => 0);
 
 		let stamp = 2;
@@ -502,9 +512,18 @@ export class PcmHwConstraints {
 	 * That is the one with the first of everything, except for the buffer, which is as big as it can be.
 	 */
 	public choose(params: PcmHwParams): void {
-		const order = [Param.Access, Param.Format, Param.Subformat, Param.Channels, Param.Rate, Param.PeriodTime, Param.BufferSize, Param.TickTime];
+		const order = [
+			asound.PcmHwParam.Access,
+			asound.PcmHwParam.Format,
+			asound.PcmHwParam.Subformat,
+			asound.PcmHwParam.Channels,
+			asound.PcmHwParam.Rate,
+			asound.PcmHwParam.PeriodTime,
+			asound.PcmHwParam.BufferSize,
+			asound.PcmHwParam.TickTime,
+		];
 		for (const param of order) {
-			params.narrow(param, param == Param.BufferSize);
+			params.narrow(param, param == asound.PcmHwParam.BufferSize);
 			if (params.rmask) this.refine(params);
 		}
 	}
@@ -515,17 +534,17 @@ export function fixup_params(params: PcmHwParams, info: number): void {
 	const format = params.single_format();
 
 	if (!params.msbits) {
-		params.msbits = (format === undefined ? undefined : snd_pcm_format_width(format)) ?? params.single_value(Param.SampleBits) ?? 0;
+		params.msbits = (format === undefined ? undefined : snd_pcm_format_width(format)) ?? params.single_value(asound.PcmHwParam.SampleBits) ?? 0;
 	}
 
 	if (params.msbits && format !== undefined && snd_pcm_format_linear(format) && snd_pcm_format_width(format) != params.msbits) {
-		const subformat = params.mask(Param.Subformat);
-		subformat[0] &= ~(1 << SndPcmSubformat.MSBITS_MAX);
+		const subformat = params.mask(asound.PcmHwParam.Subformat);
+		subformat[0] &= ~(1 << asound.PcmSubformat.MSBITS_MAX);
 		if (subformat.every(word => !word)) throw withErrno('EINVAL');
 	}
 
 	if (!params.rate_den) {
-		const rate = params.single_value(Param.Rate);
+		const rate = params.single_value(asound.PcmHwParam.Rate);
 		if (rate !== undefined) Object.assign(params, { rate_num: rate, rate_den: 1 });
 	}
 

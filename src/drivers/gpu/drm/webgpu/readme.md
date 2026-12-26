@@ -23,12 +23,12 @@ Waiting is what sync objects are for. Memory is freed when nothing uses it: not 
 
 `size` is how much fits at `data`, and is set to how much there is. With a `size` of 0 that is all it does.
 
-| `query` |                                                      |
-| ------- | ---------------------------------------------------- |
-| 1       | `info`                                               |
-| 2       | the features, as a `u32` each                        |
-| 3       | `limits`, with the fields that `DrmWebgpuLimits` has |
-| 4       | `error`. This starts over once it is read.           |
+| `query` |                                             |
+| ------- | ------------------------------------------- |
+| 1       | `info`                                      |
+| 2       | the features, as a `u32` each               |
+| 3       | `limits`, with the fields that `Limits` has |
+| 4       | `error`. This starts over once it is read.  |
 
 ### Create
 

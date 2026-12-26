@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { DrmWebgpuSubmitRequest } from '@zenfs/linux/uapi/webgpu_drm';
-import { DrmWebgpuRange, DrmWebgpuSync, GpuRangeFlag, GpuSyncFlag } from '@zenfs/linux/uapi/webgpu_drm';
+import * as webgpu from '@zenfs/linux/uapi/webgpu_drm';
 import { Errno, withErrno } from 'kerium';
 import { dma_fence_context_alloc, DmaFence, on_all_signaled } from '../../../dma-buf/dma-fence.js';
 import type { DrmFile } from '../drm_file.js';
@@ -173,17 +172,13 @@ function start_jobs({ waiting }: GpuFile): void {
 	while (waiting[0]?.ready) waiting.shift()!.start();
 }
 
-function read_ranges(
-	file: DrmFile<GpuFile>,
-	references: GpuReferences,
-	request: DrmWebgpuSubmitRequest
-): { uploads: Upload[]; downloads: Download[] } {
+function read_ranges(file: DrmFile<GpuFile>, references: GpuReferences, request: webgpu.SubmitRequest): { uploads: Upload[]; downloads: Download[] } {
 	const uploads: Upload[] = [];
 	const downloads: Download[] = [];
 	const ranges = { offset: 0, count: request.range_count, stride: request.range_stride };
 
-	for (const { handle, flags, ...range } of read_array(DrmWebgpuRange, request.ranges ?? new Uint8Array(), ranges)) {
-		check_flags(flags, GpuRangeFlag.Upload | GpuRangeFlag.Download);
+	for (const { handle, flags, ...range } of read_array(webgpu.Range, request.ranges ?? new Uint8Array(), ranges)) {
+		check_flags(flags, webgpu.RangeFlag.Upload | webgpu.RangeFlag.Download);
 		const buffer = references.buffer(handle);
 		const [offset, size] = [range.offset, range.size].map(number_of);
 		if (!flags || !size || offset % 4 || size % 4 || offset + size > buffer.size) throw withErrno('EINVAL');
@@ -191,23 +186,23 @@ function read_ranges(
 		const mappings = [...buffer.mappings].filter(mapping => mapping.file === file && offset + size <= mapping.memory.byteLength);
 		if (!mappings.length) throw withErrno('EINVAL');
 
-		if (flags & GpuRangeFlag.Upload) uploads.push({ buffer, offset, data: mappings.at(-1)!.memory.subarray(offset, offset + size) });
-		if (flags & GpuRangeFlag.Download) downloads.push({ buffer, offset, size, mappings });
+		if (flags & webgpu.RangeFlag.Upload) uploads.push({ buffer, offset, data: mappings.at(-1)!.memory.subarray(offset, offset + size) });
+		if (flags & webgpu.RangeFlag.Download) downloads.push({ buffer, offset, size, mappings });
 	}
 
 	return { uploads, downloads };
 }
 
-function read_syncs(file: DrmFile<GpuFile>, request: DrmWebgpuSubmitRequest): { fences: DmaFence[]; signal: (fence: DmaFence) => void } {
+function read_syncs(file: DrmFile<GpuFile>, request: webgpu.SubmitRequest): { fences: DmaFence[]; signal: (fence: DmaFence) => void } {
 	const syncs = { offset: 0, count: request.sync_count, stride: request.sync_stride };
 	const fences: DmaFence[] = [];
 	const signals: ((fence: DmaFence) => void)[] = [];
 
-	for (const { handle, flags, point } of read_array(DrmWebgpuSync, request.syncs ?? new Uint8Array(), syncs)) {
-		check_flags(flags, GpuSyncFlag.Wait | GpuSyncFlag.Signal);
+	for (const { handle, flags, point } of read_array(webgpu.Sync, request.syncs ?? new Uint8Array(), syncs)) {
+		check_flags(flags, webgpu.SyncFlag.Wait | webgpu.SyncFlag.Signal);
 		if (!flags) throw withErrno('EINVAL');
-		if (flags & GpuSyncFlag.Wait) fences.push(drm_syncobj_find_fence(file, handle, point));
-		if (!(flags & GpuSyncFlag.Signal)) continue;
+		if (flags & webgpu.SyncFlag.Wait) fences.push(drm_syncobj_find_fence(file, handle, point));
+		if (!(flags & webgpu.SyncFlag.Signal)) continue;
 		const syncobj = drm_syncobj_find(file, handle);
 		signals.push(fence => syncobj.add_point(fence, point));
 	}
@@ -216,7 +211,7 @@ function read_syncs(file: DrmFile<GpuFile>, request: DrmWebgpuSubmitRequest): { 
 }
 
 /** Submit work to the GPU. This doesn't wait for any of it. */
-export function submit(file: DrmFile<GpuFile>, context: GpuContext, request: DrmWebgpuSubmitRequest): object {
+export function submit(file: DrmFile<GpuFile>, context: GpuContext, request: webgpu.SubmitRequest): object {
 	if (request.flags) throw withErrno('EINVAL');
 	if (request.commands_size && !request.commands) throw withErrno('EFAULT');
 

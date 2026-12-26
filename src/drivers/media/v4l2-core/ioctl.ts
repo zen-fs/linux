@@ -160,14 +160,14 @@ export const video_ioctls: Record<number, DeviceIoctl<VideoFile>> = {
 	}, IoctlFlag.Priority),
 
 	// Streaming
-	[v4l2.Ioctl.RequestBuffers]: video_ioctl(({ queue }, { count, type, memory }: v4l2.RequestBuffers, file): Fields<v4l2.RequestBuffers> => {
+	[v4l2.Ioctl.RequestBuffers]: video_ioctl(({ queue }, { count, type, memory }: v4l2.RequestBuffersArgs, file): Fields<v4l2.RequestBuffersArgs> => {
 		queue.verify_memory(memory, type);
 		if (queue.is_owned_by_other(file)) throw withErrno('EBUSY');
 		const allocated = queue.request(count, memory);
 		queue.owner = allocated ? file : undefined;
 		return { count: allocated, type, memory, capabilities: buffer_capabilities };
 	}, IoctlFlag.Priority | IoctlFlag.Queue),
-	[v4l2.Ioctl.CreateBuffers]: video_ioctl(({ queue }, argument: v4l2.CreateBuffers, file): Fields<v4l2.CreateBuffers> => {
+	[v4l2.Ioctl.CreateBuffers]: video_ioctl(({ queue }, argument: v4l2.CreateBuffersArgs, file): Fields<v4l2.CreateBuffersArgs> => {
 		const { count, memory, type, sizeimage } = argument;
 		queue.verify_memory(memory, type);
 		const index = queue.length;
@@ -201,13 +201,13 @@ export const video_ioctls: Record<number, DeviceIoctl<VideoFile>> = {
 	),
 
 	// Controls
-	[v4l2.Ioctl.QueryControl]: video_ioctl(({ controls }, { id }: v4l2.QueryControl): Fields<v4l2.QueryControl> => {
+	[v4l2.Ioctl.QueryControl]: video_ioctl(({ controls }, { id }: v4l2.QueryControlArgs): Fields<v4l2.QueryControlArgs> => {
 		const control = controls.query(id);
 		const common = pick(control, 'id', 'type', 'name', 'flags');
 		return control.type == v4l2.ControlType.Class ? common : { ...common, ...pick(control, 'minimum', 'maximum', 'step', 'default_value') };
 	}),
-	[v4l2.Ioctl.QueryExtendedControl]: video_ioctl(({ controls }, { id }: v4l2.QueryControl) => controls.query(id)),
-	[v4l2.Ioctl.QueryMenu]: video_ioctl(({ controls }, { id, index }: v4l2.QueryMenu): Fields<v4l2.QueryMenu> => {
+	[v4l2.Ioctl.QueryExtendedControl]: video_ioctl(({ controls }, { id }: v4l2.QueryControlArgs) => controls.query(id)),
+	[v4l2.Ioctl.QueryMenu]: video_ioctl(({ controls }, { id, index }: v4l2.QueryMenuArgs): Fields<v4l2.QueryMenuArgs> => {
 		return { id, index, name: controls.query_menu(id, index) };
 	}),
 	[v4l2.Ioctl.GetControl]: video_ioctl(({ controls }, { id }: v4l2.Control): Fields<v4l2.Control> => ({ id, value: controls.get(id) })),

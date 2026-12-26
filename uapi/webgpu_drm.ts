@@ -6,30 +6,30 @@
  */
 import { struct, types as t } from 'memium';
 import { cstring } from './abi.js';
-import { define_drm_ioctl, DRM_COMMAND_BASE, DRM_IOW, DRM_IOWR } from './drm.js';
+import * as drm from './drm.js';
 import type { StructValue } from './ioctl.js';
 
 /** What `DRM_IOCTL_WEBGPU_QUERY` can ask for */
-export enum GpuQuery {
-	/** {@link DrmWebgpuInfo} */
+export enum QuerySubject {
+	/** {@link Info} */
 	Info = 1,
-	/** The {@link GpuFeature} that there are, with 32 bits each */
+	/** The {@link Feature} that there are, with 32 bits each */
 	Features = 2,
-	/** {@link DrmWebgpuLimits} */
+	/** {@link Limits} */
 	Limits = 3,
-	/** {@link DrmWebgpuError}. Reading it clears it. */
+	/** {@link Error}. Reading it clears it. */
 	Error = 4,
 }
 
-export class DrmWebgpuQuery extends struct('drm_webgpu_query', {
-	/** {@link GpuQuery} */
+export class QueryArgs extends struct('drm_webgpu_query', {
+	/** {@link QuerySubject} */
 	query: t.uint32,
 	/** How many bytes fit at `data`. Set to how many there are. */
 	size: t.uint32,
 	data: t.uint64,
 }) {}
 
-export class DrmWebgpuInfo extends struct('drm_webgpu_info', {
+export class Info extends struct('drm_webgpu_info', {
 	vendor: cstring(64),
 	architecture: cstring(64),
 	device: cstring(64),
@@ -42,7 +42,7 @@ export class DrmWebgpuInfo extends struct('drm_webgpu_info', {
 }) {}
 
 /** The fields have the names that WebGPU has for them. Limits that the browser doesn't know are 0. */
-export class DrmWebgpuLimits extends struct('drm_webgpu_limits', {
+export class Limits extends struct('drm_webgpu_limits', {
 	maxTextureDimension1D: t.uint32,
 	maxTextureDimension2D: t.uint32,
 	maxTextureDimension3D: t.uint32,
@@ -77,7 +77,7 @@ export class DrmWebgpuLimits extends struct('drm_webgpu_limits', {
 }) {}
 
 /** The first thing that went wrong since the last time this was read */
-export class DrmWebgpuError extends struct('drm_webgpu_error', {
+export class Error extends struct('drm_webgpu_error', {
 	/** The submission that failed, or 0 when it was something else */
 	sequence: t.uint64,
 	/** An errno, or 0 when nothing went wrong */
@@ -89,10 +89,10 @@ export class DrmWebgpuError extends struct('drm_webgpu_error', {
 }) {}
 
 /** What `DRM_IOCTL_WEBGPU_CREATE` can make */
-export enum GpuObjectType {
-	/** {@link DrmWebgpuBuffer}, with a GEM handle */
+export enum ObjectType {
+	/** {@link Buffer}, with a GEM handle */
 	Buffer = 1,
-	/** {@link DrmWebgpuTexture}, with a GEM handle */
+	/** {@link Texture}, with a GEM handle */
 	Texture = 2,
 	TextureView = 3,
 	Sampler = 4,
@@ -105,15 +105,15 @@ export enum GpuObjectType {
 	QuerySet = 11,
 }
 
-export enum GpuCreateFlag {
+export enum CreateFlag {
 	/** Don't wait to find out whether it worked. Using an object that didn't fails. */
 	Async = 1 << 0,
 }
 
-export class DrmWebgpuCreate extends struct('drm_webgpu_create', {
-	/** {@link GpuObjectType} */
+export class CreateArgs extends struct('drm_webgpu_create', {
+	/** {@link ObjectType} */
 	type: t.uint32,
-	/** {@link GpuCreateFlag} */
+	/** {@link CreateFlag} */
 	flags: t.uint32,
 	/** The structure for the type, and after it everything that it refers to */
 	data: t.uint64,
@@ -127,9 +127,9 @@ export class DrmWebgpuCreate extends struct('drm_webgpu_create', {
 }) {}
 
 /** For what doesn't have a GEM handle */
-export class DrmWebgpuDestroy extends struct('drm_webgpu_destroy', { handle: t.uint32, pad: t.uint32 }) {}
+export class DestroyArgs extends struct('drm_webgpu_destroy', { handle: t.uint32, pad: t.uint32 }) {}
 
-export class DrmWebgpuMmapOffset extends struct('drm_webgpu_mmap_offset', {
+export class MmapOffsetArgs extends struct('drm_webgpu_mmap_offset', {
 	/** The GEM handle of a buffer */
 	handle: t.uint32,
 	pad: t.uint32,
@@ -137,23 +137,23 @@ export class DrmWebgpuMmapOffset extends struct('drm_webgpu_mmap_offset', {
 	offset: t.uint64,
 }) {}
 
-export enum GpuSyncFlag {
+export enum SyncFlag {
 	/** Start after the fence of the sync object */
 	Wait = 1 << 0,
 	/** Give the sync object a fence for when the submission is done */
 	Signal = 1 << 1,
 }
 
-export class DrmWebgpuSync extends struct('drm_webgpu_sync', {
+export class Sync extends struct('drm_webgpu_sync', {
 	/** A sync object */
 	handle: t.uint32,
-	/** {@link GpuSyncFlag} */
+	/** {@link SyncFlag} */
 	flags: t.uint32,
 	/** A point on its timeline, or 0 when it doesn't have one */
 	point: t.uint64,
 }) {}
 
-export enum GpuRangeFlag {
+export enum RangeFlag {
 	/** Copy from the mapping to the buffer before the commands */
 	Upload = 1 << 0,
 	/** Copy from the buffer to the mapping after the commands */
@@ -161,22 +161,22 @@ export enum GpuRangeFlag {
 }
 
 /** A part of a buffer that has to be the same in the mapping */
-export class DrmWebgpuRange extends struct('drm_webgpu_range', {
+export class Range extends struct('drm_webgpu_range', {
 	/** The GEM handle of a buffer */
 	handle: t.uint32,
-	/** {@link GpuRangeFlag} */
+	/** {@link RangeFlag} */
 	flags: t.uint32,
 	/** In bytes, like `size`. Both have to be multiples of 4. */
 	offset: t.uint64,
 	size: t.uint64,
 }) {}
 
-export class DrmWebgpuSubmit extends struct('drm_webgpu_submit', {
-	/** {@link GpuCommand}s one after another */
+export class SubmitArgs extends struct('drm_webgpu_submit', {
+	/** {@link Command}s one after another */
 	commands: t.uint64,
-	/** {@link DrmWebgpuSync} */
+	/** {@link Sync} */
 	syncs: t.uint64,
-	/** {@link DrmWebgpuRange} */
+	/** {@link Range} */
 	ranges: t.uint64,
 	/** In bytes */
 	commands_size: t.uint32,
@@ -187,41 +187,41 @@ export class DrmWebgpuSubmit extends struct('drm_webgpu_submit', {
 	/** The size of each element of `ranges` in bytes */
 	range_stride: t.uint32,
 	flags: t.uint32,
-	/** Set to the number that `DrmWebgpuError` has for the submission */
+	/** Set to the number that `Error` has for the submission */
 	sequence: t.uint64,
 }) {}
 
 /** `DRM_IOCTL_WEBGPU_*` */
-export enum DrmWebgpuCommand {
-	Query = DRM_IOWR(DRM_COMMAND_BASE + 0x00, DrmWebgpuQuery.size),
-	Create = DRM_IOWR(DRM_COMMAND_BASE + 0x01, DrmWebgpuCreate.size),
-	Destroy = DRM_IOW(DRM_COMMAND_BASE + 0x02, DrmWebgpuDestroy.size),
-	MmapOffset = DRM_IOWR(DRM_COMMAND_BASE + 0x03, DrmWebgpuMmapOffset.size),
-	Submit = DRM_IOWR(DRM_COMMAND_BASE + 0x04, DrmWebgpuSubmit.size),
+export enum Ioctl {
+	Query = drm.IOWR(drm.COMMAND_BASE + 0x00, QueryArgs.size),
+	Create = drm.IOWR(drm.COMMAND_BASE + 0x01, CreateArgs.size),
+	Destroy = drm.IOW(drm.COMMAND_BASE + 0x02, DestroyArgs.size),
+	MmapOffset = drm.IOWR(drm.COMMAND_BASE + 0x03, MmapOffsetArgs.size),
+	Submit = drm.IOWR(drm.COMMAND_BASE + 0x04, SubmitArgs.size),
 }
 
-export type DrmWebgpuCreateRequest = Omit<StructValue<DrmWebgpuCreate>, 'data'> & { data?: Uint8Array };
+export type CreateRequest = Omit<StructValue<CreateArgs>, 'data'> & { data?: Uint8Array };
 
-export type DrmWebgpuSubmitRequest = Omit<StructValue<DrmWebgpuSubmit>, 'commands' | 'syncs' | 'ranges'> & {
+export type SubmitRequest = Omit<StructValue<SubmitArgs>, 'commands' | 'syncs' | 'ranges'> & {
 	commands?: Uint8Array;
 	syncs?: Uint8Array;
 	ranges?: Uint8Array;
 };
 
 /** The most bytes that a descriptor or the commands of a submission can have */
-export const maxGpuDataSize = 256 * 1024 * 1024;
+export const maxDataSize = 256 * 1024 * 1024;
 
 /** The most sync objects or ranges that a submission can have */
-export const maxGpuSubmitCount = 65536;
+export const maxSubmitCount = 65536;
 
-define_drm_ioctl(DrmWebgpuCommand.Query, DrmWebgpuQuery, { data: { type: Uint8Array, count: 'size', out: true } });
-define_drm_ioctl(DrmWebgpuCommand.Create, DrmWebgpuCreate, { data: { type: Uint8Array, count: 'size', max: maxGpuDataSize } });
-define_drm_ioctl(DrmWebgpuCommand.Destroy, DrmWebgpuDestroy);
-define_drm_ioctl(DrmWebgpuCommand.MmapOffset, DrmWebgpuMmapOffset);
-define_drm_ioctl(DrmWebgpuCommand.Submit, DrmWebgpuSubmit, {
-	commands: { type: Uint8Array, count: 'commands_size', max: maxGpuDataSize },
-	syncs: { type: Uint8Array, count: 'sync_count', stride: 'sync_stride', max: maxGpuSubmitCount },
-	ranges: { type: Uint8Array, count: 'range_count', stride: 'range_stride', max: maxGpuSubmitCount },
+drm.define_ioctl_struct(Ioctl.Query, QueryArgs, { data: { type: Uint8Array, count: 'size', out: true } });
+drm.define_ioctl_struct(Ioctl.Create, CreateArgs, { data: { type: Uint8Array, count: 'size', max: maxDataSize } });
+drm.define_ioctl_struct(Ioctl.Destroy, DestroyArgs);
+drm.define_ioctl_struct(Ioctl.MmapOffset, MmapOffsetArgs);
+drm.define_ioctl_struct(Ioctl.Submit, SubmitArgs, {
+	commands: { type: Uint8Array, count: 'commands_size', max: maxDataSize },
+	syncs: { type: Uint8Array, count: 'sync_count', stride: 'sync_stride', max: maxSubmitCount },
+	ranges: { type: Uint8Array, count: 'range_count', stride: 'range_stride', max: maxSubmitCount },
 });
 
 /*
@@ -229,7 +229,7 @@ define_drm_ioctl(DrmWebgpuCommand.Submit, DrmWebgpuSubmit, {
  * Everything a structure refers to is in the same data, and offsets are from where the structure starts.
  */
 
-export class GpuArrayRef extends struct('drm_webgpu_array', {
+export class ArrayRef extends struct('drm_webgpu_array', {
 	/** In bytes */
 	offset: t.uint32,
 	count: t.uint32,
@@ -238,13 +238,13 @@ export class GpuArrayRef extends struct('drm_webgpu_array', {
 }) {}
 
 /** UTF-8 without a NUL */
-export class GpuStringRef extends struct('drm_webgpu_string', {
+export class StringRef extends struct('drm_webgpu_string', {
 	/** In bytes, like `length` */
 	offset: t.uint32,
 	length: t.uint32,
 }) {}
 
-export enum GpuFeature {
+export enum Feature {
 	'core-features-and-limits' = 1,
 	'depth-clip-control' = 2,
 	'depth32float-stencil8' = 3,
@@ -272,7 +272,7 @@ export enum GpuFeature {
 	'atomic-vec2u-min-max' = 25,
 }
 
-export enum GpuTextureFormat {
+export enum TextureFormat {
 	r8unorm = 1,
 	r8snorm = 2,
 	r8uint = 3,
@@ -376,7 +376,7 @@ export enum GpuTextureFormat {
 	'astc-12x12-unorm-srgb' = 101,
 }
 
-export enum GpuVertexFormat {
+export enum VertexFormat {
 	uint8 = 1,
 	uint8x2 = 2,
 	uint8x4 = 3,
@@ -421,13 +421,13 @@ export enum GpuVertexFormat {
 	'snorm10-10-10-2' = 42,
 }
 
-export enum GpuTextureDimension {
+export enum TextureDimension {
 	'1d' = 1,
 	'2d' = 2,
 	'3d' = 3,
 }
 
-export enum GpuTextureViewDimension {
+export enum TextureViewDimension {
 	'1d' = 1,
 	'2d' = 2,
 	'2d-array' = 3,
@@ -436,24 +436,24 @@ export enum GpuTextureViewDimension {
 	'3d' = 6,
 }
 
-export enum GpuTextureAspect {
+export enum TextureAspect {
 	all = 1,
 	'stencil-only' = 2,
 	'depth-only' = 3,
 }
 
-export enum GpuAddressMode {
+export enum AddressMode {
 	'clamp-to-edge' = 1,
 	repeat = 2,
 	'mirror-repeat' = 3,
 }
 
-export enum GpuFilterMode {
+export enum FilterMode {
 	nearest = 1,
 	linear = 2,
 }
 
-export enum GpuCompareFunction {
+export enum CompareFunction {
 	never = 1,
 	less = 2,
 	equal = 3,
@@ -464,19 +464,19 @@ export enum GpuCompareFunction {
 	always = 8,
 }
 
-export enum GpuBufferBindingType {
+export enum BufferBindingType {
 	uniform = 2,
 	storage = 3,
 	'read-only-storage' = 4,
 }
 
-export enum GpuSamplerBindingType {
+export enum SamplerBindingType {
 	filtering = 2,
 	'non-filtering' = 3,
 	comparison = 4,
 }
 
-export enum GpuTextureSampleType {
+export enum TextureSampleType {
 	float = 2,
 	'unfilterable-float' = 3,
 	depth = 4,
@@ -484,13 +484,13 @@ export enum GpuTextureSampleType {
 	uint = 6,
 }
 
-export enum GpuStorageTextureAccess {
+export enum StorageTextureAccess {
 	'write-only' = 2,
 	'read-only' = 3,
 	'read-write' = 4,
 }
 
-export enum GpuPrimitiveTopology {
+export enum PrimitiveTopology {
 	'point-list' = 1,
 	'line-list' = 2,
 	'line-strip' = 3,
@@ -498,28 +498,28 @@ export enum GpuPrimitiveTopology {
 	'triangle-strip' = 5,
 }
 
-export enum GpuIndexFormat {
+export enum IndexFormat {
 	uint16 = 1,
 	uint32 = 2,
 }
 
-export enum GpuFrontFace {
+export enum FrontFace {
 	ccw = 1,
 	cw = 2,
 }
 
-export enum GpuCullMode {
+export enum CullMode {
 	none = 1,
 	front = 2,
 	back = 3,
 }
 
-export enum GpuVertexStepMode {
+export enum VertexStepMode {
 	vertex = 1,
 	instance = 2,
 }
 
-export enum GpuStencilOperation {
+export enum StencilOperation {
 	keep = 1,
 	zero = 2,
 	replace = 3,
@@ -530,7 +530,7 @@ export enum GpuStencilOperation {
 	'decrement-wrap' = 8,
 }
 
-export enum GpuBlendFactor {
+export enum BlendFactor {
 	zero = 1,
 	one = 2,
 	src = 3,
@@ -550,7 +550,7 @@ export enum GpuBlendFactor {
 	'one-minus-src1-alpha' = 17,
 }
 
-export enum GpuBlendOperation {
+export enum BlendOperation {
 	add = 1,
 	subtract = 2,
 	'reverse-subtract' = 3,
@@ -558,22 +558,22 @@ export enum GpuBlendOperation {
 	max = 5,
 }
 
-export enum GpuLoadOp {
+export enum LoadOp {
 	load = 1,
 	clear = 2,
 }
 
-export enum GpuStoreOp {
+export enum StoreOp {
 	store = 1,
 	discard = 2,
 }
 
-export enum GpuQueryType {
+export enum QueryType {
 	occlusion = 1,
 	timestamp = 2,
 }
 
-export class DrmWebgpuBuffer extends struct('drm_webgpu_buffer', {
+export class Buffer extends struct('drm_webgpu_buffer', {
 	/** In bytes, which has to be a multiple of 4 */
 	size: t.uint64,
 	/** `GPUBufferUsage`, without the ones for mapping. Any buffer can be mapped with `mmap`. */
@@ -581,32 +581,32 @@ export class DrmWebgpuBuffer extends struct('drm_webgpu_buffer', {
 	pad: t.uint32,
 }) {}
 
-export class DrmWebgpuTexture extends struct('drm_webgpu_texture', {
+export class Texture extends struct('drm_webgpu_texture', {
 	width: t.uint32,
 	height: t.uint32,
 	depth_or_layers: t.uint32,
 	/** 0 for 1, like `sample_count` */
 	mip_level_count: t.uint32,
 	sample_count: t.uint32,
-	/** {@link GpuTextureDimension} */
+	/** {@link TextureDimension} */
 	dimension: t.uint32,
-	/** {@link GpuTextureFormat} */
+	/** {@link TextureFormat} */
 	format: t.uint32,
 	/** `GPUTextureUsage` */
 	usage: t.uint32,
-	/** The other {@link GpuTextureFormat} that views can have, with 32 bits each */
-	view_formats: GpuArrayRef,
+	/** The other {@link TextureFormat} that views can have, with 32 bits each */
+	view_formats: ArrayRef,
 	pad: t.uint32,
 }) {}
 
-export class DrmWebgpuTextureView extends struct('drm_webgpu_texture_view', {
+export class TextureView extends struct('drm_webgpu_texture_view', {
 	/** A GEM handle */
 	texture: t.uint32,
-	/** {@link GpuTextureFormat} */
+	/** {@link TextureFormat} */
 	format: t.uint32,
-	/** {@link GpuTextureViewDimension} */
+	/** {@link TextureViewDimension} */
 	dimension: t.uint32,
-	/** {@link GpuTextureAspect} */
+	/** {@link TextureAspect} */
 	aspect: t.uint32,
 	base_mip_level: t.uint32,
 	/** 0 for the rest, like `array_layer_count` */
@@ -618,65 +618,65 @@ export class DrmWebgpuTextureView extends struct('drm_webgpu_texture_view', {
 	pad: t.uint32,
 }) {}
 
-export class DrmWebgpuSampler extends struct('drm_webgpu_sampler', {
-	/** {@link GpuAddressMode} */
+export class Sampler extends struct('drm_webgpu_sampler', {
+	/** {@link AddressMode} */
 	address_mode_u: t.uint32,
 	address_mode_v: t.uint32,
 	address_mode_w: t.uint32,
-	/** {@link GpuFilterMode} */
+	/** {@link FilterMode} */
 	mag_filter: t.uint32,
 	min_filter: t.uint32,
 	mipmap_filter: t.uint32,
 	lod_min_clamp: t.float32,
 	lod_max_clamp: t.float32,
-	/** {@link GpuCompareFunction}, or 0 for a sampler that doesn't compare */
+	/** {@link CompareFunction}, or 0 for a sampler that doesn't compare */
 	compare: t.uint32,
 	/** 0 for 1 */
 	max_anisotropy: t.uint32,
 }) {}
 
-export class DrmWebgpuShaderModule extends struct('drm_webgpu_shader_module', {
+export class ShaderModule extends struct('drm_webgpu_shader_module', {
 	/** WGSL */
-	code: GpuStringRef,
+	code: StringRef,
 }) {}
 
 /** What a binding is */
-export enum GpuBindingType {
+export enum BindingType {
 	Buffer = 1,
 	Sampler = 2,
 	Texture = 3,
 	StorageTexture = 4,
 }
 
-export enum GpuBindingFlag {
+export enum BindingFlag {
 	/** For buffers */
 	DynamicOffset = 1 << 0,
 	/** For textures */
 	Multisampled = 1 << 1,
 }
 
-export class GpuBindGroupLayoutEntry extends struct('drm_webgpu_bind_group_layout_entry', {
+export class BindGroupLayoutEntry extends struct('drm_webgpu_bind_group_layout_entry', {
 	binding: t.uint32,
 	/** `GPUShaderStage` */
 	visibility: t.uint32,
-	/** {@link GpuBindingType} */
+	/** {@link BindingType} */
 	type: t.uint32,
-	/** {@link GpuBufferBindingType}, {@link GpuSamplerBindingType}, {@link GpuTextureSampleType} or {@link GpuStorageTextureAccess} */
+	/** {@link BufferBindingType}, {@link SamplerBindingType}, {@link TextureSampleType} or {@link StorageTextureAccess} */
 	kind: t.uint32,
-	/** {@link GpuBindingFlag} */
+	/** {@link BindingFlag} */
 	flags: t.uint32,
-	/** {@link GpuTextureViewDimension} for textures and storage textures */
+	/** {@link TextureViewDimension} for textures and storage textures */
 	view_dimension: t.uint32,
-	/** {@link GpuTextureFormat} for storage textures */
+	/** {@link TextureFormat} for storage textures */
 	format: t.uint32,
 	pad: t.uint32,
 	/** For buffers, in bytes */
 	min_binding_size: t.uint64,
 }) {}
 
-export class DrmWebgpuBindGroupLayout extends struct('drm_webgpu_bind_group_layout', {
-	/** {@link GpuBindGroupLayoutEntry} */
-	entries: GpuArrayRef,
+export class BindGroupLayout extends struct('drm_webgpu_bind_group_layout', {
+	/** {@link BindGroupLayoutEntry} */
+	entries: ArrayRef,
 	/** Take the layout from this pipeline instead of `entries`, unless it is 0 */
 	pipeline: t.uint32,
 	/** Which of the layouts of the pipeline to take */
@@ -684,9 +684,9 @@ export class DrmWebgpuBindGroupLayout extends struct('drm_webgpu_bind_group_layo
 	pad: t.uint32,
 }) {}
 
-export class GpuBindGroupEntry extends struct('drm_webgpu_bind_group_entry', {
+export class BindGroupEntry extends struct('drm_webgpu_bind_group_entry', {
 	binding: t.uint32,
-	/** {@link GpuBindingType}, where storage textures are textures */
+	/** {@link BindingType}, where storage textures are textures */
 	type: t.uint32,
 	/** The GEM handle of a buffer, or a sampler or texture view */
 	handle: t.uint32,
@@ -697,38 +697,38 @@ export class GpuBindGroupEntry extends struct('drm_webgpu_bind_group_entry', {
 	size: t.uint64,
 }) {}
 
-export class DrmWebgpuBindGroup extends struct('drm_webgpu_bind_group', {
+export class BindGroup extends struct('drm_webgpu_bind_group', {
 	layout: t.uint32,
-	/** {@link GpuBindGroupEntry} */
-	entries: GpuArrayRef,
+	/** {@link BindGroupEntry} */
+	entries: ArrayRef,
 }) {}
 
-export class DrmWebgpuPipelineLayout extends struct('drm_webgpu_pipeline_layout', {
+export class PipelineLayout extends struct('drm_webgpu_pipeline_layout', {
 	/** Handles of bind group layouts with 32 bits each, where 0 is a group that isn't used */
-	bind_group_layouts: GpuArrayRef,
+	bind_group_layouts: ArrayRef,
 	pad: t.uint32,
 }) {}
 
 /** The value of an `override` in a shader */
-export class GpuConstant extends struct('drm_webgpu_constant', { name: GpuStringRef, value: t.float64 }) {}
+export class Constant extends struct('drm_webgpu_constant', { name: StringRef, value: t.float64 }) {}
 
-export class GpuProgrammableStage extends struct('drm_webgpu_programmable_stage', {
+export class ProgrammableStage extends struct('drm_webgpu_programmable_stage', {
 	module: t.uint32,
 	/** Can be empty when the module only has one for the stage */
-	entry_point: GpuStringRef,
-	/** {@link GpuConstant} */
-	constants: GpuArrayRef,
+	entry_point: StringRef,
+	/** {@link Constant} */
+	constants: ArrayRef,
 }) {}
 
-export class DrmWebgpuComputePipeline extends struct('drm_webgpu_compute_pipeline', {
+export class ComputePipeline extends struct('drm_webgpu_compute_pipeline', {
 	/** 0 to have one made from the shader */
 	layout: t.uint32,
-	compute: GpuProgrammableStage,
+	compute: ProgrammableStage,
 	pad: t.uint32,
 }) {}
 
-export class GpuVertexAttribute extends struct('drm_webgpu_vertex_attribute', {
-	/** {@link GpuVertexFormat} */
+export class VertexAttribute extends struct('drm_webgpu_vertex_attribute', {
+	/** {@link VertexFormat} */
 	format: t.uint32,
 	shader_location: t.uint32,
 	/** In bytes */
@@ -736,85 +736,85 @@ export class GpuVertexAttribute extends struct('drm_webgpu_vertex_attribute', {
 }) {}
 
 /** One where everything is 0 is a slot that isn't used */
-export class GpuVertexBufferLayout extends struct('drm_webgpu_vertex_buffer_layout', {
+export class VertexBufferLayout extends struct('drm_webgpu_vertex_buffer_layout', {
 	/** In bytes */
 	array_stride: t.uint64,
-	/** {@link GpuVertexStepMode} */
+	/** {@link VertexStepMode} */
 	step_mode: t.uint32,
-	/** {@link GpuVertexAttribute} */
-	attributes: GpuArrayRef,
+	/** {@link VertexAttribute} */
+	attributes: ArrayRef,
 }) {}
 
-export class GpuBlendComponent extends struct('drm_webgpu_blend_component', {
-	/** {@link GpuBlendFactor} */
+export class BlendComponent extends struct('drm_webgpu_blend_component', {
+	/** {@link BlendFactor} */
 	src_factor: t.uint32,
 	dst_factor: t.uint32,
-	/** {@link GpuBlendOperation} */
+	/** {@link BlendOperation} */
 	operation: t.uint32,
 }) {}
 
-export enum GpuColorTargetFlag {
+export enum ColorTargetFlag {
 	/** Use `color` and `alpha` */
 	Blend = 1 << 0,
 }
 
-export class GpuColorTarget extends struct('drm_webgpu_color_target', {
-	/** {@link GpuTextureFormat}, or 0 for an attachment that isn't used */
+export class ColorTarget extends struct('drm_webgpu_color_target', {
+	/** {@link TextureFormat}, or 0 for an attachment that isn't used */
 	format: t.uint32,
 	/** `GPUColorWrite`, where 0 is nothing */
 	write_mask: t.uint32,
-	/** {@link GpuColorTargetFlag} */
+	/** {@link ColorTargetFlag} */
 	flags: t.uint32,
-	color: GpuBlendComponent,
-	alpha: GpuBlendComponent,
+	color: BlendComponent,
+	alpha: BlendComponent,
 	pad: t.uint32,
 }) {}
 
-export class GpuStencilFace extends struct('drm_webgpu_stencil_face', {
-	/** {@link GpuCompareFunction} */
+export class StencilFace extends struct('drm_webgpu_stencil_face', {
+	/** {@link CompareFunction} */
 	compare: t.uint32,
-	/** {@link GpuStencilOperation} */
+	/** {@link StencilOperation} */
 	fail_operation: t.uint32,
 	depth_fail_operation: t.uint32,
 	pass_operation: t.uint32,
 }) {}
 
-export enum GpuRenderPipelineFlag {
+export enum RenderPipelineFlag {
 	UnclippedDepth = 1 << 0,
 	AlphaToCoverage = 1 << 1,
 	DepthWrite = 1 << 2,
 }
 
-export class DrmWebgpuRenderPipeline extends struct('drm_webgpu_render_pipeline', {
+export class RenderPipeline extends struct('drm_webgpu_render_pipeline', {
 	/** 0 to have one made from the shaders */
 	layout: t.uint32,
-	/** {@link GpuRenderPipelineFlag} */
+	/** {@link RenderPipelineFlag} */
 	flags: t.uint32,
-	/** {@link GpuPrimitiveTopology} */
+	/** {@link PrimitiveTopology} */
 	topology: t.uint32,
-	/** {@link GpuIndexFormat} */
+	/** {@link IndexFormat} */
 	strip_index_format: t.uint32,
-	/** {@link GpuFrontFace} */
+	/** {@link FrontFace} */
 	front_face: t.uint32,
-	/** {@link GpuCullMode} */
+	/** {@link CullMode} */
 	cull_mode: t.uint32,
 	/** 0 for 1 */
 	sample_count: t.uint32,
 	/** Usually `0xffffffff` */
 	sample_mask: t.uint32,
-	vertex: GpuProgrammableStage,
+	vertex: ProgrammableStage,
 	/** Nothing is drawn when its module is 0 */
-	fragment: GpuProgrammableStage,
-	/** {@link GpuVertexBufferLayout} */
-	vertex_buffers: GpuArrayRef,
-	/** {@link GpuColorTarget} */
-	targets: GpuArrayRef,
-	/** {@link GpuTextureFormat}, or 0 for no depth or stencil */
+	fragment: ProgrammableStage,
+	/** {@link VertexBufferLayout} */
+	vertex_buffers: ArrayRef,
+	/** {@link ColorTarget} */
+	targets: ArrayRef,
+	/** {@link TextureFormat}, or 0 for no depth or stencil */
 	depth_stencil_format: t.uint32,
-	/** {@link GpuCompareFunction} */
+	/** {@link CompareFunction} */
 	depth_compare: t.uint32,
-	stencil_front: GpuStencilFace,
-	stencil_back: GpuStencilFace,
+	stencil_front: StencilFace,
+	stencil_back: StencilFace,
 	/** Usually `0xffffffff`, like `stencil_write_mask` */
 	stencil_read_mask: t.uint32,
 	stencil_write_mask: t.uint32,
@@ -824,14 +824,14 @@ export class DrmWebgpuRenderPipeline extends struct('drm_webgpu_render_pipeline'
 	pad: t.uint32,
 }) {}
 
-export class DrmWebgpuQuerySet extends struct('drm_webgpu_query_set', {
-	/** {@link GpuQueryType} */
+export class QuerySet extends struct('drm_webgpu_query_set', {
+	/** {@link QueryType} */
 	type: t.uint32,
 	count: t.uint32,
 }) {}
 
 /** What a command is */
-export enum GpuCommand {
+export enum Command {
 	CopyBufferToBuffer = 0x01,
 	CopyBufferToTexture = 0x02,
 	CopyTextureToBuffer = 0x03,
@@ -864,8 +864,8 @@ export enum GpuCommand {
 }
 
 /** What every command starts with */
-export class GpuCommandHeader extends struct('drm_webgpu_command', {
-	/** {@link GpuCommand} */
+export class CommandHeader extends struct('drm_webgpu_command', {
+	/** {@link Command} */
 	type: t.uint16,
 	/** The size of the structure in bytes, along with this header */
 	struct_size: t.uint16,
@@ -874,11 +874,11 @@ export class GpuCommandHeader extends struct('drm_webgpu_command', {
 }) {}
 
 /** The query index of a pass that doesn't have one, and the slice of an attachment that isn't 3D */
-export const gpuUndefined = 0xffffffff;
+export const UNDEFINED = 0xffffffff;
 
-const header = { header: GpuCommandHeader };
+const header = { header: CommandHeader };
 
-export class GpuCopyBufferToBuffer extends struct('drm_webgpu_copy_buffer_to_buffer', {
+export class CopyBufferToBuffer extends struct('drm_webgpu_copy_buffer_to_buffer', {
 	...header,
 	source: t.uint32,
 	destination: t.uint32,
@@ -888,7 +888,7 @@ export class GpuCopyBufferToBuffer extends struct('drm_webgpu_copy_buffer_to_buf
 	size: t.uint64,
 }) {}
 
-export class GpuTexelBuffer extends struct('drm_webgpu_texel_buffer', {
+export class TexelBuffer extends struct('drm_webgpu_texel_buffer', {
 	/** The GEM handle of a buffer */
 	handle: t.uint32,
 	/** 0 when there is only one row */
@@ -900,40 +900,40 @@ export class GpuTexelBuffer extends struct('drm_webgpu_texel_buffer', {
 	offset: t.uint64,
 }) {}
 
-export class GpuTexelTexture extends struct('drm_webgpu_texel_texture', {
+export class TexelTexture extends struct('drm_webgpu_texel_texture', {
 	texture: t.uint32,
 	mip_level: t.uint32,
 	x: t.uint32,
 	y: t.uint32,
 	z: t.uint32,
-	/** {@link GpuTextureAspect} */
+	/** {@link TextureAspect} */
 	aspect: t.uint32,
 }) {}
 
 const copy_size = { width: t.uint32, height: t.uint32, depth_or_layers: t.uint32, pad: t.uint32 };
 
-export class GpuCopyBufferToTexture extends struct('drm_webgpu_copy_buffer_to_texture', {
+export class CopyBufferToTexture extends struct('drm_webgpu_copy_buffer_to_texture', {
 	...header,
-	source: GpuTexelBuffer,
-	destination: GpuTexelTexture,
+	source: TexelBuffer,
+	destination: TexelTexture,
 	...copy_size,
 }) {}
 
-export class GpuCopyTextureToBuffer extends struct('drm_webgpu_copy_texture_to_buffer', {
+export class CopyTextureToBuffer extends struct('drm_webgpu_copy_texture_to_buffer', {
 	...header,
-	source: GpuTexelTexture,
-	destination: GpuTexelBuffer,
+	source: TexelTexture,
+	destination: TexelBuffer,
 	...copy_size,
 }) {}
 
-export class GpuCopyTextureToTexture extends struct('drm_webgpu_copy_texture_to_texture', {
+export class CopyTextureToTexture extends struct('drm_webgpu_copy_texture_to_texture', {
 	...header,
-	source: GpuTexelTexture,
-	destination: GpuTexelTexture,
+	source: TexelTexture,
+	destination: TexelTexture,
 	...copy_size,
 }) {}
 
-export class GpuClearBuffer extends struct('drm_webgpu_clear_buffer', {
+export class ClearBuffer extends struct('drm_webgpu_clear_buffer', {
 	...header,
 	/** The GEM handle of a buffer */
 	handle: t.uint32,
@@ -944,7 +944,7 @@ export class GpuClearBuffer extends struct('drm_webgpu_clear_buffer', {
 	size: t.uint64,
 }) {}
 
-export class GpuResolveQuerySet extends struct('drm_webgpu_resolve_query_set', {
+export class ResolveQuerySet extends struct('drm_webgpu_resolve_query_set', {
 	...header,
 	query_set: t.uint32,
 	first_query: t.uint32,
@@ -954,85 +954,85 @@ export class GpuResolveQuerySet extends struct('drm_webgpu_resolve_query_set', {
 	destination_offset: t.uint64,
 }) {}
 
-/** Queries to write the time to, with `gpuUndefined` for ones that aren't needed */
-export class GpuTimestampWrites extends struct('drm_webgpu_timestamp_writes', {
+/** Queries to write the time to, with `UNDEFINED` for ones that aren't needed */
+export class TimestampWrites extends struct('drm_webgpu_timestamp_writes', {
 	/** 0 for none */
 	query_set: t.uint32,
 	beginning_index: t.uint32,
 	end_index: t.uint32,
 }) {}
 
-export class GpuBeginComputePass extends struct('drm_webgpu_begin_compute_pass', {
+export class BeginComputePass extends struct('drm_webgpu_begin_compute_pass', {
 	...header,
-	timestamps: GpuTimestampWrites,
+	timestamps: TimestampWrites,
 	pad: t.uint32,
 }) {}
 
-export class GpuColorAttachment extends struct('drm_webgpu_color_attachment', {
+export class ColorAttachment extends struct('drm_webgpu_color_attachment', {
 	/** A texture view, or 0 for an attachment that isn't used */
 	view: t.uint32,
 	/** A texture view, or 0 for none */
 	resolve_target: t.uint32,
-	/** `gpuUndefined` unless the view is 3D */
+	/** `UNDEFINED` unless the view is 3D */
 	depth_slice: t.uint32,
-	/** {@link GpuLoadOp} */
+	/** {@link LoadOp} */
 	load_operation: t.uint32,
-	/** {@link GpuStoreOp} */
+	/** {@link StoreOp} */
 	store_operation: t.uint32,
 	pad: t.uint32,
 	/** Red, green, blue and alpha */
 	clear_value: t.float64(4),
 }) {}
 
-export enum GpuDepthStencilFlag {
+export enum DepthStencilFlag {
 	DepthReadOnly = 1 << 0,
 	StencilReadOnly = 1 << 1,
 }
 
-export class GpuDepthStencilAttachment extends struct('drm_webgpu_depth_stencil_attachment', {
+export class DepthStencilAttachment extends struct('drm_webgpu_depth_stencil_attachment', {
 	/** A texture view, or 0 for none */
 	view: t.uint32,
-	/** {@link GpuDepthStencilFlag} */
+	/** {@link DepthStencilFlag} */
 	flags: t.uint32,
-	/** {@link GpuLoadOp} */
+	/** {@link LoadOp} */
 	depth_load_operation: t.uint32,
-	/** {@link GpuStoreOp} */
+	/** {@link StoreOp} */
 	depth_store_operation: t.uint32,
 	depth_clear_value: t.float32,
-	/** {@link GpuLoadOp} */
+	/** {@link LoadOp} */
 	stencil_load_operation: t.uint32,
-	/** {@link GpuStoreOp} */
+	/** {@link StoreOp} */
 	stencil_store_operation: t.uint32,
 	stencil_clear_value: t.uint32,
 }) {}
 
-export class GpuBeginRenderPass extends struct('drm_webgpu_begin_render_pass', {
+export class BeginRenderPass extends struct('drm_webgpu_begin_render_pass', {
 	...header,
-	/** {@link GpuColorAttachment} */
-	color_attachments: GpuArrayRef,
+	/** {@link ColorAttachment} */
+	color_attachments: ArrayRef,
 	/** 0 for none */
 	occlusion_query_set: t.uint32,
-	depth_stencil: GpuDepthStencilAttachment,
-	timestamps: GpuTimestampWrites,
+	depth_stencil: DepthStencilAttachment,
+	timestamps: TimestampWrites,
 	pad: t.uint32,
 }) {}
 
-export class GpuSetPipeline extends struct('drm_webgpu_set_pipeline', { ...header, pipeline: t.uint32, pad: t.uint32 }) {}
+export class SetPipeline extends struct('drm_webgpu_set_pipeline', { ...header, pipeline: t.uint32, pad: t.uint32 }) {}
 
-export class GpuSetBindGroup extends struct('drm_webgpu_set_bind_group', {
+export class SetBindGroup extends struct('drm_webgpu_set_bind_group', {
 	...header,
 	index: t.uint32,
 	/** 0 for none */
 	bind_group: t.uint32,
 	/** In bytes, with 32 bits each */
-	dynamic_offsets: GpuArrayRef,
+	dynamic_offsets: ArrayRef,
 	pad: t.uint32,
 }) {}
 
-export class GpuDispatch extends struct('drm_webgpu_dispatch', { ...header, x: t.uint32, y: t.uint32, z: t.uint32, pad: t.uint32 }) {}
+export class Dispatch extends struct('drm_webgpu_dispatch', { ...header, x: t.uint32, y: t.uint32, z: t.uint32, pad: t.uint32 }) {}
 
 /** Also for `DrawIndirect` and `DrawIndexedIndirect` */
-export class GpuIndirect extends struct('drm_webgpu_indirect', {
+export class Indirect extends struct('drm_webgpu_indirect', {
 	...header,
 	/** The GEM handle of a buffer */
 	handle: t.uint32,
@@ -1041,7 +1041,7 @@ export class GpuIndirect extends struct('drm_webgpu_indirect', {
 	offset: t.uint64,
 }) {}
 
-export class GpuSetVertexBuffer extends struct('drm_webgpu_set_vertex_buffer', {
+export class SetVertexBuffer extends struct('drm_webgpu_set_vertex_buffer', {
 	...header,
 	slot: t.uint32,
 	/** The GEM handle of a buffer, or 0 for none */
@@ -1052,11 +1052,11 @@ export class GpuSetVertexBuffer extends struct('drm_webgpu_set_vertex_buffer', {
 	size: t.uint64,
 }) {}
 
-export class GpuSetIndexBuffer extends struct('drm_webgpu_set_index_buffer', {
+export class SetIndexBuffer extends struct('drm_webgpu_set_index_buffer', {
 	...header,
 	/** The GEM handle of a buffer */
 	handle: t.uint32,
-	/** {@link GpuIndexFormat} */
+	/** {@link IndexFormat} */
 	format: t.uint32,
 	/** In bytes */
 	offset: t.uint64,
@@ -1064,7 +1064,7 @@ export class GpuSetIndexBuffer extends struct('drm_webgpu_set_index_buffer', {
 	size: t.uint64,
 }) {}
 
-export class GpuDraw extends struct('drm_webgpu_draw', {
+export class Draw extends struct('drm_webgpu_draw', {
 	...header,
 	vertex_count: t.uint32,
 	instance_count: t.uint32,
@@ -1072,7 +1072,7 @@ export class GpuDraw extends struct('drm_webgpu_draw', {
 	first_instance: t.uint32,
 }) {}
 
-export class GpuDrawIndexed extends struct('drm_webgpu_draw_indexed', {
+export class DrawIndexed extends struct('drm_webgpu_draw_indexed', {
 	...header,
 	index_count: t.uint32,
 	instance_count: t.uint32,
@@ -1082,7 +1082,7 @@ export class GpuDrawIndexed extends struct('drm_webgpu_draw_indexed', {
 	pad: t.uint32,
 }) {}
 
-export class GpuSetViewport extends struct('drm_webgpu_set_viewport', {
+export class SetViewport extends struct('drm_webgpu_set_viewport', {
 	...header,
 	x: t.float32,
 	y: t.float32,
@@ -1092,7 +1092,7 @@ export class GpuSetViewport extends struct('drm_webgpu_set_viewport', {
 	max_depth: t.float32,
 }) {}
 
-export class GpuSetScissor extends struct('drm_webgpu_set_scissor', {
+export class SetScissor extends struct('drm_webgpu_set_scissor', {
 	...header,
 	x: t.uint32,
 	y: t.uint32,
@@ -1100,11 +1100,11 @@ export class GpuSetScissor extends struct('drm_webgpu_set_scissor', {
 	height: t.uint32,
 }) {}
 
-export class GpuSetBlendConstant extends struct('drm_webgpu_set_blend_constant', {
+export class SetBlendConstant extends struct('drm_webgpu_set_blend_constant', {
 	...header,
 	/** Red, green, blue and alpha */
 	color: t.float64(4),
 }) {}
 
 /** Also for `BeginOcclusionQuery`, with the index of the query */
-export class GpuSetNumber extends struct('drm_webgpu_set_number', { ...header, value: t.uint32, pad: t.uint32 }) {}
+export class SetNumber extends struct('drm_webgpu_set_number', { ...header, value: t.uint32, pad: t.uint32 }) {}

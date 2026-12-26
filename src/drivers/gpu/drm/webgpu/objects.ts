@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { DrmWebgpuBindGroupLayout, GpuBindGroupEntry, GpuBindGroupLayoutEntry, GpuProgrammableStage } from '@zenfs/linux/uapi/webgpu_drm';
-import * as uapi from '@zenfs/linux/uapi/webgpu_drm';
-import { GpuBindingFlag, GpuBindingType, GpuObjectType, GpuRenderPipelineFlag, GpuTextureFormat } from '@zenfs/linux/uapi/webgpu_drm';
+import * as webgpu from '@zenfs/linux/uapi/webgpu_drm';
 import { withErrno } from 'kerium';
 import type { DeviceMapping } from '../../../../fs/devtmpfs.js';
 import { RefCounted } from '../../../../kref.js';
@@ -78,15 +76,15 @@ export class GpuTexture extends GemObject {
 
 /** What WebGPU has for each type of object that isn't memory */
 export interface GpuResources {
-	[GpuObjectType.TextureView]: GPUTextureView;
-	[GpuObjectType.Sampler]: GPUSampler;
-	[GpuObjectType.ShaderModule]: GPUShaderModule;
-	[GpuObjectType.BindGroupLayout]: GPUBindGroupLayout;
-	[GpuObjectType.BindGroup]: GPUBindGroup;
-	[GpuObjectType.PipelineLayout]: GPUPipelineLayout;
-	[GpuObjectType.ComputePipeline]: GPUComputePipeline;
-	[GpuObjectType.RenderPipeline]: GPURenderPipeline;
-	[GpuObjectType.QuerySet]: GPUQuerySet;
+	[webgpu.ObjectType.TextureView]: GPUTextureView;
+	[webgpu.ObjectType.Sampler]: GPUSampler;
+	[webgpu.ObjectType.ShaderModule]: GPUShaderModule;
+	[webgpu.ObjectType.BindGroupLayout]: GPUBindGroupLayout;
+	[webgpu.ObjectType.BindGroup]: GPUBindGroup;
+	[webgpu.ObjectType.PipelineLayout]: GPUPipelineLayout;
+	[webgpu.ObjectType.ComputePipeline]: GPUComputePipeline;
+	[webgpu.ObjectType.RenderPipeline]: GPURenderPipeline;
+	[webgpu.ObjectType.QuerySet]: GPUQuerySet;
 }
 
 export type GpuResourceType = keyof GpuResources;
@@ -103,7 +101,7 @@ export class GpuObject<Type extends GpuResourceType = GpuResourceType> extends R
 	}
 
 	protected override free(): void {
-		if (this.type == GpuObjectType.QuerySet) (this.resource as GPUQuerySet).destroy();
+		if (this.type == webgpu.ObjectType.QuerySet) (this.resource as GPUQuerySet).destroy();
 		for (const used of this.uses) used.unref();
 	}
 }
@@ -171,36 +169,36 @@ function layout_entry({
 	view_dimension,
 	format,
 	min_binding_size,
-}: GpuBindGroupLayoutEntry): GPUBindGroupLayoutEntry {
-	const viewDimension = name_of(uapi.GpuTextureViewDimension, view_dimension);
+}: webgpu.BindGroupLayoutEntry): GPUBindGroupLayoutEntry {
+	const viewDimension = name_of(webgpu.TextureViewDimension, view_dimension);
 
-	switch (type as GpuBindingType) {
-		case GpuBindingType.Buffer: {
-			check_flags(flags, GpuBindingFlag.DynamicOffset);
+	switch (type as webgpu.BindingType) {
+		case webgpu.BindingType.Buffer: {
+			check_flags(flags, webgpu.BindingFlag.DynamicOffset);
 			const buffer = {
-				type: name_of(uapi.GpuBufferBindingType, kind),
-				hasDynamicOffset: !!(flags & GpuBindingFlag.DynamicOffset),
+				type: name_of(webgpu.BufferBindingType, kind),
+				hasDynamicOffset: !!(flags & webgpu.BindingFlag.DynamicOffset),
 				minBindingSize: number_of(min_binding_size),
 			};
 			return { binding, visibility, buffer };
 		}
-		case GpuBindingType.Sampler:
+		case webgpu.BindingType.Sampler:
 			check_flags(flags, 0);
-			return { binding, visibility, sampler: { type: name_of(uapi.GpuSamplerBindingType, kind) } };
-		case GpuBindingType.Texture: {
-			check_flags(flags, GpuBindingFlag.Multisampled);
+			return { binding, visibility, sampler: { type: name_of(webgpu.SamplerBindingType, kind) } };
+		case webgpu.BindingType.Texture: {
+			check_flags(flags, webgpu.BindingFlag.Multisampled);
 			const texture = {
-				sampleType: name_of(uapi.GpuTextureSampleType, kind),
+				sampleType: name_of(webgpu.TextureSampleType, kind),
 				viewDimension,
-				multisampled: !!(flags & GpuBindingFlag.Multisampled),
+				multisampled: !!(flags & webgpu.BindingFlag.Multisampled),
 			};
 			return { binding, visibility, texture };
 		}
-		case GpuBindingType.StorageTexture: {
+		case webgpu.BindingType.StorageTexture: {
 			check_flags(flags, 0);
 			const storageTexture = {
-				access: name_of(uapi.GpuStorageTextureAccess, kind),
-				format: required_name(GpuTextureFormat, format),
+				access: name_of(webgpu.StorageTextureAccess, kind),
+				format: required_name(webgpu.TextureFormat, format),
 				viewDimension,
 			};
 			return { binding, visibility, storageTexture };
@@ -210,16 +208,16 @@ function layout_entry({
 	throw withErrno('EINVAL');
 }
 
-function bind_group_entry(references: GpuReferences, { binding, type, handle, offset, size }: GpuBindGroupEntry): GPUBindGroupEntry {
-	switch (type as GpuBindingType) {
-		case GpuBindingType.Buffer: {
+function bind_group_entry(references: GpuReferences, { binding, type, handle, offset, size }: webgpu.BindGroupEntry): GPUBindGroupEntry {
+	switch (type as webgpu.BindingType) {
+		case webgpu.BindingType.Buffer: {
 			const { resource: buffer } = references.buffer(handle);
 			return { binding, resource: { buffer, offset: number_of(offset), size: number_of(size) || undefined } };
 		}
-		case GpuBindingType.Sampler:
-			return { binding, resource: references.find(GpuObjectType.Sampler, handle) };
-		case GpuBindingType.Texture:
-			return { binding, resource: references.find(GpuObjectType.TextureView, handle) };
+		case webgpu.BindingType.Sampler:
+			return { binding, resource: references.find(webgpu.ObjectType.Sampler, handle) };
+		case webgpu.BindingType.Texture:
+			return { binding, resource: references.find(webgpu.ObjectType.TextureView, handle) };
 	}
 
 	throw withErrno('EINVAL');
@@ -233,60 +231,60 @@ interface CreateContext {
 	data: Uint8Array;
 }
 
-function stage({ references, data }: CreateContext, { module, entry_point, constants }: GpuProgrammableStage): GPUProgrammableStage {
+function stage({ references, data }: CreateContext, { module, entry_point, constants }: webgpu.ProgrammableStage): GPUProgrammableStage {
 	return {
-		module: references.find(GpuObjectType.ShaderModule, module),
+		module: references.find(webgpu.ObjectType.ShaderModule, module),
 		entryPoint: read_string(data, entry_point) || undefined,
-		constants: Object.fromEntries(read_array(uapi.GpuConstant, data, constants).map(({ name, value }) => [read_string(data, name), value])),
+		constants: Object.fromEntries(read_array(webgpu.Constant, data, constants).map(({ name, value }) => [read_string(data, name), value])),
 	};
 }
 
-function get_bind_group_layout({ references }: CreateContext, { pipeline, index }: DrmWebgpuBindGroupLayout): GPUBindGroupLayout {
-	const { RenderPipeline, ComputePipeline } = GpuObjectType;
+function get_bind_group_layout({ references }: CreateContext, { pipeline, index }: webgpu.BindGroupLayout): GPUBindGroupLayout {
+	const { RenderPipeline, ComputePipeline } = webgpu.ObjectType;
 	const type = references.type_of(pipeline) == RenderPipeline ? RenderPipeline : ComputePipeline;
 	return references.find(type, pipeline).getBindGroupLayout(index);
 }
 
-function vertex_buffer(data: Uint8Array, { array_stride, step_mode, attributes }: uapi.GpuVertexBufferLayout): GPUVertexBufferLayout | null {
+function vertex_buffer(data: Uint8Array, { array_stride, step_mode, attributes }: webgpu.VertexBufferLayout): GPUVertexBufferLayout | null {
 	if (!array_stride && !step_mode && !attributes.count) return null;
 	return {
 		arrayStride: number_of(array_stride),
-		stepMode: name_of(uapi.GpuVertexStepMode, step_mode),
-		attributes: read_array(uapi.GpuVertexAttribute, data, attributes).map(({ format, offset, shader_location }) => ({
-			format: required_name(uapi.GpuVertexFormat, format) as GPUVertexFormat,
+		stepMode: name_of(webgpu.VertexStepMode, step_mode),
+		attributes: read_array(webgpu.VertexAttribute, data, attributes).map(({ format, offset, shader_location }) => ({
+			format: required_name(webgpu.VertexFormat, format) as GPUVertexFormat,
 			offset: number_of(offset),
 			shaderLocation: shader_location,
 		})),
 	};
 }
 
-const blend_component = ({ src_factor, dst_factor, operation }: uapi.GpuBlendComponent): GPUBlendComponent => ({
-	srcFactor: name_of(uapi.GpuBlendFactor, src_factor) as GPUBlendFactor | undefined,
-	dstFactor: name_of(uapi.GpuBlendFactor, dst_factor) as GPUBlendFactor | undefined,
-	operation: name_of(uapi.GpuBlendOperation, operation),
+const blend_component = ({ src_factor, dst_factor, operation }: webgpu.BlendComponent): GPUBlendComponent => ({
+	srcFactor: name_of(webgpu.BlendFactor, src_factor) as GPUBlendFactor | undefined,
+	dstFactor: name_of(webgpu.BlendFactor, dst_factor) as GPUBlendFactor | undefined,
+	operation: name_of(webgpu.BlendOperation, operation),
 });
 
-function color_target({ format, write_mask, flags, color, alpha }: uapi.GpuColorTarget): GPUColorTargetState | null {
-	check_flags(flags, uapi.GpuColorTargetFlag.Blend);
+function color_target({ format, write_mask, flags, color, alpha }: webgpu.ColorTarget): GPUColorTargetState | null {
+	check_flags(flags, webgpu.ColorTargetFlag.Blend);
 	if (!format) return null;
-	const blend = flags & uapi.GpuColorTargetFlag.Blend ? { color: blend_component(color), alpha: blend_component(alpha) } : undefined;
-	return { format: required_name(GpuTextureFormat, format), writeMask: write_mask, blend };
+	const blend = flags & webgpu.ColorTargetFlag.Blend ? { color: blend_component(color), alpha: blend_component(alpha) } : undefined;
+	return { format: required_name(webgpu.TextureFormat, format), writeMask: write_mask, blend };
 }
 
-const stencil_face = ({ compare, fail_operation, depth_fail_operation, pass_operation }: uapi.GpuStencilFace): GPUStencilFaceState => ({
-	compare: name_of(uapi.GpuCompareFunction, compare),
-	failOp: name_of(uapi.GpuStencilOperation, fail_operation),
-	depthFailOp: name_of(uapi.GpuStencilOperation, depth_fail_operation),
-	passOp: name_of(uapi.GpuStencilOperation, pass_operation),
+const stencil_face = ({ compare, fail_operation, depth_fail_operation, pass_operation }: webgpu.StencilFace): GPUStencilFaceState => ({
+	compare: name_of(webgpu.CompareFunction, compare),
+	failOp: name_of(webgpu.StencilOperation, fail_operation),
+	depthFailOp: name_of(webgpu.StencilOperation, depth_fail_operation),
+	passOp: name_of(webgpu.StencilOperation, pass_operation),
 });
 
-function depth_stencil(pipeline: uapi.DrmWebgpuRenderPipeline): GPUDepthStencilState | undefined {
-	const format = name_of(GpuTextureFormat, pipeline.depth_stencil_format);
+function depth_stencil(pipeline: webgpu.RenderPipeline): GPUDepthStencilState | undefined {
+	const format = name_of(webgpu.TextureFormat, pipeline.depth_stencil_format);
 	if (!format) return;
 	return {
 		format,
-		depthWriteEnabled: !!(pipeline.flags & GpuRenderPipelineFlag.DepthWrite),
-		depthCompare: name_of(uapi.GpuCompareFunction, pipeline.depth_compare),
+		depthWriteEnabled: !!(pipeline.flags & webgpu.RenderPipelineFlag.DepthWrite),
+		depthCompare: name_of(webgpu.CompareFunction, pipeline.depth_compare),
 		stencilFront: stencil_face(pipeline.stencil_front),
 		stencilBack: stencil_face(pipeline.stencil_back),
 		stencilReadMask: pipeline.stencil_read_mask,
@@ -308,32 +306,33 @@ const factory = <T, Resource>(Struct: StructType<T>, create: GpuObjectFactory<T,
 	create,
 });
 
-const all_pipeline_flags = GpuRenderPipelineFlag.UnclippedDepth | GpuRenderPipelineFlag.AlphaToCoverage | GpuRenderPipelineFlag.DepthWrite;
+const all_pipeline_flags =
+	webgpu.RenderPipelineFlag.UnclippedDepth | webgpu.RenderPipelineFlag.AlphaToCoverage | webgpu.RenderPipelineFlag.DepthWrite;
 
 const factories = {
-	[GpuObjectType.Buffer]: factory(uapi.DrmWebgpuBuffer, ({ size, usage }, { device }) => {
+	[webgpu.ObjectType.Buffer]: factory(webgpu.Buffer, ({ size, usage }, { device }) => {
 		if (!size || size % 4n || usage & (GpuBufferUsage.MapRead | GpuBufferUsage.MapWrite)) throw withErrno('EINVAL');
 		// Mappings are copied from and to
 		return device.createBuffer({ size: number_of(size), usage: usage | GpuBufferUsage.CopySource | GpuBufferUsage.CopyDestination });
 	}),
 
-	[GpuObjectType.Texture]: factory(uapi.DrmWebgpuTexture, (texture, { device, data }) =>
+	[webgpu.ObjectType.Texture]: factory(webgpu.Texture, (texture, { device, data }) =>
 		device.createTexture({
 			size: [texture.width, texture.height, texture.depth_or_layers],
 			mipLevelCount: texture.mip_level_count || undefined,
 			sampleCount: texture.sample_count || undefined,
-			dimension: name_of(uapi.GpuTextureDimension, texture.dimension),
-			format: required_name(GpuTextureFormat, texture.format),
+			dimension: name_of(webgpu.TextureDimension, texture.dimension),
+			format: required_name(webgpu.TextureFormat, texture.format),
 			usage: texture.usage,
-			viewFormats: read_numbers(data, texture.view_formats).map(format => required_name(GpuTextureFormat, format)),
+			viewFormats: read_numbers(data, texture.view_formats).map(format => required_name(webgpu.TextureFormat, format)),
 		})
 	),
 
-	[GpuObjectType.TextureView]: factory(uapi.DrmWebgpuTextureView, (view, { references }) =>
+	[webgpu.ObjectType.TextureView]: factory(webgpu.TextureView, (view, { references }) =>
 		references.texture(view.texture).createView({
-			format: name_of(GpuTextureFormat, view.format),
-			dimension: name_of(uapi.GpuTextureViewDimension, view.dimension),
-			aspect: name_of(uapi.GpuTextureAspect, view.aspect),
+			format: name_of(webgpu.TextureFormat, view.format),
+			dimension: name_of(webgpu.TextureViewDimension, view.dimension),
+			aspect: name_of(webgpu.TextureAspect, view.aspect),
 			baseMipLevel: view.base_mip_level,
 			mipLevelCount: view.mip_level_count || undefined,
 			baseArrayLayer: view.base_array_layer,
@@ -342,85 +341,85 @@ const factories = {
 		})
 	),
 
-	[GpuObjectType.Sampler]: factory(uapi.DrmWebgpuSampler, (sampler, { device }) =>
+	[webgpu.ObjectType.Sampler]: factory(webgpu.Sampler, (sampler, { device }) =>
 		device.createSampler({
-			addressModeU: name_of(uapi.GpuAddressMode, sampler.address_mode_u),
-			addressModeV: name_of(uapi.GpuAddressMode, sampler.address_mode_v),
-			addressModeW: name_of(uapi.GpuAddressMode, sampler.address_mode_w),
-			magFilter: name_of(uapi.GpuFilterMode, sampler.mag_filter),
-			minFilter: name_of(uapi.GpuFilterMode, sampler.min_filter),
-			mipmapFilter: name_of(uapi.GpuFilterMode, sampler.mipmap_filter),
+			addressModeU: name_of(webgpu.AddressMode, sampler.address_mode_u),
+			addressModeV: name_of(webgpu.AddressMode, sampler.address_mode_v),
+			addressModeW: name_of(webgpu.AddressMode, sampler.address_mode_w),
+			magFilter: name_of(webgpu.FilterMode, sampler.mag_filter),
+			minFilter: name_of(webgpu.FilterMode, sampler.min_filter),
+			mipmapFilter: name_of(webgpu.FilterMode, sampler.mipmap_filter),
 			lodMinClamp: sampler.lod_min_clamp,
 			lodMaxClamp: sampler.lod_max_clamp,
-			compare: name_of(uapi.GpuCompareFunction, sampler.compare),
+			compare: name_of(webgpu.CompareFunction, sampler.compare),
 			maxAnisotropy: sampler.max_anisotropy || undefined,
 		})
 	),
 
-	[GpuObjectType.ShaderModule]: factory(uapi.DrmWebgpuShaderModule, ({ code }, { device, data }) =>
+	[webgpu.ObjectType.ShaderModule]: factory(webgpu.ShaderModule, ({ code }, { device, data }) =>
 		device.createShaderModule({ code: read_string(data, code) })
 	),
 
-	[GpuObjectType.BindGroupLayout]: factory(uapi.DrmWebgpuBindGroupLayout, (layout, context) => {
+	[webgpu.ObjectType.BindGroupLayout]: factory(webgpu.BindGroupLayout, (layout, context) => {
 		if (layout.pipeline) return get_bind_group_layout(context, layout);
-		const entries = read_array(uapi.GpuBindGroupLayoutEntry, context.data, layout.entries).map(layout_entry);
+		const entries = read_array(webgpu.BindGroupLayoutEntry, context.data, layout.entries).map(layout_entry);
 		return context.device.createBindGroupLayout({ entries });
 	}),
 
-	[GpuObjectType.BindGroup]: factory(uapi.DrmWebgpuBindGroup, ({ layout, entries }, { device, references, data }) =>
+	[webgpu.ObjectType.BindGroup]: factory(webgpu.BindGroup, ({ layout, entries }, { device, references, data }) =>
 		device.createBindGroup({
-			layout: references.find(GpuObjectType.BindGroupLayout, layout),
-			entries: read_array(uapi.GpuBindGroupEntry, data, entries).map(entry => bind_group_entry(references, entry)),
+			layout: references.find(webgpu.ObjectType.BindGroupLayout, layout),
+			entries: read_array(webgpu.BindGroupEntry, data, entries).map(entry => bind_group_entry(references, entry)),
 		})
 	),
 
-	[GpuObjectType.PipelineLayout]: factory(uapi.DrmWebgpuPipelineLayout, ({ bind_group_layouts }, { device, references, data }) =>
+	[webgpu.ObjectType.PipelineLayout]: factory(webgpu.PipelineLayout, ({ bind_group_layouts }, { device, references, data }) =>
 		device.createPipelineLayout({
 			bindGroupLayouts: read_numbers(data, bind_group_layouts).map(
-				handle => handle && references.find(GpuObjectType.BindGroupLayout, handle)
+				handle => handle && references.find(webgpu.ObjectType.BindGroupLayout, handle)
 			) as (GPUBindGroupLayout | null)[],
 		})
 	),
 
-	[GpuObjectType.ComputePipeline]: factory(uapi.DrmWebgpuComputePipeline, ({ layout, compute }, context) =>
+	[webgpu.ObjectType.ComputePipeline]: factory(webgpu.ComputePipeline, ({ layout, compute }, context) =>
 		context.device.createComputePipeline({
-			layout: layout ? context.references.find(GpuObjectType.PipelineLayout, layout) : 'auto',
+			layout: layout ? context.references.find(webgpu.ObjectType.PipelineLayout, layout) : 'auto',
 			compute: stage(context, compute),
 		})
 	),
 
-	[GpuObjectType.RenderPipeline]: factory(uapi.DrmWebgpuRenderPipeline, (pipeline, context) => {
+	[webgpu.ObjectType.RenderPipeline]: factory(webgpu.RenderPipeline, (pipeline, context) => {
 		const { layout, flags, vertex, fragment } = pipeline;
 		const { device, references, data } = context;
 		check_flags(flags, all_pipeline_flags);
 
 		return device.createRenderPipeline({
-			layout: layout ? references.find(GpuObjectType.PipelineLayout, layout) : 'auto',
+			layout: layout ? references.find(webgpu.ObjectType.PipelineLayout, layout) : 'auto',
 			vertex: {
 				...stage(context, vertex),
-				buffers: read_array(uapi.GpuVertexBufferLayout, data, pipeline.vertex_buffers).map(buffer => vertex_buffer(data, buffer)),
+				buffers: read_array(webgpu.VertexBufferLayout, data, pipeline.vertex_buffers).map(buffer => vertex_buffer(data, buffer)),
 			},
 			fragment: fragment.module
-				? { ...stage(context, fragment), targets: read_array(uapi.GpuColorTarget, data, pipeline.targets).map(color_target) }
+				? { ...stage(context, fragment), targets: read_array(webgpu.ColorTarget, data, pipeline.targets).map(color_target) }
 				: undefined,
 			primitive: {
-				topology: name_of(uapi.GpuPrimitiveTopology, pipeline.topology),
-				stripIndexFormat: name_of(uapi.GpuIndexFormat, pipeline.strip_index_format),
-				frontFace: name_of(uapi.GpuFrontFace, pipeline.front_face),
-				cullMode: name_of(uapi.GpuCullMode, pipeline.cull_mode),
-				unclippedDepth: !!(flags & GpuRenderPipelineFlag.UnclippedDepth),
+				topology: name_of(webgpu.PrimitiveTopology, pipeline.topology),
+				stripIndexFormat: name_of(webgpu.IndexFormat, pipeline.strip_index_format),
+				frontFace: name_of(webgpu.FrontFace, pipeline.front_face),
+				cullMode: name_of(webgpu.CullMode, pipeline.cull_mode),
+				unclippedDepth: !!(flags & webgpu.RenderPipelineFlag.UnclippedDepth),
 			},
 			depthStencil: depth_stencil(pipeline),
 			multisample: {
 				count: pipeline.sample_count || undefined,
 				mask: pipeline.sample_mask,
-				alphaToCoverageEnabled: !!(flags & GpuRenderPipelineFlag.AlphaToCoverage),
+				alphaToCoverageEnabled: !!(flags & webgpu.RenderPipelineFlag.AlphaToCoverage),
 			},
 		});
 	}),
 
-	[GpuObjectType.QuerySet]: factory(uapi.DrmWebgpuQuerySet, ({ type, count }, { device }) =>
-		device.createQuerySet({ type: required_name(uapi.GpuQueryType, type), count })
+	[webgpu.ObjectType.QuerySet]: factory(webgpu.QuerySet, ({ type, count }, { device }) =>
+		device.createQuerySet({ type: required_name(webgpu.QueryType, type), count })
 	),
 };
 
@@ -431,7 +430,7 @@ const factories = {
 export function create_object(
 	file: DrmFile<GpuFile>,
 	context: GpuContext,
-	type: GpuObjectType,
+	type: webgpu.ObjectType,
 	data: Uint8Array,
 	struct_size: number
 ): GemObject | GpuObject {
@@ -441,8 +440,8 @@ export function create_object(
 
 	try {
 		const resource = create(structure, { device: context.device, references, data });
-		if (type == GpuObjectType.Buffer) return new GpuBuffer(file.dev, context, resource as GPUBuffer, (resource as GPUBuffer).size);
-		if (type == GpuObjectType.Texture) return new GpuTexture(file.dev, context, resource as GPUTexture);
+		if (type == webgpu.ObjectType.Buffer) return new GpuBuffer(file.dev, context, resource as GPUBuffer, (resource as GPUBuffer).size);
+		if (type == webgpu.ObjectType.Texture) return new GpuTexture(file.dev, context, resource as GPUTexture);
 		return new GpuObject(type, resource as GpuResources[GpuResourceType], [...references.used]);
 	} catch (error) {
 		references.release();
@@ -452,7 +451,7 @@ export function create_object(
 
 /** What is wrong with a shader that has errors, which not every browser says in the error itself */
 export async function shader_errors(object: GemObject | GpuObject | undefined): Promise<string> {
-	if (!(object instanceof GpuObject) || object.type != GpuObjectType.ShaderModule) return '';
+	if (!(object instanceof GpuObject) || object.type != webgpu.ObjectType.ShaderModule) return '';
 	const { messages } = await (object.resource as GPUShaderModule).getCompilationInfo();
 	return messages
 		.filter(({ type }) => type == 'error')

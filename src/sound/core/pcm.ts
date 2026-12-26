@@ -4,8 +4,7 @@
  * @see `<linux>/sound/core/pcm.c`
  */
 import { O_APPEND, O_NONBLOCK } from '@zenfs/core/constants';
-import type { SndPcmInfo } from '@zenfs/linux/uapi/asound';
-import { SndControlIoctl, SndPcmAccess, SndPcmFormat, SndPcmState, SndPcmStream, SndPcmSubformat, SndPcmTstampMode } from '@zenfs/linux/uapi/asound';
+import * as asound from '@zenfs/linux/uapi/asound';
 import { withErrno } from 'kerium';
 import { Device } from '../../device.js';
 import type { DeviceFile, FileOperations } from '../../fs/devtmpfs.js';
@@ -38,11 +37,11 @@ export interface PcmInit {
 	capture?: PcmStreamInit;
 }
 
-const stream_letters: Record<SndPcmStream, string> = { [SndPcmStream.Playback]: 'p', [SndPcmStream.Capture]: 'c' };
+const stream_letters: Record<asound.PcmStream, string> = { [asound.PcmStream.Playback]: 'p', [asound.PcmStream.Capture]: 'c' };
 
-const device_types: Record<SndPcmStream, SoundDeviceType> = {
-	[SndPcmStream.Playback]: SoundDeviceType.PcmPlayback,
-	[SndPcmStream.Capture]: SoundDeviceType.PcmCapture,
+const device_types: Record<asound.PcmStream, SoundDeviceType> = {
+	[asound.PcmStream.Playback]: SoundDeviceType.PcmPlayback,
+	[asound.PcmStream.Capture]: SoundDeviceType.PcmCapture,
 };
 
 /** `/dev/snd/pcmC<card>D<device>p` and `/dev/snd/pcmC<card>D<device>c`, i.e. `struct snd_pcm` */
@@ -50,13 +49,13 @@ export class Pcm implements SoundDevice {
 	public readonly id: string;
 	public readonly name: string;
 
-	public readonly streams: Readonly<Record<SndPcmStream, readonly PcmSubstream[]>>;
+	public readonly streams: Readonly<Record<asound.PcmStream, readonly PcmSubstream[]>>;
 
 	/** Where to wait for a substream to be free */
 	public readonly open_wait = new WaitQueue();
 
 	/** The devices of the streams that have any substreams */
-	protected readonly devices = new Map<SndPcmStream, Device>();
+	protected readonly devices = new Map<asound.PcmStream, Device>();
 
 	/** Make a device for a card. It is registered along with the card. */
 	public constructor(
@@ -70,7 +69,7 @@ export class Pcm implements SoundDevice {
 		this.id = id;
 		this.name = name;
 
-		const substreams = (stream: SndPcmStream, init?: PcmStreamInit): PcmSubstream[] => {
+		const substreams = (stream: asound.PcmStream, init?: PcmStreamInit): PcmSubstream[] => {
 			if (!init) return [];
 			const device = new Device({ name: `pcmC${card.number}D${number}${stream_letters[stream]}`, class: sound_class, parent: card.device });
 			device.attrs = { pcm_class: { mode: 0o444, show: () => 'generic\n' } };
@@ -79,8 +78,8 @@ export class Pcm implements SoundDevice {
 		};
 
 		this.streams = {
-			[SndPcmStream.Playback]: substreams(SndPcmStream.Playback, playback),
-			[SndPcmStream.Capture]: substreams(SndPcmStream.Capture, capture),
+			[asound.PcmStream.Playback]: substreams(asound.PcmStream.Playback, playback),
+			[asound.PcmStream.Capture]: substreams(asound.PcmStream.Capture, capture),
 		};
 
 		card.devices.push(this);
@@ -105,14 +104,14 @@ export class Pcm implements SoundDevice {
 	}
 
 	/** Find a substream to open @returns nothing if they are all in use */
-	protected assign_substream(stream: SndPcmStream, subdevice?: number): PcmSubstream | undefined {
+	protected assign_substream(stream: asound.PcmStream, subdevice?: number): PcmSubstream | undefined {
 		return this.streams[stream].find(
 			({ use_count, runtime, number }) => !use_count && !runtime && (subdevice === undefined || number == subdevice)
 		);
 	}
 
 	/** Find a substream that is open already, for programs that share it with `O_APPEND` */
-	protected shared_substream(stream: SndPcmStream, subdevice?: number): PcmSubstream {
+	protected shared_substream(stream: asound.PcmStream, subdevice?: number): PcmSubstream {
 		const substreams = this.streams[stream];
 		if (subdevice === undefined && substreams.length > 1) throw withErrno('EINVAL');
 		const substream = substreams[subdevice ?? 0];
@@ -121,7 +120,7 @@ export class Pcm implements SoundDevice {
 		return substream;
 	}
 
-	protected async open(file: DeviceFile<PcmFile>, stream: SndPcmStream): Promise<void> {
+	protected async open(file: DeviceFile<PcmFile>, stream: asound.PcmStream): Promise<void> {
 		const process = current;
 		const subdevice = snd_ctl_get_preferred_subdevice(this.card, 'pcm');
 
@@ -159,7 +158,7 @@ export class Pcm implements SoundDevice {
 	}
 
 	/** `/proc/asound/card<n>/pcm<n>p` and `/proc/asound/card<n>/pcm<n>c` */
-	protected proc_dir(stream: SndPcmStream): ProcDir {
+	protected proc_dir(stream: asound.PcmStream): ProcDir {
 		const substreams = this.streams[stream];
 		const root = new ProcDir({ info: snd_info_file(() => show_info(substreams[0])) });
 
@@ -167,7 +166,7 @@ export class Pcm implements SoundDevice {
 			const show = (show_open: (runtime: PcmRuntime) => string) =>
 				snd_info_file(() => {
 					const { runtime } = substream;
-					return !runtime ? 'closed\n' : runtime.state == SndPcmState.OPEN ? 'no setup\n' : show_open(runtime);
+					return !runtime ? 'closed\n' : runtime.state == asound.PcmState.OPEN ? 'no setup\n' : show_open(runtime);
 				});
 
 			root.children.set(
@@ -191,7 +190,7 @@ function show_info(substream: PcmSubstream): string {
 		`card: ${info.card}`,
 		`device: ${info.device}`,
 		`subdevice: ${info.subdevice}`,
-		`stream: ${SndPcmStream[substream.stream].toUpperCase()}`,
+		`stream: ${asound.PcmStream[substream.stream].toUpperCase()}`,
 		`id: ${info.id}`,
 		`name: ${info.name}`,
 		`subname: ${info.subname}`,
@@ -204,9 +203,9 @@ function show_info(substream: PcmSubstream): string {
 
 function show_hw_params(runtime: PcmRuntime): string {
 	return [
-		`access: ${SndPcmAccess[runtime.access]}`,
-		`format: ${SndPcmFormat[runtime.format]}`,
-		`subformat: ${SndPcmSubformat[runtime.subformat]}`,
+		`access: ${asound.PcmAccess[runtime.access]}`,
+		`format: ${asound.PcmFormat[runtime.format]}`,
+		`subformat: ${asound.PcmSubformat[runtime.subformat]}`,
 		`channels: ${runtime.channels}`,
 		`rate: ${runtime.rate} (${runtime.rate_num}/${runtime.rate_den})`,
 		`period_size: ${runtime.period_size}`,
@@ -216,7 +215,7 @@ function show_hw_params(runtime: PcmRuntime): string {
 
 function show_sw_params(runtime: PcmRuntime): string {
 	return [
-		`tstamp_mode: ${SndPcmTstampMode[runtime.tstamp_mode]}`,
+		`tstamp_mode: ${asound.PcmTstampMode[runtime.tstamp_mode]}`,
 		`period_step: ${runtime.period_step}`,
 		`avail_min: ${runtime.avail_min}`,
 		`start_threshold: ${runtime.start_threshold}`,
@@ -231,7 +230,7 @@ function show_status(substream: PcmSubstream): string {
 	const status = substream.status();
 	const time = (seconds: number = 0, nanoseconds: number = 0): string => `${seconds}.${String(nanoseconds).padStart(9, '0')}`;
 	return [
-		`state: ${SndPcmState[status.state!]}`,
+		`state: ${asound.PcmState[status.state!]}`,
 		`owner_pid   : ${substream.pid ?? 0}`,
 		`trigger_time: ${time(status.trigger_tstamp_sec, status.trigger_tstamp_nsec)}`,
 		`tstamp      : ${time(status.tstamp_sec, status.tstamp_nsec)}`,
@@ -258,18 +257,19 @@ export function show_pcms(): string {
 	return snd_cards()
 		.flatMap(snd_pcms)
 		.map(({ card, number, id, name, streams }) => {
-			const count = (stream: SndPcmStream, label: string): string => (streams[stream].length ? ` : ${label} ${streams[stream].length}` : '');
+			const count = (stream: asound.PcmStream, label: string): string =>
+				streams[stream].length ? ` : ${label} ${streams[stream].length}` : '';
 			const place = [card.number, number].map(part => String(part).padStart(2, '0')).join('-');
-			return `${place}: ${id} : ${name}${count(SndPcmStream.Playback, 'playback')}${count(SndPcmStream.Capture, 'capture')}\n`;
+			return `${place}: ${id} : ${name}${count(asound.PcmStream.Playback, 'playback')}${count(asound.PcmStream.Capture, 'capture')}\n`;
 		})
 		.join('');
 }
 
 snd_ctl_register_ioctl({
-	[SndControlIoctl.PcmNextDevice]: ({ card }: ControlFile, previous: number) =>
+	[asound.CtlIoctl.PcmNextDevice]: ({ card }: ControlFile, previous: number) =>
 		snd_pcms(card).find(({ number }) => number > previous)?.number ?? -1,
-	[SndControlIoctl.PcmInfo]({ card }: ControlFile, { device, stream, subdevice }: SndPcmInfo) {
-		if (!(stream in SndPcmStream)) throw withErrno('EINVAL');
+	[asound.CtlIoctl.PcmInfo]({ card }: ControlFile, { device, stream, subdevice }: asound.PcmInfo) {
+		if (!(stream in asound.PcmStream)) throw withErrno('EINVAL');
 		const pcm = snd_pcm_search(card, device);
 		if (!pcm) throw withErrno('ENXIO');
 
@@ -278,7 +278,7 @@ snd_ctl_register_ioctl({
 		if (!substreams[subdevice]) throw withErrno('ENXIO');
 		return substreams[subdevice].info();
 	},
-	[SndControlIoctl.PcmPreferSubdevice]({ preferred_subdevice }: ControlFile, subdevice: number) {
+	[asound.CtlIoctl.PcmPreferSubdevice]({ preferred_subdevice }: ControlFile, subdevice: number) {
 		preferred_subdevice.pcm = subdevice;
 	},
 });

@@ -22,7 +22,7 @@ const address = 'ee:1b:7a:9c:7d:a8';
 const device = [...abi.str2ba(address), abi.BluetoothAddressType.LeRandom];
 const heart = [6, mgmt.EirType.NameComplete, ...encodeUTF8('Heart')];
 
-const { MGMT_INDEX_NONE: NONE } = mgmt;
+const { INDEX_NONE: NONE } = mgmt;
 
 before(async () => {
 	await boot();
@@ -107,18 +107,18 @@ async function ask(opcode: number, index: number, data: number[] = [], from: [Pr
 }
 
 const complete = (opcode: number, index: number, status: number, data: number[]): Packet => ({
-	opcode: mgmt.MgmtEvent.CommandComplete,
+	opcode: mgmt.Event.CommandComplete,
 	index,
 	data: [...u16(opcode), status, ...data],
 });
 const status = (opcode: number, index: number, code: number): Packet => ({
-	opcode: mgmt.MgmtEvent.CommandStatus,
+	opcode: mgmt.Event.CommandStatus,
 	index,
 	data: [...u16(opcode), code],
 });
 const event = (opcode: number, data: number[] = []): Packet => ({ opcode, index: 0, data });
-const discovering = (on: number): Packet => event(mgmt.MgmtEvent.Discovering, [mgmt.DiscoveryType.LowEnergy, on]);
-const found = (device: number[], eir: number[]): Packet => event(mgmt.MgmtEvent.DeviceFound, [...device, 127, ...u32(0), ...u16(eir.length), ...eir]);
+const discovering = (on: number): Packet => event(mgmt.Event.Discovering, [mgmt.DiscoveryType.LowEnergy, on]);
+const found = (device: number[], eir: number[]): Packet => event(mgmt.Event.DeviceFound, [...device, 127, ...u32(0), ...u16(eir.length), ...eir]);
 
 async function connect(proc: Process, flags: number = 0): Promise<number> {
 	const socket = await syscall(proc, 'socket', AddressFamily.Bluetooth, SocketType.SequentialPacket | flags, abi.BluetoothProtocol.L2cap);
@@ -133,21 +133,21 @@ test('structures have the same layout as on Linux', () => {
 		typeof value == 'function' ? [[name, value.size]] : []
 	);
 	assert.deepEqual(Object.fromEntries(sizes), {
-		MgmtHeader: 6,
-		MgmtCommandComplete: 3,
-		MgmtCommandStatus: 3,
-		MgmtAddress: 7,
-		MgmtVersion: 3,
-		MgmtCommands: 4,
-		MgmtInfo: 280,
-		MgmtExtendedInfo: 19,
-		MgmtExtendedIndex: 4,
-		MgmtStartServiceDiscovery: 4,
-		MgmtDeviceConnected: 13,
-		MgmtDeviceDisconnected: 8,
-		MgmtConnectFailed: 8,
-		MgmtDeviceFound: 14,
-		MgmtDiscovering: 2,
+		Header: 6,
+		CommandComplete: 3,
+		CommandStatus: 3,
+		Address: 7,
+		Version: 3,
+		Commands: 4,
+		Info: 280,
+		ExtendedInfo: 19,
+		ExtendedIndex: 4,
+		StartServiceDiscovery: 4,
+		DeviceConnected: 13,
+		DeviceDisconnected: 8,
+		ConnectFailed: 8,
+		DeviceFound: 14,
+		Discovering: 2,
 		SockaddrHci: 6,
 	});
 	assert.deepEqual([...abi.sockaddr_hci(3)], [31, 0, 0xff, 0xff, 3, 0]);
@@ -208,7 +208,7 @@ suite('HCI sockets', () => {
 			return region_of(proc)[0];
 		};
 		assert.equal(await poll(), EPOLLOUT);
-		await command(proc, fd, mgmt.MgmtOpcode.ReadVersion, NONE);
+		await command(proc, fd, mgmt.Opcode.ReadVersion, NONE);
 		assert.equal(await poll(), EPOLLIN | EPOLLOUT);
 
 		assert.equal(await syscall(proc, 'recvmsg', fd, 100, 0, MessageFlag.Peek), 12);
@@ -216,83 +216,81 @@ suite('HCI sockets', () => {
 
 		const reading = syscall(proc, 'read', blocking, 100, -1);
 		await setImmediate();
-		await command(proc, blocking, mgmt.MgmtOpcode.ReadVersion, NONE);
+		await command(proc, blocking, mgmt.Opcode.ReadVersion, NONE);
 		assert.equal(await reading, 12);
 	});
 });
 
 suite('Commands', () => {
 	test('version and what is supported', async () => {
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.ReadVersion, NONE), [complete(mgmt.MgmtOpcode.ReadVersion, NONE, 0, [1, 23, 0])]);
+		assert.deepEqual(await ask(mgmt.Opcode.ReadVersion, NONE), [complete(mgmt.Opcode.ReadVersion, NONE, 0, [1, 23, 0])]);
 
 		const commands = [0x03, 0x04, 0x14, 0x15, 0x23, 0x24, 0x3a, 0x3c, 0x42];
 		const events = [0x04, 0x05, 0x06, 0x0b, 0x0c, 0x0d, 0x12, 0x13, 0x20, 0x21];
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.ReadCommands, NONE), [
-			complete(mgmt.MgmtOpcode.ReadCommands, NONE, 0, [...u16(9), ...u16(10), ...[...commands, ...events].flatMap(u16)]),
+		assert.deepEqual(await ask(mgmt.Opcode.ReadCommands, NONE), [
+			complete(mgmt.Opcode.ReadCommands, NONE, 0, [...u16(9), ...u16(10), ...[...commands, ...events].flatMap(u16)]),
 		]);
 	});
 
 	test('that can not be done', async () => {
 		const set_powered = 5;
-		assert.deepEqual(await ask(set_powered, 0, [1]), [status(set_powered, 0, mgmt.MgmtStatus.UnknownCommand)]);
-		assert.deepEqual(await ask(0, NONE), [status(0, NONE, mgmt.MgmtStatus.UnknownCommand)]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.ReadInfo, 1), [status(mgmt.MgmtOpcode.ReadInfo, 1, mgmt.MgmtStatus.InvalidIndex)]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.ReadInfo, NONE), [status(mgmt.MgmtOpcode.ReadInfo, NONE, mgmt.MgmtStatus.InvalidIndex)]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.ReadVersion, 0), [status(mgmt.MgmtOpcode.ReadVersion, 0, mgmt.MgmtStatus.InvalidIndex)]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.ReadInfo, 0, [1]), [status(mgmt.MgmtOpcode.ReadInfo, 0, mgmt.MgmtStatus.InvalidParams)]);
+		assert.deepEqual(await ask(set_powered, 0, [1]), [status(set_powered, 0, mgmt.Status.UnknownCommand)]);
+		assert.deepEqual(await ask(0, NONE), [status(0, NONE, mgmt.Status.UnknownCommand)]);
+		assert.deepEqual(await ask(mgmt.Opcode.ReadInfo, 1), [status(mgmt.Opcode.ReadInfo, 1, mgmt.Status.InvalidIndex)]);
+		assert.deepEqual(await ask(mgmt.Opcode.ReadInfo, NONE), [status(mgmt.Opcode.ReadInfo, NONE, mgmt.Status.InvalidIndex)]);
+		assert.deepEqual(await ask(mgmt.Opcode.ReadVersion, 0), [status(mgmt.Opcode.ReadVersion, 0, mgmt.Status.InvalidIndex)]);
+		assert.deepEqual(await ask(mgmt.Opcode.ReadInfo, 0, [1]), [status(mgmt.Opcode.ReadInfo, 0, mgmt.Status.InvalidParams)]);
 	});
 
 	test('without CAP_NET_ADMIN', async () => {
 		const process = untrusted_process();
 		const from: [Process, number] = [process, await control(process)];
-		const [{ data }] = await ask(mgmt.MgmtOpcode.ReadCommands, NONE, [], from);
+		const [{ data }] = await ask(mgmt.Opcode.ReadCommands, NONE, [], from);
 		assert.deepEqual(data.slice(3), [...u16(4), ...u16(5), ...[0x03, 0x04, 0x3c, 0x42, 0x04, 0x05, 0x06, 0x20, 0x21].flatMap(u16)]);
-		for (const opcode of [mgmt.MgmtOpcode.GetConnections, mgmt.MgmtOpcode.StartDiscovery])
-			assert.deepEqual(await ask(opcode, 0, [], from), [status(opcode, 0, mgmt.MgmtStatus.PermissionDenied)]);
-		assert.equal((await ask(mgmt.MgmtOpcode.ReadInfo, 0, [], from))[0].opcode, mgmt.MgmtEvent.CommandComplete);
+		for (const opcode of [mgmt.Opcode.GetConnections, mgmt.Opcode.StartDiscovery])
+			assert.deepEqual(await ask(opcode, 0, [], from), [status(opcode, 0, mgmt.Status.PermissionDenied)]);
+		assert.equal((await ask(mgmt.Opcode.ReadInfo, 0, [], from))[0].opcode, mgmt.Event.CommandComplete);
 
 		await connect(proc);
 		assert.deepEqual(await received(...from), []);
-		assert.equal((await received(proc, fd))[0].opcode, mgmt.MgmtEvent.DeviceConnected);
+		assert.equal((await received(proc, fd))[0].opcode, mgmt.Event.DeviceConnected);
 	});
 
 	test('controllers', async () => {
-		const settings = u32(mgmt.MgmtSetting.Powered | mgmt.MgmtSetting.LowEnergy);
+		const settings = u32(mgmt.Setting.Powered | mgmt.Setting.LowEnergy);
 		const info = [0, 0, 0, 0, 0, 0, 6, 0xff, 0xff, ...settings, ...settings];
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.ReadIndexList, NONE), [complete(mgmt.MgmtOpcode.ReadIndexList, NONE, 0, [1, 0, 0, 0])]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.ReadExtendedIndexList, NONE), [
-			complete(mgmt.MgmtOpcode.ReadExtendedIndexList, NONE, 0, [1, 0, 0, 0, 0, 0]),
+		assert.deepEqual(await ask(mgmt.Opcode.ReadIndexList, NONE), [complete(mgmt.Opcode.ReadIndexList, NONE, 0, [1, 0, 0, 0])]);
+		assert.deepEqual(await ask(mgmt.Opcode.ReadExtendedIndexList, NONE), [
+			complete(mgmt.Opcode.ReadExtendedIndexList, NONE, 0, [1, 0, 0, 0, 0, 0]),
 		]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.ReadInfo, 0), [
-			complete(mgmt.MgmtOpcode.ReadInfo, 0, 0, [...info, ...new Array<number>(3 + 249 + 11).fill(0)]),
+		assert.deepEqual(await ask(mgmt.Opcode.ReadInfo, 0), [
+			complete(mgmt.Opcode.ReadInfo, 0, 0, [...info, ...new Array<number>(3 + 249 + 11).fill(0)]),
 		]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.ReadExtendedInfo, 0), [
-			complete(mgmt.MgmtOpcode.ReadExtendedInfo, 0, 0, [...info, 8, 0, 3, 0x19, 0, 0, 1, 9, 1, 8]),
+		assert.deepEqual(await ask(mgmt.Opcode.ReadExtendedInfo, 0), [
+			complete(mgmt.Opcode.ReadExtendedInfo, 0, 0, [...info, 8, 0, 3, 0x19, 0, 0, 1, 9, 1, 8]),
 		]);
 	});
 });
 
 suite('Connections', () => {
-	const connected_event = event(mgmt.MgmtEvent.DeviceConnected, [...device, ...u32(8), ...u16(heart.length), ...heart]);
+	const connected_event = event(mgmt.Event.DeviceConnected, [...device, ...u32(8), ...u16(heart.length), ...heart]);
 
 	test('are listed and can be ended', async () => {
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.GetConnections, 0), [complete(mgmt.MgmtOpcode.GetConnections, 0, 0, [0, 0])]);
+		assert.deepEqual(await ask(mgmt.Opcode.GetConnections, 0), [complete(mgmt.Opcode.GetConnections, 0, 0, [0, 0])]);
 		const socket = await connect(proc);
 		assert.deepEqual(await received(proc, fd), [connected_event]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.GetConnections, 0), [complete(mgmt.MgmtOpcode.GetConnections, 0, 0, [1, 0, ...device])]);
+		assert.deepEqual(await ask(mgmt.Opcode.GetConnections, 0), [complete(mgmt.Opcode.GetConnections, 0, 0, [1, 0, ...device])]);
 
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.Disconnect, 0, [...device.slice(0, 6), 3]), [
-			complete(mgmt.MgmtOpcode.Disconnect, 0, mgmt.MgmtStatus.InvalidParams, [...device.slice(0, 6), 3]),
+		assert.deepEqual(await ask(mgmt.Opcode.Disconnect, 0, [...device.slice(0, 6), 3]), [
+			complete(mgmt.Opcode.Disconnect, 0, mgmt.Status.InvalidParams, [...device.slice(0, 6), 3]),
 		]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.Disconnect, 0, device), [
-			event(mgmt.MgmtEvent.DeviceDisconnected, [...device, mgmt.MgmtDisconnectReason.LocalHost]),
-			complete(mgmt.MgmtOpcode.Disconnect, 0, 0, device),
+		assert.deepEqual(await ask(mgmt.Opcode.Disconnect, 0, device), [
+			event(mgmt.Event.DeviceDisconnected, [...device, mgmt.DisconnectReason.LocalHost]),
+			complete(mgmt.Opcode.Disconnect, 0, 0, device),
 		]);
 		assert.equal(await syscall(proc, 'read', socket, 10, -1), -Errno.ECONNABORTED);
 		assert.equal(monitor.object!.gatt.connected, false);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.Disconnect, 0, device), [
-			complete(mgmt.MgmtOpcode.Disconnect, 0, mgmt.MgmtStatus.Disconnected, device),
-		]);
+		assert.deepEqual(await ask(mgmt.Opcode.Disconnect, 0, device), [complete(mgmt.Opcode.Disconnect, 0, mgmt.Status.Disconnected, device)]);
 	});
 
 	test('that the device or a program ends', async () => {
@@ -300,27 +298,27 @@ suite('Connections', () => {
 		monitor.object!.gatt.disconnect();
 		assert.deepEqual(await received(proc, fd), [
 			connected_event,
-			event(mgmt.MgmtEvent.DeviceDisconnected, [...device, mgmt.MgmtDisconnectReason.Unknown]),
+			event(mgmt.Event.DeviceDisconnected, [...device, mgmt.DisconnectReason.Unknown]),
 		]);
 		await syscall(proc, 'close', await connect(proc));
 		assert.deepEqual(await received(proc, fd), [
 			connected_event,
-			event(mgmt.MgmtEvent.DeviceDisconnected, [...device, mgmt.MgmtDisconnectReason.LocalHost]),
+			event(mgmt.Event.DeviceDisconnected, [...device, mgmt.DisconnectReason.LocalHost]),
 		]);
 	});
 
 	test('that fail, are ended early or are given up on', async () => {
-		const failed = (code: number): Packet => event(mgmt.MgmtEvent.ConnectFailed, [...device, code]);
+		const failed = (code: number): Packet => event(mgmt.Event.ConnectFailed, [...device, code]);
 
 		monitor.in_range = false;
 		await connect(proc, SocketFlag.NonBlocking);
-		assert.deepEqual(await received_until(mgmt.MgmtEvent.ConnectFailed), [failed(mgmt.MgmtStatus.ConnectFailed)]);
+		assert.deepEqual(await received_until(mgmt.Event.ConnectFailed), [failed(mgmt.Status.ConnectFailed)]);
 		monitor.in_range = true;
 
 		await connect(proc, SocketFlag.NonBlocking);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.Disconnect, 0, device), [
-			failed(mgmt.MgmtStatus.Disconnected),
-			complete(mgmt.MgmtOpcode.Disconnect, 0, 0, device),
+		assert.deepEqual(await ask(mgmt.Opcode.Disconnect, 0, device), [
+			failed(mgmt.Status.Disconnected),
+			complete(mgmt.Opcode.Disconnect, 0, 0, device),
 		]);
 
 		await syscall(proc, 'close', await connect(proc, SocketFlag.NonBlocking));
@@ -331,25 +329,23 @@ suite('Connections', () => {
 
 suite('Discovery', () => {
 	const type = mgmt.DiscoveryType.LowEnergy;
-	const start = (code: number, data: number[] = [type]): Packet => complete(mgmt.MgmtOpcode.StartDiscovery, 0, code, data);
+	const start = (code: number, data: number[] = [type]): Packet => complete(mgmt.Opcode.StartDiscovery, 0, code, data);
 	const service = (uuids: number[], rssi: number = 127, count: number = uuids.length / 16): number[] => [type, rssi, ...u16(count), ...uuids];
 	const heart_rate = [0xfb, 0x34, 0x9b, 0x5f, 0x80, 0, 0, 0x80, 0, 0x10, 0, 0, 0x0d, 0x18, 0, 0];
 
 	test('is refused', async () => {
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.StartDiscovery, 0, [type]), [start(mgmt.MgmtStatus.Rejected)]);
+		assert.deepEqual(await ask(mgmt.Opcode.StartDiscovery, 0, [type]), [start(mgmt.Status.Rejected)]);
 		web.gesture = true;
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.StartDiscovery, 0, [1]), [start(mgmt.MgmtStatus.NotSupported, [1])]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.StartDiscovery, 0, [7]), [start(mgmt.MgmtStatus.NotSupported, [7])]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.StartDiscovery, 0, [2]), [start(mgmt.MgmtStatus.InvalidParams, [2])]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.StartServiceDiscovery, 0, service(heart_rate, 127, 2)), [
-			complete(mgmt.MgmtOpcode.StartServiceDiscovery, 0, mgmt.MgmtStatus.InvalidParams, [type]),
+		assert.deepEqual(await ask(mgmt.Opcode.StartDiscovery, 0, [1]), [start(mgmt.Status.NotSupported, [1])]);
+		assert.deepEqual(await ask(mgmt.Opcode.StartDiscovery, 0, [7]), [start(mgmt.Status.NotSupported, [7])]);
+		assert.deepEqual(await ask(mgmt.Opcode.StartDiscovery, 0, [2]), [start(mgmt.Status.InvalidParams, [2])]);
+		assert.deepEqual(await ask(mgmt.Opcode.StartServiceDiscovery, 0, service(heart_rate, 127, 2)), [
+			complete(mgmt.Opcode.StartServiceDiscovery, 0, mgmt.Status.InvalidParams, [type]),
 		]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.StartServiceDiscovery, 0, service(heart_rate, 200)), [
-			complete(mgmt.MgmtOpcode.StartServiceDiscovery, 0, mgmt.MgmtStatus.NotSupported, [type]),
+		assert.deepEqual(await ask(mgmt.Opcode.StartServiceDiscovery, 0, service(heart_rate, 200)), [
+			complete(mgmt.Opcode.StartServiceDiscovery, 0, mgmt.Status.NotSupported, [type]),
 		]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.StopDiscovery, 0, [type]), [
-			complete(mgmt.MgmtOpcode.StopDiscovery, 0, mgmt.MgmtStatus.Rejected, [type]),
-		]);
+		assert.deepEqual(await ask(mgmt.Opcode.StopDiscovery, 0, [type]), [complete(mgmt.Opcode.StopDiscovery, 0, mgmt.Status.Rejected, [type])]);
 		assert.equal(web.gesture, true);
 	});
 
@@ -358,12 +354,12 @@ suite('Discovery', () => {
 		web.gesture = true;
 		web.choosing = promise;
 		web.choice = other;
-		await command(proc, fd, mgmt.MgmtOpcode.StartDiscovery, 0, [type]);
-		assert.deepEqual(await received_until(mgmt.MgmtEvent.DeviceFound), [start(0), discovering(1), found(device, heart)]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.StartDiscovery, 0, [type]), [start(mgmt.MgmtStatus.Busy)]);
+		await command(proc, fd, mgmt.Opcode.StartDiscovery, 0, [type]);
+		assert.deepEqual(await received_until(mgmt.Event.DeviceFound), [start(0), discovering(1), found(device, heart)]);
+		assert.deepEqual(await ask(mgmt.Opcode.StartDiscovery, 0, [type]), [start(mgmt.Status.Busy)]);
 
 		resolve();
-		const [picked, ...rest] = await received_until(mgmt.MgmtEvent.Discovering, 0);
+		const [picked, ...rest] = await received_until(mgmt.Event.Discovering, 0);
 		const name = [6, 9, ...encodeUTF8('Ünit')];
 		web.gesture = true;
 		const { address } = await request_bluetooth_device({ acceptAllDevices: true });
@@ -374,8 +370,8 @@ suite('Discovery', () => {
 
 	test('ends without anything else when the user cancels', async () => {
 		web.gesture = true;
-		await command(proc, fd, mgmt.MgmtOpcode.StartDiscovery, 0, [type]);
-		const packets = await received_until(mgmt.MgmtEvent.Discovering, 0);
+		await command(proc, fd, mgmt.Opcode.StartDiscovery, 0, [type]);
+		const packets = await received_until(mgmt.Event.Discovering, 0);
 		assert.deepEqual(packets.slice(0, 3), [start(0), discovering(1), found(device, heart)]);
 		assert.deepEqual(packets.at(-1), discovering(0));
 	});
@@ -383,8 +379,8 @@ suite('Discovery', () => {
 	test('of services only finds what is picked', async () => {
 		web.gesture = true;
 		web.choice = nameless;
-		await command(proc, fd, mgmt.MgmtOpcode.StartServiceDiscovery, 0, service([...heart_rate, ...new Array<number>(16).fill(0x11)]));
-		const packets = await received_until(mgmt.MgmtEvent.Discovering, 0);
+		await command(proc, fd, mgmt.Opcode.StartServiceDiscovery, 0, service([...heart_rate, ...new Array<number>(16).fill(0x11)]));
+		const packets = await received_until(mgmt.Event.Discovering, 0);
 		assert.equal(packets.length, 4);
 		assert.deepEqual(packets[2].data.slice(7), [127, 0, 0, 0, 0, 0, 0]);
 		assert.deepEqual(web.last_request && 'filters' in web.last_request && web.last_request.filters, [
@@ -398,15 +394,10 @@ suite('Discovery', () => {
 		web.gesture = true;
 		web.choosing = promise;
 		web.choice = other;
-		await command(proc, fd, mgmt.MgmtOpcode.StartDiscovery, 0, [type]);
-		await received_until(mgmt.MgmtEvent.DeviceFound);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.StopDiscovery, 0, [7]), [
-			complete(mgmt.MgmtOpcode.StopDiscovery, 0, mgmt.MgmtStatus.InvalidParams, [7]),
-		]);
-		assert.deepEqual(await ask(mgmt.MgmtOpcode.StopDiscovery, 0, [type]), [
-			discovering(0),
-			complete(mgmt.MgmtOpcode.StopDiscovery, 0, 0, [type]),
-		]);
+		await command(proc, fd, mgmt.Opcode.StartDiscovery, 0, [type]);
+		await received_until(mgmt.Event.DeviceFound);
+		assert.deepEqual(await ask(mgmt.Opcode.StopDiscovery, 0, [7]), [complete(mgmt.Opcode.StopDiscovery, 0, mgmt.Status.InvalidParams, [7])]);
+		assert.deepEqual(await ask(mgmt.Opcode.StopDiscovery, 0, [type]), [discovering(0), complete(mgmt.Opcode.StopDiscovery, 0, 0, [type])]);
 		resolve();
 		await setTimeout(10);
 		assert.deepEqual(await received(proc, fd), []);
@@ -415,27 +406,27 @@ suite('Discovery', () => {
 
 test('controllers coming and going', async () => {
 	const extended = await control(proc);
-	await ask(mgmt.MgmtOpcode.ReadExtendedIndexList, NONE, [], [proc, extended]);
+	await ask(mgmt.Opcode.ReadExtendedIndexList, NONE, [], [proc, extended]);
 	const process = untrusted_process();
 	const untrusted = await control(process);
 	const { promise, resolve } = Promise.withResolvers<void>();
 	web.gesture = true;
 	web.choosing = promise;
-	await command(proc, fd, mgmt.MgmtOpcode.StartDiscovery, 0, [mgmt.DiscoveryType.LowEnergy]);
+	await command(proc, fd, mgmt.Opcode.StartDiscovery, 0, [mgmt.DiscoveryType.LowEnergy]);
 	await connect(proc);
 	for (const socket of [fd, extended]) await received(proc, socket);
 
 	web.set_available(false);
 	resolve();
 	await setTimeout(10);
-	const powered_off = event(mgmt.MgmtEvent.NewSettings, u32(mgmt.MgmtSetting.LowEnergy));
-	const removed = event(mgmt.MgmtEvent.IndexRemoved);
+	const powered_off = event(mgmt.Event.NewSettings, u32(mgmt.Setting.LowEnergy));
+	const removed = event(mgmt.Event.IndexRemoved);
 	assert.deepEqual(await received(proc, fd), [discovering(0), powered_off, removed]);
-	assert.deepEqual(await received(proc, extended), [discovering(0), powered_off, event(mgmt.MgmtEvent.ExtendedIndexRemoved, [0, 0])]);
+	assert.deepEqual(await received(proc, extended), [discovering(0), powered_off, event(mgmt.Event.ExtendedIndexRemoved, [0, 0])]);
 	assert.deepEqual(await received(process, untrusted), [powered_off, removed]);
-	assert.deepEqual(await ask(mgmt.MgmtOpcode.ReadIndexList, NONE), [complete(mgmt.MgmtOpcode.ReadIndexList, NONE, 0, [0, 0])]);
+	assert.deepEqual(await ask(mgmt.Opcode.ReadIndexList, NONE), [complete(mgmt.Opcode.ReadIndexList, NONE, 0, [0, 0])]);
 
 	web.set_available(true);
-	assert.deepEqual(await received(proc, fd), [event(mgmt.MgmtEvent.IndexAdded)]);
-	assert.deepEqual(await received(proc, extended), [event(mgmt.MgmtEvent.ExtendedIndexAdded, [0, 0])]);
+	assert.deepEqual(await received(proc, fd), [event(mgmt.Event.IndexAdded)]);
+	assert.deepEqual(await received(proc, extended), [event(mgmt.Event.ExtendedIndexAdded, [0, 0])]);
 });

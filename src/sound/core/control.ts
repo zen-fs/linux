@@ -1,26 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { O_NONBLOCK } from '@zenfs/core/constants';
-import type {
-	SndCtlCardBytesRequest,
-	SndCtlCardInfo,
-	SndCtlElemInfo,
-	SndCtlElemList,
-	SndCtlElements,
-	SndCtlElemValue,
-	SndCtlTlvRequest,
-	SndCtlElemType,
-} from '@zenfs/linux/uapi/asound';
-import {
-	SndControlIoctl,
-	SndCtlCardBytesType,
-	SndCtlElemAccess,
-	SndCtlElemId,
-	SndCtlElemIface,
-	SndCtlEvent,
-	SndCtlEventMask,
-	SNDRV_CTL_POWER_D0,
-	SNDRV_CTL_VERSION,
-} from '@zenfs/linux/uapi/asound';
+import * as asound from '@zenfs/linux/uapi/asound';
 import { withErrno } from 'kerium';
 import { encodeUTF8 } from 'utilium';
 import { Device } from '../../device.js';
@@ -43,22 +23,22 @@ export interface ControlFile {
 	/** Which subdevice the process wants from the next device of each type it opens */
 	readonly preferred_subdevice: Partial<Record<SubdeviceType, number>>;
 	subscribed: boolean;
-	/** What happened to elements since the last read, as `SndCtlEventMask`s */
+	/** What happened to elements since the last read, as `asound.CtlEventMask`s */
 	readonly events: Map<SoundElement, number>;
 }
 
 /** What a driver says about an element, i.e. `struct snd_kcontrol_new`. A boolean is 0 or 1. */
 export interface SoundElementInit {
 	name: string;
-	/** @default SndCtlElemIface.Mixer */
-	iface?: SndCtlElemIface;
+	/** @default asound.CtlElemIface.Mixer */
+	iface?: asound.CtlElemIface;
 	/** Tells elements with the same name apart */
 	index?: number;
-	type: SndCtlElemType.Boolean | SndCtlElemType.Integer;
+	type: asound.CtlElemType.Boolean | asound.CtlElemType.Integer;
 	/** What the values of an integer can be */
 	min?: number;
 	max?: number;
-	/** Extra data about the values, which starts with a `SndCtlTlvType` and how many bytes follow */
+	/** Extra data about the values, which starts with a `asound.CtlTlvType` and how many bytes follow */
 	tlv?: Uint32Array;
 	/** @returns the value of each channel */
 	get(): number[];
@@ -77,33 +57,40 @@ export class SoundElement {
 		public readonly init: Readonly<SoundElementInit>
 	) {}
 
-	public get id(): SndCtlElemId {
+	public get id(): asound.CtlElemId {
 		const { numid, init } = this;
-		return Object.assign(new SndCtlElemId(), { numid, name: init.name, iface: init.iface ?? SndCtlElemIface.Mixer, index: init.index ?? 0 });
+		return Object.assign(new asound.CtlElemId(), {
+			numid,
+			name: init.name,
+			iface: init.iface ?? asound.CtlElemIface.Mixer,
+			index: init.index ?? 0,
+		});
 	}
 
 	/** Whether an id is the one of this element. The number is enough if there is one. */
-	public matches({ numid, name, iface, index, device, subdevice }: SndCtlElemId): boolean {
+	public matches({ numid, name, iface, index, device, subdevice }: asound.CtlElemId): boolean {
 		if (numid) return numid == this.numid;
 		const { id } = this;
 		return name == id.name && iface == id.iface && index == id.index && !device && !subdevice;
 	}
 
 	/** Tell programs that something happened, i.e. `snd_ctl_notify_one` */
-	public notify(mask: SndCtlEventMask = SndCtlEventMask.Value): void {
+	public notify(mask: asound.CtlEventMask = asound.CtlEventMask.Value): void {
 		for (const file of this.card.ctl_files) if (file.subscribed) file.events.set(this, (file.events.get(this) ?? 0) | mask);
 		this.card.change_sleep.wake_up();
 	}
 
 	/** @param file who is asking */
-	public info(file: ControlFile): Partial<Omit<SndCtlElemInfo, 'constructor' | 'value'>> & { value: { min: number; max: number; step: number } } {
+	public info(
+		file: ControlFile
+	): Partial<Omit<asound.CtlElemInfo, 'constructor' | 'value'>> & { value: { min: number; max: number; step: number } } {
 		const { type, tlv, put, min = 0, max = 1 } = this.init;
 		const access =
-			SndCtlElemAccess.Read |
-			(put ? SndCtlElemAccess.Write : 0) |
-			(tlv ? SndCtlElemAccess.TlvRead : 0) |
-			(this.owner ? SndCtlElemAccess.Lock : 0) |
-			(this.owner === file ? SndCtlElemAccess.Owner : 0);
+			asound.CtlElemAccess.Read |
+			(put ? asound.CtlElemAccess.Write : 0) |
+			(tlv ? asound.CtlElemAccess.TlvRead : 0) |
+			(this.owner ? asound.CtlElemAccess.Lock : 0) |
+			(this.owner === file ? asound.CtlElemAccess.Owner : 0);
 
 		return { id: this.id, type, access, count: this.init.get().length, owner: this.owner?.pid ?? -1, value: { min, max, step: 0 } };
 	}
@@ -121,7 +108,7 @@ export class SoundElement {
 }
 
 /** @throws ENOENT if the card doesn't have it */
-function find_element({ card }: ControlFile, id: SndCtlElemId): SoundElement {
+function find_element({ card }: ControlFile, id: asound.CtlElemId): SoundElement {
 	const element = card.elements.find(element => element.matches(id));
 	if (!element) throw withErrno('ENOENT');
 	return element;
@@ -148,8 +135,8 @@ export function snd_ctl_get_preferred_subdevice(card: SoundCard, type: Subdevice
 }
 
 snd_ctl_register_ioctl({
-	[SndControlIoctl.ProtocolVersion]: () => SNDRV_CTL_VERSION,
-	[SndControlIoctl.CardInfo]: ({ card }): Partial<Omit<SndCtlCardInfo, 'constructor'>> => ({
+	[asound.CtlIoctl.ProtocolVersion]: () => asound.CTL_VERSION,
+	[asound.CtlIoctl.CardInfo]: ({ card }): Partial<Omit<asound.CtlCardInfo, 'constructor'>> => ({
 		card: card.number,
 		id: card.id,
 		driver: card.driver,
@@ -158,28 +145,28 @@ snd_ctl_register_ioctl({
 		mixername: card.mixername,
 		components: card.components,
 	}),
-	[SndControlIoctl.CardBytes]({ card }, { type, data_allocated, wants_data }: SndCtlCardBytesRequest) {
-		if (type != SndCtlCardBytesType.Components) throw withErrno('EINVAL');
+	[asound.CtlIoctl.CardBytes]({ card }, { type, data_allocated, wants_data }: asound.CtlCardBytesRequest) {
+		if (type != asound.CtlCardBytesType.Components) throw withErrno('EINVAL');
 		const components = encodeUTF8(card.components + '\0');
 		if (wants_data && data_allocated < components.byteLength) throw withErrno('ENOMEM');
 		return components;
 	},
-	[SndControlIoctl.ElementList]({ card: { elements } }, { offset, space, pids }: SndCtlElemList): SndCtlElements {
+	[asound.CtlIoctl.ElementList]({ card: { elements } }, { offset, space, pids }: asound.CtlElemList): asound.CtlElements {
 		const ids = elements.slice(offset, offset + space).map(({ id }) => id);
 		return { offset, space, pids, used: ids.length, count: elements.length, ids };
 	},
-	[SndControlIoctl.ElementInfo](control, info: SndCtlElemInfo) {
+	[asound.CtlIoctl.ElementInfo](control, info: asound.CtlElemInfo) {
 		const { value, ...rest } = find_element(control, info.id).info(control);
 		Object.assign(info.value.integer, value);
 		return Object.assign(info, rest);
 	},
-	[SndControlIoctl.ElementRead](control, value: SndCtlElemValue) {
+	[asound.CtlIoctl.ElementRead](control, value: asound.CtlElemValue) {
 		const element = find_element(control, value.id);
 		value.id = element.id;
 		for (const [i, channel] of element.init.get().entries()) value.value.integer[i] = channel;
 		return value;
 	},
-	[SndControlIoctl.ElementWrite](control, value: SndCtlElemValue) {
+	[asound.CtlIoctl.ElementWrite](control, value: asound.CtlElemValue) {
 		const element = find_element(control, value.id);
 		const count = element.init.get().length;
 		element.write(
@@ -189,18 +176,18 @@ snd_ctl_register_ioctl({
 		value.id = element.id;
 		return value;
 	},
-	[SndControlIoctl.ElementLock](control, id: SndCtlElemId) {
+	[asound.CtlIoctl.ElementLock](control, id: asound.CtlElemId) {
 		const element = find_element(control, id);
 		if (element.owner) throw withErrno('EBUSY');
 		element.owner = control;
 	},
-	[SndControlIoctl.ElementUnlock](control, id: SndCtlElemId) {
+	[asound.CtlIoctl.ElementUnlock](control, id: asound.CtlElemId) {
 		const element = find_element(control, id);
 		if (!element.owner) throw withErrno('EINVAL');
 		if (element.owner !== control) throw withErrno('EPERM');
 		element.owner = undefined;
 	},
-	[SndControlIoctl.TlvRead]({ card: { elements } }, { numid, length }: SndCtlTlvRequest) {
+	[asound.CtlIoctl.TlvRead]({ card: { elements } }, { numid, length }: asound.CtlTlvRequest) {
 		if (!numid || length < 2 * Uint32Array.BYTES_PER_ELEMENT) throw withErrno('EINVAL');
 		const element = elements.find(element => element.numid == numid);
 		if (!element) throw withErrno('ENOENT');
@@ -209,13 +196,13 @@ snd_ctl_register_ioctl({
 		if (length < tlv.byteLength) throw withErrno('ENOMEM');
 		return new Uint8Array(tlv.buffer, tlv.byteOffset, tlv.byteLength);
 	},
-	[SndControlIoctl.SubscribeEvents](control, subscribe: number) {
+	[asound.CtlIoctl.SubscribeEvents](control, subscribe: number) {
 		if (subscribe < 0) return +control.subscribed;
 		control.subscribed = !!subscribe;
 		if (!subscribe) control.events.clear();
 		return subscribe;
 	},
-	[SndControlIoctl.PowerState]: () => SNDRV_CTL_POWER_D0,
+	[asound.CtlIoctl.PowerState]: () => asound.CTL_POWER_D0,
 });
 
 /** A card's control device */
@@ -236,7 +223,7 @@ export class SoundControl implements SoundDevice {
 	protected read(file: DeviceFile<ControlFile>, buffer: Uint8Array, nowait: boolean, process?: Process): number | Promise<number> {
 		const { events, subscribed } = file.private_data;
 		if (!subscribed) throw withErrno('EBADFD');
-		if (buffer.byteLength < SndCtlEvent.size) throw withErrno('EINVAL');
+		if (buffer.byteLength < asound.CtlEvent.size) throw withErrno('EINVAL');
 
 		if (!events.size) {
 			if (file.flags & O_NONBLOCK) throw withErrno('EAGAIN');
@@ -249,11 +236,11 @@ export class SoundControl implements SoundDevice {
 
 		let length = 0;
 		for (const [element, mask] of events) {
-			if (length + SndCtlEvent.size > buffer.byteLength) break;
+			if (length + asound.CtlEvent.size > buffer.byteLength) break;
 			events.delete(element);
-			const event = Object.assign(new SndCtlEvent(), { mask, id: element.id });
+			const event = Object.assign(new asound.CtlEvent(), { mask, id: element.id });
 			buffer.set(new Uint8Array(event.buffer), length);
-			length += SndCtlEvent.size;
+			length += asound.CtlEvent.size;
 		}
 		return length;
 	}

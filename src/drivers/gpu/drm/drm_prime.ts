@@ -2,7 +2,7 @@
 /** @see `<linux>/drivers/gpu/drm/drm_prime.c` */
 import { O_CLOEXEC } from '@zenfs/linux/uapi/abi';
 import { O_RDWR } from '@zenfs/core/constants';
-import type { DrmPrimeHandle } from '@zenfs/linux/uapi/drm';
+import type * as drm from '@zenfs/linux/uapi/drm';
 import type { StructValue } from '@zenfs/linux/uapi/ioctl';
 import { withErrno } from 'kerium';
 import { dma_buf_get, DmaBuf } from '../../dma-buf/dma-buf.js';
@@ -11,7 +11,7 @@ import { drm_gem_handle_create, drm_gem_object_lookup, GemObject } from './drm_g
 import type { DrmIoctlContext } from './drm_ioctl.js';
 import { process_of } from './drm_ioctl.js';
 
-type Request = StructValue<DrmPrimeHandle>;
+type Request = StructValue<drm.PrimeHandle>;
 
 function export_object(object: GemObject): DmaBuf {
 	object.ref();
