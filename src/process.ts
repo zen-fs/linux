@@ -4,6 +4,7 @@ import { bindContext, boundContexts, defaultContext, fs } from '@zenfs/core';
 import { O_RDWR } from '@zenfs/core/constants';
 import { dupFD, toFD } from '@zenfs/core/vfs/file.js';
 import { comm_size, SignalActionFlag, WaitOption } from '@zenfs/linux/uapi/abi';
+import { ChildCode, SignalCode } from '@zenfs/linux/uapi/signal';
 import { UV, withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import type { Capabilities } from './capability.js';
@@ -15,8 +16,8 @@ import { remove_locks } from './fs/locks.js';
 import { open_file } from './fs/open.js';
 import type { Limits } from './rlimit.js';
 import { initial_limits } from './rlimit.js';
-import type { SignalDisposition, SignalHandler, SignalLike } from './signal.js';
-import { default_action, SIG_DFL, SIG_IGN, sig_kernel_only, Signal, signal_name, signal_of } from './signal.js';
+import type { PendingSignal, SignalDisposition, SignalHandler, SignalInfo, SignalLike, SignalSet } from './signal.js';
+import { default_action, SIG_DFL, SIG_IGN, sig_in_set, sig_kernel_only, Signal, signal_name, signal_of, sigset_of } from './signal.js';
 import type { ProcessMemory } from './mm/nommu.js';
 import type { Thread } from './thread.js';
 import type { ClockTimer, TimerSetting } from './timer.js';
@@ -85,14 +86,17 @@ export class Process {
 	/** What a program with linear memory last gave `sigaction` */
 	public readonly actions = new Map<Signal, SignalDisposition>();
 
-	/** The signals that are held back, as `1 << sig` */
-	public blocked: number = 0;
+	/** The signals that are held back */
+	public blocked: SignalSet = 0n;
 
-	/** The signals that arrived while they were blocked, as `1 << sig` */
-	public held: number = 0;
+	/** The signals that are blocked, or that the thread has to handle */
+	protected pending: PendingSignal[] = [];
+
+	/** Woken when a signal is held back, i.e. `signalfd_wqh` */
+	public readonly held_wait = new WaitQueue();
 
 	/** What to go back to blocking once a signal has been handled, i.e. `saved_sigmask` */
-	public saved_mask?: number;
+	public saved_mask?: SignalSet;
 
 	/**
 	 * Woken when a signal is raised on the process, so a syscall the kernel is still working on can
@@ -302,7 +306,7 @@ export class Process {
 		if (action.handler == SIG_IGN) this.ignored.add(signal);
 		else this.ignored.delete(signal);
 
-		if (this.ignored.has(signal) || (action.handler == SIG_DFL && default_action(signal) == 'ign')) this.held &= ~(1 << signal);
+		if (this.ignored.has(signal) || (action.handler == SIG_DFL && default_action(signal) == 'ign')) this.dequeue_signals(sigset_of(signal));
 		this.actions.set(signal, action);
 	}
 
@@ -314,22 +318,50 @@ export class Process {
 
 	/** Whether nothing happens when a signal arrives, i.e. `is_ignored` */
 	public is_ignored(signal: Signal): boolean {
-		return this.ignored.has(signal) || !!(this.blocked & (1 << signal));
+		return this.ignored.has(signal) || sig_in_set(this.blocked, signal);
+	}
+
+	/** The signals that arrived while they were blocked */
+	public get held(): SignalSet {
+		return sigset_of(...this.pending.map(({ signal }) => signal)) & this.blocked;
+	}
+
+	/** Let the thread know whether it has any signals to handle, i.e. `recalc_sigpending` */
+	protected recalc_pending(): void {
+		if (this.thread) this.thread.signal_pending = this.pending.some(({ signal }) => !sig_in_set(this.blocked, signal));
+	}
+
+	/** Take every pending signal out of `set` */
+	protected dequeue_signals(set: SignalSet): PendingSignal[] {
+		const { pending } = this;
+		this.pending = pending.filter(({ signal }) => !sig_in_set(set, signal));
+		this.recalc_pending();
+		return pending.filter(({ signal }) => sig_in_set(set, signal));
+	}
+
+	/** Take the pending signal out of `set` with the lowest number, i.e. `dequeue_signal` */
+	public dequeue_signal(set: SignalSet): PendingSignal | undefined {
+		let first: PendingSignal | undefined;
+		for (const pending of this.pending) {
+			if (sig_in_set(set, pending.signal) && (!first || pending.signal < first.signal)) first = pending;
+		}
+		if (!first) return;
+
+		this.pending.splice(this.pending.indexOf(first), 1);
+		this.recalc_pending();
+		return first;
 	}
 
 	/** Change which signals are held back, and act on the ones that no longer are, i.e. `set_current_blocked` */
-	public set_blocked(mask: number): void {
-		this.blocked = mask & ~((1 << Signal.KILL) | (1 << Signal.STOP));
-
-		const released = this.held & ~this.blocked;
-		this.held &= this.blocked;
-		for (let signal = 1; signal < 32; signal++) if (released & (1 << signal)) this.kill(signal);
+	public set_blocked(mask: SignalSet): void {
+		this.blocked = mask & ~sigset_of(Signal.KILL, Signal.STOP);
+		for (const { signal, ...info } of this.dequeue_signals(~this.blocked)) this.kill(signal, info);
 	}
 
 	/** Take a signal that the program has to handle, i.e. `get_signal` */
-	public take_signal(): { signal: Signal; action: SignalDisposition; restore: number } | undefined {
+	public take_signal(): { signal: Signal; action: SignalDisposition; restore: SignalSet } | undefined {
 		while (true) {
-			const signal = this.thread?.take_signal();
+			const signal = this.dequeue_signal(~this.blocked)?.signal;
 			if (!signal) return;
 
 			const action = this.actions.get(signal);
@@ -337,7 +369,8 @@ export class Process {
 
 			const restore = this.saved_mask ?? this.blocked;
 			this.saved_mask = undefined;
-			this.blocked |= action.mask | (action.flags & SignalActionFlag.NoDefer ? 0 : 1 << signal);
+			this.blocked |= action.mask | (action.flags & SignalActionFlag.NoDefer ? 0n : sigset_of(signal));
+			this.recalc_pending();
 			if (action.flags & SignalActionFlag.ResetHandler) this.set_action(signal, { ...action, handler: SIG_DFL });
 			return { signal, action, restore };
 		}
@@ -347,14 +380,14 @@ export class Process {
 		if (this.stopped) return;
 		this.stopped = true;
 		this.thread?.interrupt();
-		this.tell_parent(0x7f | (signal << 8));
+		this.tell_parent(0x7f | (signal << 8), ChildCode.Stopped, signal);
 	}
 
 	protected continue(): void {
 		if (!this.stopped) return;
 		this.stopped = false;
 		this.continue_wait.wake_up();
-		this.tell_parent(0xffff);
+		this.tell_parent(0xffff, ChildCode.Continued, Signal.CONT);
 	}
 
 	/** Wait for the process to be continued after it was stopped */
@@ -362,16 +395,29 @@ export class Process {
 		await wait_event(this.continue_wait, () => !this.stopped);
 	}
 
+	/** What a signal about the process says */
+	protected info(code: SignalInfo['code'], status?: number): SignalInfo {
+		return { code, pid: this.pid, uid: this.context.credentials.uid, status };
+	}
+
 	/** i.e. `do_notify_parent_cldstop` */
-	protected tell_parent(status: number): void {
-		this.job_status = status;
+	protected tell_parent(job_status: number, code: ChildCode, signal: Signal): void {
+		this.job_status = job_status;
 		if (!this.parent) return;
-		if (!((this.parent.actions.get(Signal.CHLD)?.flags ?? 0) & SignalActionFlag.NoChildStop)) this.parent.kill(Signal.CHLD);
+		if (!((this.parent.actions.get(Signal.CHLD)?.flags ?? 0) & SignalActionFlag.NoChildStop))
+			this.parent.kill(Signal.CHLD, this.info(code, signal));
 		this.parent.child_wait.wake_up();
 	}
 
-	/** Send a signal to the process */
-	public kill(signal: SignalLike): boolean {
+	/** Keep a signal until something takes it, i.e. `__send_signal_locked` */
+	protected queue_signal(signal: Signal, info: SignalInfo): void {
+		// Only the real-time ones can be there more than once
+		if (signal < Signal.RTMIN && this.pending.some(pending => pending.signal == signal)) return;
+		this.pending.push({ signal, ...info });
+	}
+
+	/** Send a signal to the process, i.e. `send_signal_locked` */
+	public kill(signal: SignalLike, info: SignalInfo = { code: SignalCode.Kernel }): boolean {
 		const sig = signal_of(signal);
 
 		if (this.code !== undefined) return false;
@@ -387,16 +433,20 @@ export class Process {
 		}
 
 		if (!sig_kernel_only(sig)) {
-			if (this.ignored.has(sig)) return false;
-
-			if (this.blocked & (1 << sig)) {
-				this.held |= 1 << sig;
+			// What happens to a blocked signal can still change
+			if (sig_in_set(this.blocked, sig)) {
+				this.queue_signal(sig, info);
+				this.held_wait.wake_up();
 				return true;
 			}
 
+			if (this.ignored.has(sig)) return false;
+
 			// Userspace asked for this one, so it goes to the thread and runs there
 			if (this.caught.has(sig) && this.thread) {
-				this.thread.raise(sig);
+				this.queue_signal(sig, info);
+				this.recalc_pending();
+				this.thread.interrupt();
 				return true;
 			}
 		}
@@ -496,7 +546,9 @@ export class Process {
 		if (!parent) return;
 
 		const unwanted = parent.ignored.has(Signal.CHLD) || !!((parent.actions.get(Signal.CHLD)?.flags ?? 0) & SignalActionFlag.NoChildWait);
-		parent.kill(Signal.CHLD);
+		const { killed_by } = this;
+		if (killed_by) parent.kill(Signal.CHLD, this.info(default_action(killed_by) == 'core' ? ChildCode.Dumped : ChildCode.Killed, killed_by));
+		else parent.kill(Signal.CHLD, this.info(ChildCode.Exited, this.code! & 0xff));
 		if (unwanted) this.reap();
 		parent.child_wait.wake_up();
 	}
@@ -594,9 +646,9 @@ export function process_group(pgid: number): Process[] {
 }
 
 /** Send a signal to a whole process group, i.e. `kill_pgrp` @returns whether there was anything in it */
-export function kill_pgrp(pgid: number, signal: SignalLike): boolean {
+export function kill_pgrp(pgid: number, signal: SignalLike, info?: SignalInfo): boolean {
 	const members = process_group(pgid);
-	for (const proc of members) proc.kill(signal);
+	for (const proc of members) proc.kill(signal, info);
 	return !!members.length;
 }
 
@@ -607,13 +659,23 @@ export function is_orphaned_pgrp(pgid: number): boolean {
 	);
 }
 
+/** What a signal that a process sends says */
+export function info_from(sender: Process | undefined, code: SignalCode, value?: number): SignalInfo {
+	return { code, pid: sender?.pid ?? 0, uid: sender?.context.credentials.uid ?? 0, value };
+}
+
 /**
  * Send a signal, i.e. `kill_something_info`.
  * @param pid which process, 0 for the process group of `sender`, -1 for everything else, or the negated id of a process group
  * @param signal 0 to only check that there is something to signal
  * @throws ESRCH when there is no such process
  */
-export function kill(pid: number, signal: SignalLike = Signal.TERM, sender: Process | undefined = current): void {
+export function kill(
+	pid: number,
+	signal: SignalLike = Signal.TERM,
+	sender: Process | undefined = current,
+	info: SignalInfo = info_from(sender, SignalCode.User)
+): void {
 	let targets: Process[];
 	if (pid > 0) targets = [...processes.values()].filter(proc => proc.pid == pid);
 	else if (pid == -1) targets = [...processes.values()].filter(proc => proc.pid > 1 && proc !== sender);
@@ -621,7 +683,7 @@ export function kill(pid: number, signal: SignalLike = Signal.TERM, sender: Proc
 
 	if (!targets.length) throw UV('ESRCH', { syscall: 'kill' });
 	if (signal === 0) return;
-	for (const proc of targets) proc.kill(signal);
+	for (const proc of targets) proc.kill(signal, info);
 }
 
 /**

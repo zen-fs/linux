@@ -58,14 +58,14 @@ receive(message => {
 export type SignalDelivery = () => boolean;
 
 let deliver: SignalDelivery = () => {
-	const pending = Atomics.exchange(control!.signals, 0, 0);
+	let restart = true;
 
-	for (let signal = 1; signal < 32; signal++) {
-		if (!(pending & (1 << signal))) continue;
+	while (true) {
+		const signal = Number(enter_kernel('take_signal', [], false));
+		if (!signal) return restart;
+		restart = false;
 		for (const handler of [...(signalHandlers.get(signal) ?? [])]) handler(signal);
 	}
-
-	return !pending;
 };
 
 /** Handle signals some other way than with {@link on_signal} */
@@ -98,7 +98,7 @@ let _nextId = 1;
 
 /** Syscalls that a signal always cuts short, even if the program asked for them to be restarted */
 const never_restarted = new Set([
-	...['SYS_poll', 'SYS_ppoll', 'SYS_select', 'SYS_pselect6', 'SYS_epoll_wait', 'SYS_epoll_pwait'],
+	...['SYS_poll', 'SYS_ppoll', 'SYS_select', 'SYS_pselect6', 'SYS_epoll_wait', 'SYS_epoll_pwait', 'SYS_epoll_pwait2'],
 	...['SYS_nanosleep', 'SYS_clock_nanosleep', 'SYS_pause', 'SYS_rt_sigsuspend'],
 ]);
 
@@ -108,11 +108,11 @@ export function trap(name: string, args: unknown[]): bigint {
 		const result = enter_kernel(name, args, true);
 		const interrupted = result == -BigInt(ERESTARTSYS);
 
-		if (!interrupted && !Atomics.load(control!.signals, 0)) return result;
+		if (!interrupted && !Atomics.load(control!.signal_pending, 0)) return result;
 
 		// Handlers can make syscalls of their own, which use the same region
 		const answer = returned.slice();
-		const handled = !!Atomics.load(control!.signals, 0);
+		const handled = !!Atomics.load(control!.signal_pending, 0);
 		const restart = deliver();
 
 		if (!interrupted || (handled && (!restart || never_restarted.has(name)))) {

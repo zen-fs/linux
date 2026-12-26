@@ -83,8 +83,8 @@ export class SyscallData extends struct('syscall_data', {
 	id: t.uint32,
 	/** What the syscall returned. Negative is `-errno`, the way a Linux syscall returns. */
 	value: t.int64,
-	/** Signals that were raised and not taken yet, as `1 << sig` */
-	signals: t.uint32(1).$type<Uint32Array>(),
+	/** Whether there are signals to handle, which `take_signal` gives */
+	signal_pending: t.uint32(1).$type<Uint32Array>(),
 	/** How much of the region the syscall filled */
 	length: t.uint32,
 }) {}
@@ -956,6 +956,15 @@ export interface Syscalls {
 	kill(pid: number, signal: number): number;
 	/** Tell the kernel whether this process handles a signal itself, i.e. `SIG_DFL` or not */
 	sigaction(signal: number, caught: boolean): number;
+	/** Take the next signal to handle @returns 0 when there are none */
+	take_signal(): number;
+	/**
+	 * Read blocked signals from a descriptor, as `SignalFdInfo`
+	 * @param fd the descriptor to change, or -1 for a new one
+	 * @param mask which signals, as `1n << sig`
+	 * @param flags some of `SignalFdFlag`
+	 */
+	signalfd(fd: number, mask: bigint, flags: number): number;
 	poll(fds: readonly { fd: number; events: number }[], timeout: number): number;
 	pipe(flags: number): number;
 

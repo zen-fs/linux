@@ -113,17 +113,17 @@ define_syscall('close', (proc, fd) => close_file(proc.context, fd));
  * What a device is ready for, i.e. the mask `f_op->poll` gives back.
  * Anything without a `poll` is always ready, since a file always has an answer.
  */
-function poll(file: OpenDeviceFile | undefined): number {
-	return file?.ops.poll?.(file) ?? EPOLLIN | EPOLLOUT;
+function poll(proc: Process, file: OpenDeviceFile | undefined): number {
+	return file?.ops.poll?.(file, proc) ?? EPOLLIN | EPOLLOUT;
 }
 
 /** Sleep until a device is ready for one of `events`, the way `n_tty_read` waits on `read_wait` */
 async function wait_ready(proc: Process, { file }: DeviceHandle, events: number, can_start?: () => boolean): Promise<void> {
 	await file.opening;
 
-	const queue = file.ops.poll_wait?.(file);
+	const queue = file.ops.poll_wait?.(file, proc);
 	const ready = (): boolean =>
-		can_start ? can_start() || !!(poll(file) & (EPOLLERR | EPOLLHUP)) : !!(poll(file) & (events | EPOLLERR | EPOLLHUP));
+		can_start ? can_start() || !!(poll(proc, file) & (EPOLLERR | EPOLLHUP)) : !!(poll(proc, file) & (events | EPOLLERR | EPOLLHUP));
 
 	if (!queue || ready()) return;
 	if (file.flags & O_NONBLOCK) throw withErrno('EAGAIN');
@@ -136,7 +136,7 @@ function assert_seekable(handle: Handle): void {
 
 /** Whether an operation failed because something else got to the device first, so a blocking caller has to sleep again */
 function should_retry({ file }: DeviceHandle, error: unknown): boolean {
-	return (error as { code?: string }).code == 'EAGAIN' && !(file.flags & O_NONBLOCK) && !!file.ops.poll_wait?.(file);
+	return (error as { code?: string }).code == 'EAGAIN' && !(file.flags & O_NONBLOCK) && !!file.ops.poll_wait;
 }
 
 /** Read from a device, going back to sleep when another reader took what this one was woken for */
@@ -148,13 +148,13 @@ async function read_device(proc: Process, handle: DeviceHandle, interrupted: () 
 	if (!read) throw withErrno('EINVAL');
 	file.ops.job_control?.(file, proc, false);
 
-	const can_start = read_ready && ((): boolean => read_ready(file, buffer.byteLength));
+	const can_start = read_ready && ((): boolean => read_ready(file, buffer.byteLength, proc));
 
 	while (true) {
 		await wait_ready(proc, handle, EPOLLIN, can_start);
 
 		try {
-			return await handle.read(buffer, 0, buffer.byteLength, start);
+			return await handle.read(buffer, 0, buffer.byteLength, start, proc);
 		} catch (error) {
 			if (!should_retry(handle, error)) throw error;
 		}
@@ -363,14 +363,14 @@ define_syscall('poll', async (proc, fds, timeout) => {
 				const handle = fget(proc.context, fd);
 				const file = handle instanceof DeviceHandle ? handle.file : undefined;
 				await file?.opening;
-				return { events: events | EPOLLERR | EPOLLHUP, file, queue: file?.ops.poll_wait?.(file) };
+				return { events: events | EPOLLERR | EPOLLHUP, file, queue: file?.ops.poll_wait?.(file, proc) };
 			} catch {
 				return { events, invalid: true };
 			}
 		})
 	);
 
-	const masks = (): number[] => entries.map(e => ('invalid' in e ? POLLNVAL : poll(e.file) & e.events));
+	const masks = (): number[] => entries.map(e => ('invalid' in e ? POLLNVAL : poll(proc, e.file) & e.events));
 
 	const ready = (): number => masks().filter(Boolean).length;
 

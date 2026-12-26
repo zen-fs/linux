@@ -93,10 +93,10 @@ export class OpenDeviceFile implements DeviceFile {
 		return finish_nowait(this.ops.read(this, buffer, start, end, true)) ?? end - start;
 	}
 
-	public async read(buffer: Uint8Array, start: number, end: number): Promise<number> {
+	public async read(buffer: Uint8Array, start: number, end: number, proc?: Process): Promise<number> {
 		await this.opening;
 		if (!this.ops.read) throw withErrno('EINVAL');
-		return (await this.ops.read(this, buffer, start, end, false)) ?? end - start;
+		return (await this.ops.read(this, buffer, start, end, false, proc)) ?? end - start;
 	}
 
 	public writeSync(data: Uint8Array, offset: number): number {
@@ -301,11 +301,12 @@ export class DeviceHandle extends Handle {
 		buffer: ArrayBufferView,
 		offset: number = 0,
 		length: number = buffer.byteLength - offset,
-		position?: number | null
+		position?: number | null,
+		proc?: Process
 	): Promise<number> {
 		this.assert_readable();
 		const start = position ?? this._position;
-		const count = await this.file.read(view_of(buffer, offset, length), start, start + length);
+		const count = await this.file.read(view_of(buffer, offset, length), start, start + length, proc);
 		this.did_read(start + count, position != null);
 		return count;
 	}

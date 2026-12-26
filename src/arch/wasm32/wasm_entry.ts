@@ -117,10 +117,10 @@ function deliver(table: WebAssembly.Table): boolean {
 		const signal = Number(enter_kernel('take_signal', [], false));
 		if (!signal) return restart;
 
-		const [index, flags, restore] = new Uint32Array(returned.slice().buffer);
-		restart &&= !!(flags & SignalActionFlag.Restart);
+		const [index, flags, restore] = new BigUint64Array(returned.slice().buffer);
+		restart &&= !!(Number(flags) & SignalActionFlag.Restart);
 
-		const call = (): void => call_handler(table.get(index) as Handler, signal);
+		const call = (): void => call_handler(table.get(Number(index)) as Handler, signal);
 		if (stack) stack.run_handler(call);
 		else call();
 

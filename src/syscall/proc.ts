@@ -52,6 +52,8 @@ define_syscall('sigaction', (proc: Process, signal, caught) => {
 	else proc.uncatch_signal(sig);
 });
 
+define_syscall('take_signal', proc => proc.dequeue_signal(~proc.blocked)?.signal ?? 0);
+
 define_syscall('uname', proc => {
 	const { region } = thread_of(proc);
 	region.fill(0, 0, UtsName.size);

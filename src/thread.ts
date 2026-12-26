@@ -150,9 +150,13 @@ export class Thread {
 	/** Resolves with the exit code once the thread is gone */
 	public readonly exited: Promise<number> = this._exited.promise;
 
-	/** The signals raised but not yet taken, as `1 << sig` */
-	public get pending_signals(): number {
-		return Atomics.load(this.control.signals, 0);
+	/** Whether there are signals for the thread to handle before the next time it returns from a syscall, i.e. `TIF_SIGPENDING` */
+	public get signal_pending(): boolean {
+		return !!Atomics.load(this.control.signal_pending, 0);
+	}
+
+	public set signal_pending(pending: boolean) {
+		Atomics.store(this.control.signal_pending, 0, Number(pending));
 	}
 
 	protected _interrupts = 0;
@@ -252,7 +256,7 @@ export class Thread {
 		this.control.length = 0;
 		const interrupts = this._interrupts;
 
-		let value = interruptible && this.pending_signals ? -ERESTARTSYS : await dispatch(proc, name, args, this.image?.syscalls);
+		let value = interruptible && this.signal_pending ? -ERESTARTSYS : await dispatch(proc, name, args, this.image?.syscalls);
 		if (value == -Errno.EINTR && sync && this._interrupts != interrupts) value = -ERESTARTSYS;
 
 		if (proc.stopped) await proc.continued();
@@ -268,25 +272,6 @@ export class Thread {
 		this.control.value = BigInt(value);
 		Atomics.store(this.control.status, 0, SyscallStatus.Done);
 		Atomics.notify(this.control.status, 0);
-	}
-
-	/**
-	 * Raise a signal on the thread, which handles it before the next time it returns from a syscall.
-	 * One that is off computing doesn't see it until then.
-	 */
-	public raise(signal: Signal): void {
-		Atomics.or(this.control.signals, 0, 1 << signal);
-		this.interrupt();
-	}
-
-	/** Take the signal with the lowest number that was raised, i.e. `dequeue_signal` */
-	public take_signal(): Signal | undefined {
-		const pending = this.pending_signals;
-		if (!pending) return;
-
-		const signal: Signal = 31 - Math.clz32(pending & -pending);
-		Atomics.and(this.control.signals, 0, ~(1 << signal));
-		return signal;
 	}
 
 	/** Wake up a syscall that is sleeping, i.e. `signal_wake_up`. Syscalls that are doing something finish it first. */

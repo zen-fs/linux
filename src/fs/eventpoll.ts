@@ -30,8 +30,8 @@ interface EpollItem {
 }
 
 /** What a file is ready for out of what an item asks for, i.e. `ep_item_poll` */
-function poll_item({ file, event }: EpollItem): number {
-	return (file.ops.poll?.(file) ?? EPOLLIN | EPOLLOUT) & event.events;
+function poll_item({ file, event }: EpollItem, proc?: Process): number {
+	return (file.ops.poll?.(file, proc) ?? EPOLLIN | EPOLLOUT) & event.events;
 }
 
 /** `struct eventpoll` */
@@ -45,9 +45,9 @@ class EventPoll {
 	protected readonly ready = new Set<EpollItem>();
 
 	/** Whether anything is ready. This forgets about what no longer is. */
-	public get available(): boolean {
+	public available(proc?: Process): boolean {
 		for (const item of this.ready) {
-			if (poll_item(item)) return true;
+			if (poll_item(item, proc)) return true;
 			this.ready.delete(item);
 		}
 		return false;
@@ -58,15 +58,15 @@ class EventPoll {
 	}
 
 	/** Report a file if it is ready, i.e. what `ep_insert` and `ep_modify` do last */
-	protected check(item: EpollItem): void {
-		if (!poll_item(item)) return;
+	protected check(item: EpollItem, proc: Process): void {
+		if (!poll_item(item, proc)) return;
 		this.ready.add(item);
 		this.wait.wake_up();
 	}
 
 	/** i.e. `ep_insert` */
-	public insert(file: OpenDeviceFile, fd: number, event: EpollEventFields): void {
-		const stop = file.ops.poll_wait?.(file)?.wait_with(() => {
+	public insert(file: OpenDeviceFile, fd: number, event: EpollEventFields, proc: Process): void {
+		const stop = file.ops.poll_wait?.(file, proc)?.wait_with(() => {
 			// One that was already reported and only is once has no events left
 			if (!(item.event.events & ~private_bits)) return;
 			this.ready.add(item);
@@ -87,24 +87,24 @@ class EventPoll {
 
 		file.closing.add(item.remove);
 		this.items.add(item);
-		this.check(item);
+		this.check(item, proc);
 	}
 
 	/** i.e. `ep_modify` */
-	public modify(item: EpollItem, event: EpollEventFields): void {
+	public modify(item: EpollItem, event: EpollEventFields, proc: Process): void {
 		item.event = event;
-		this.check(item);
+		this.check(item, proc);
 	}
 
 	/** Take what is ready, i.e. `ep_send_events` */
-	public take(count: number): EpollEventFields[] {
+	public take(count: number, proc: Process): EpollEventFields[] {
 		const taken: EpollEventFields[] = [];
 
 		for (const item of [...this.ready]) {
 			if (taken.length >= count) break;
 			this.ready.delete(item);
 
-			const events = poll_item(item);
+			const events = poll_item(item, proc);
 			if (!events) continue;
 			taken.push({ events, data: item.event.data });
 
@@ -121,7 +121,7 @@ const eventpoll_ops: FileOperations<EventPoll> = {
 	release({ private_data: { items } }) {
 		for (const item of [...items]) item.remove();
 	},
-	poll: ({ private_data }) => (private_data.available ? EPOLLIN : 0),
+	poll: ({ private_data }, proc) => (private_data.available(proc) ? EPOLLIN : 0),
 	poll_wait: ({ private_data }) => private_data.wait,
 };
 
@@ -166,13 +166,13 @@ export async function epoll_ctl(proc: Process, epfd: number, op: EpollOp, fd: nu
 			if (exclusive && (file.ops === eventpoll_ops || event.events & ~exclusive_bits)) throw withErrno('EINVAL');
 			if (item) throw withErrno('EEXIST');
 			if (depth_of(file, poll) > max_nests) throw withErrno('ELOOP');
-			poll.insert(file, fd, wanted);
+			poll.insert(file, fd, wanted, proc);
 			return;
 		case EpollOp.Modify:
 			if (exclusive) throw withErrno('EINVAL');
 			if (!item) throw withErrno('ENOENT');
 			if (item.event.events & EpollFlag.Exclusive) throw withErrno('EINVAL');
-			poll.modify(item, wanted);
+			poll.modify(item, wanted, proc);
 			return;
 		default:
 			throw withErrno('EINVAL');
@@ -190,6 +190,6 @@ export async function epoll_wait(proc: Process, epfd: number, count: number, tim
 	const poll = anon_inode_data(instance, eventpoll_ops);
 
 	let events: EpollEventFields[] = [];
-	await wait_event_any([poll.wait], () => !!(events = poll.take(count)).length, proc, timeout);
+	await wait_event_any([poll.wait], () => !!(events = poll.take(count, proc)).length, proc, timeout);
 	return events;
 }

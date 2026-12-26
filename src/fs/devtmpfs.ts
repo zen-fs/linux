@@ -65,6 +65,7 @@ export interface DeviceMapping {
  * The operations a device driver provides, like Linux's `struct file_operations`.
  *
  * Operations that take a while can return a promise.
+ * The `proc` that makes the call is there for what depends on it, and is missing for calls that aren't syscalls.
  * With `nowait` set the caller can't wait for one, i.e. `IOCB_NOWAIT`:
  * the operation has to finish right away, or throw `ENOTSUP` before it has done anything.
  */
@@ -75,7 +76,14 @@ export interface FileOperations<PrivateData = any> {
 	/** Called once, after the last reference to the file is gone */
 	release?: (file: DeviceFile<PrivateData>) => void | Promise<void>;
 	/** @returns how many bytes were read, or nothing if it was all of them */
-	read?: (file: DeviceFile<PrivateData>, buffer: Uint8Array, start: number, end: number, nowait: boolean) => number | void | Promise<number | void>;
+	read?: (
+		file: DeviceFile<PrivateData>,
+		buffer: Uint8Array,
+		start: number,
+		end: number,
+		nowait: boolean,
+		proc?: Process
+	) => number | void | Promise<number | void>;
 	/** @returns how many bytes were written, or nothing if it was all of them */
 	write?: (file: DeviceFile<PrivateData>, buffer: Uint8Array, offset: number, nowait: boolean) => number | void | Promise<number | void>;
 	/** Set for devices without positions, where seeking fails with `ESPIPE`, i.e. `stream_open` */
@@ -87,17 +95,17 @@ export interface FileOperations<PrivateData = any> {
 	 * What the device is ready for right now as `EPOLL*`, i.e. the mask `f_op->poll` gives back.
 	 * Without this a device is always taken to be ready.
 	 */
-	poll?: (file: DeviceFile<PrivateData>) => number;
+	poll?: (file: DeviceFile<PrivateData>, proc?: Process) => number;
 	/**
 	 * What to sleep on until that changes, i.e. the queue `poll_wait` registers on.
 	 * A device with one is a device a read can block on.
 	 */
-	poll_wait?: (file: DeviceFile<PrivateData>) => WaitQueue | undefined;
+	poll_wait?: (file: DeviceFile<PrivateData>, proc?: Process) => WaitQueue | undefined;
 	/**
 	 * Whether a read of `count` bytes can go ahead, for devices where that isn't the same as `EPOLLIN`.
 	 * This takes care of `O_NONBLOCK` itself.
 	 */
-	read_ready?: (file: DeviceFile<PrivateData>, count: number) => boolean;
+	read_ready?: (file: DeviceFile<PrivateData>, count: number, proc?: Process) => boolean;
 	/** Whether a write of `data` can go ahead, for devices where that isn't the same as `EPOLLOUT` */
 	write_ready?: (file: DeviceFile<PrivateData>, data: Uint8Array) => boolean;
 	/**

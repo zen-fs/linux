@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { O_NONBLOCK } from '@zenfs/core/constants';
 import type { Process } from '@zenfs/linux';
-import { EPOLLHUP, EPOLLIN, EPOLLOUT, Signal } from '@zenfs/linux';
+import { EPOLLHUP, EPOLLIN, EPOLLOUT, Signal, signal_name, sigset_of } from '@zenfs/linux';
 import { Clock, FD_CLOEXEC, FcntlCommand, O_CLOEXEC } from '@zenfs/linux/uapi/abi';
 import { EpollEvent, EpollFlag, EpollOp, EventFdFlag, TimerFlag } from '@zenfs/linux/uapi/event';
+import { ChildCode, SignalCode, SignalFdFlag, SignalFdInfo } from '@zenfs/linux/uapi/signal';
 import { Errno } from 'kerium';
 import assert from 'node:assert/strict';
 import { before, beforeEach, suite, test } from 'node:test';
@@ -105,6 +106,70 @@ suite('timerfd', () => {
 		const fd = await syscall(proc, 'eventfd', 0, 0);
 		assert.equal(await syscall(proc, 'timerfd_settime', fd, 0, 1, 0), -Errno.EINVAL);
 		assert.equal(await syscall(proc, 'timerfd_settime', 99, 0, 1, 0), -Errno.EBADF);
+	});
+});
+
+suite('signalfd', () => {
+	const child_signals = sigset_of(Signal.CHLD, Signal.USR1, Signal.RTMIN + 4);
+
+	async function read_signals(fd: number, count: number = 10): Promise<SignalFdInfo[] | number> {
+		const length = await syscall(proc, 'read', fd, count * SignalFdInfo.size, -1);
+		if (length < 0) return length;
+		const { buffer } = region_of(proc);
+		return Array.from({ length: length / SignalFdInfo.size }, (_, i) => new SignalFdInfo(buffer, i * SignalFdInfo.size));
+	}
+
+	test('reads blocked signals in order', async () => {
+		const fd = await syscall(proc, 'signalfd', -1, child_signals, SignalFdFlag.NonBlocking);
+		assert.equal(await read_signals(fd), -Errno.EAGAIN);
+		proc.set_blocked(child_signals);
+
+		for (const value of [1, 2]) proc.kill(Signal.RTMIN + 4, { code: SignalCode.Queue, value });
+		const child = make_process({ parent: proc });
+		child.exit(7);
+		proc.kill(Signal.USR1);
+		proc.kill(Signal.USR1);
+		assert.equal(proc.held, child_signals);
+
+		const signals = (await read_signals(fd)) as SignalFdInfo[];
+		assert.deepEqual(
+			signals.map(({ signo, code, int }) => [signo, code, int]),
+			[
+				[Signal.USR1, SignalCode.Kernel, 0],
+				[Signal.CHLD, ChildCode.Exited, 0],
+				[Signal.RTMIN + 4, SignalCode.Queue, 1],
+				[Signal.RTMIN + 4, SignalCode.Queue, 2],
+			]
+		);
+		assert.deepEqual([signals[1].pid, signals[1].status], [child.pid, 7]);
+		assert.equal(proc.held, 0n);
+	});
+
+	test('waiting, with epoll and without', async () => {
+		const fd = await syscall(proc, 'signalfd', -1, sigset_of(Signal.USR1), 0);
+		proc.set_blocked(child_signals);
+		const epoll = await syscall(proc, 'epoll_create', 0);
+		await syscall(proc, 'epoll_ctl', epoll, EpollOp.Add, fd, { events: EPOLLIN, data: 5n });
+
+		const waiting = wait(epoll, -1);
+		proc.kill(Signal.CHLD);
+		await setTimeout(1);
+		proc.kill(Signal.USR1);
+		assert.deepEqual(await waiting, [[EPOLLIN, 5n]]);
+		assert.equal(((await read_signals(fd)) as SignalFdInfo[]).length, 1);
+
+		const reading = read_signals(fd);
+		await setTimeout(1);
+		assert.equal(await syscall(proc, 'signalfd', fd, sigset_of(Signal.CHLD), 0), fd);
+		assert.equal(((await reading) as SignalFdInfo[])[0].signo, Signal.CHLD);
+	});
+
+	test('signals that nobody blocked', async () => {
+		const child = make_process({ parent: proc });
+		child.kill(Signal.RTMIN + 4);
+		assert.equal(child.killed_by, Signal.RTMIN + 4);
+		assert.equal(signal_name(Signal.RTMIN + 4), 'SIGRTMIN+4');
+		assert.throws(() => proc.kill(65), { code: 'EINVAL' });
 	});
 });
 

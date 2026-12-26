@@ -30,6 +30,8 @@ import {
 import { EpollEvent, EpollOp, TimerFlag } from '@zenfs/linux/uapi/event';
 import type { GuestMemory } from '@zenfs/linux/uapi/ioctl';
 import { gather_ioctl, scatter_ioctl } from '@zenfs/linux/uapi/ioctl';
+import type { ChildCode } from '@zenfs/linux/uapi/signal';
+import { SignalCode } from '@zenfs/linux/uapi/signal';
 import { read_received, Timeval } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
 import { packed, struct, types as t } from 'memium';
@@ -45,19 +47,19 @@ import type { ProcessMemory } from '../../mm/nommu.js';
 import { execve } from '../../fs/exec.js';
 import { fork } from '../../fork.js';
 import type { Process } from '../../process.js';
-import { processes, setpgid, setsid } from '../../process.js';
+import { info_from, kill, processes, setpgid, setsid } from '../../process.js';
 import type { Limit } from '../../rlimit.js';
 import { do_prlimit } from '../../rlimit.js';
 import { getpriority, setpriority } from '../../sched.js';
-import type { SignalDisposition } from '../../signal.js';
-import { SIG_DFL, Signal, signal_of } from '../../signal.js';
+import type { PendingSignal, SignalDisposition, SignalSet } from '../../signal.js';
+import { SIG_DFL, Signal, signal_of, sigset_of } from '../../signal.js';
 import { ksys_getdents, ksys_read } from '../../syscall/fs.js';
 import type { SyscallHandler, SyscallTable } from '../../syscall/table.js';
 import { ksys, thread_of } from '../../syscall/table.js';
 import { memory_usage, uptime } from '../../sysinfo.js';
 import type { TimerSetting } from '../../timer.js';
 import { clock_now, ClockTimer } from '../../timer.js';
-import { wait_event_any, watch_interrupts } from '../../wait.js';
+import { wait_event_any } from '../../wait.js';
 
 const AT_FDCWD = -100;
 
@@ -163,25 +165,36 @@ class KSigaction extends struct(
 		handler: t.uint32,
 		flags: ulong,
 		restorer: t.uint32,
-		mask: t.uint32(2),
+		mask: t.uint64,
 	},
 	packed
 ) {}
 
+/** The parts of `siginfo_t` that signals here have. The `status` of a child is where the value of the others is. */
+class SigInfo extends struct('siginfo', {
+	signo: t.int32,
+	errno: t.int32,
+	code: t.int32.$type<SignalCode | ChildCode>(),
+	__pad: t.int32,
+	pid: t.uint32,
+	uid: t.uint32,
+	value: t.int32,
+}) {}
+
+/** The size of a `siginfo_t` in bytes, i.e. `SI_MAX_SIZE` */
+const siginfo_size = 128;
+
 /** The size of a `sigset_t` in bytes, i.e. `_NSIG / 8` */
 const sigset_size = 8;
 
-/** The signals in a `sigset_t`, as `1 << sig` */
-function get_sigset(memory: ProcessMemory, pointer: number, size: number): number {
+function get_sigset(memory: ProcessMemory, pointer: number, size: number): SignalSet {
 	if (size != sigset_size) throw withErrno('EINVAL');
-	return new DataView(memory.read(pointer, size).buffer).getUint32(0, true) << 1;
+	return new BigUint64Array(memory.read(pointer, size).buffer)[0] << 1n;
 }
 
-function put_sigset(memory: ProcessMemory, pointer: number, size: number, mask: number): void {
+function put_sigset(memory: ProcessMemory, pointer: number, size: number, set: SignalSet): void {
 	if (size > sigset_size) throw withErrno('EINVAL');
-	const set = new DataView(new ArrayBuffer(sigset_size));
-	set.setUint32(0, mask >>> 1, true);
-	memory.write(pointer, new Uint8Array(set.buffer, 0, size));
+	memory.write(pointer, new Uint8Array(new BigUint64Array([set >> 1n]).buffer, 0, size));
 }
 
 /** How `pselect6` gets a `sigset_t`, i.e. `struct sigset_argpack` with 64-bit members */
@@ -196,10 +209,11 @@ async function with_sigmask<T>(proc: Process, pointer: number, size: number, wai
 	proc.set_blocked(mask);
 
 	try {
+		if (proc.thread?.signal_pending) throw withErrno('EINTR');
 		return await wait();
 	} finally {
 		// A handler runs with the new mask, and puts the old one back when it is done
-		if (proc.thread?.pending_signals) proc.saved_mask = previous;
+		if (proc.thread?.signal_pending) proc.saved_mask = previous;
 		else proc.set_blocked(previous);
 	}
 }
@@ -536,13 +550,15 @@ function timespec_of(time: number): { sec: number; nsec: number } {
 function timer_create(proc: Process, clock: number, event_pointer: number, id_pointer: number): number {
 	if (!(clock in Clock)) throw withErrno('EINVAL');
 	const memory = memory_of(proc);
-	const { signal, notify } = event_pointer ? memory.struct(Sigevent, event_pointer) : { signal: Signal.ALRM, notify: SignalNotify.Signal };
-	if (!(notify in SignalNotify)) throw withErrno('EINVAL');
-	const raised = notify == SignalNotify.None ? undefined : signal_of(signal);
-
 	let id = 0;
 	while (proc.timers.has(id)) id++;
-	const timer = new ClockTimer(() => raised && proc.kill(raised), clock);
+
+	const { signal, notify, value } = event_pointer
+		? memory.struct(Sigevent, event_pointer)
+		: { signal: Signal.ALRM, notify: SignalNotify.Signal, value: id };
+	if (!(notify in SignalNotify)) throw withErrno('EINVAL');
+	const raised = notify == SignalNotify.None ? undefined : signal_of(signal);
+	const timer = new ClockTimer(() => raised && proc.kill(raised, { code: SignalCode.Timer, value }), clock);
 	proc.timers.set(id, timer);
 	return put_words(memory, [id], [id_pointer]);
 }
@@ -615,6 +631,49 @@ function process_of(proc: Process, pid: number): Process {
 	const target = pid ? processes.get(pid) : proc;
 	if (!target) throw withErrno('ESRCH');
 	return target;
+}
+
+/** Signal a thread, which is a whole process here, i.e. `do_tkill` */
+function tkill(proc: Process, tid: number, signal: number): number {
+	if (tid <= 0) throw withErrno('EINVAL');
+	kill(tid, signal && signal_of(signal), proc, info_from(proc, SignalCode.ThreadKill));
+	return 0;
+}
+
+/** Signal a process with a value, i.e. `do_rt_sigqueueinfo` */
+function sigqueue(proc: Process, pid: number, signal: number, pointer: number): number {
+	const { code, pid: from, uid, value } = memory_of(proc).struct(SigInfo, pointer);
+	const from_kernel = (code as number) >= 0 || code == SignalCode.ThreadKill;
+	if (from_kernel && pid != proc.pid) throw withErrno('EPERM');
+	if (pid <= 0) throw withErrno('ESRCH');
+	kill(pid, signal && signal_of(signal), proc, { code, pid: from, uid, value });
+	return 0;
+}
+
+/** Wait for a blocked signal, i.e. `do_sigtimedwait` */
+async function sigtimedwait(proc: Process, set_pointer: number, pointer: number, timeout: number, size: number): Promise<number> {
+	const memory = memory_of(proc);
+	const set = get_sigset(memory, set_pointer, size) & ~sigset_of(Signal.KILL, Signal.STOP);
+	const previous = proc.blocked;
+	let taken: PendingSignal | undefined;
+
+	// Nothing else can happen to the signals while they are waited for
+	proc.set_blocked(previous | set);
+	try {
+		await wait_event_any([proc.held_wait], () => !!(taken = proc.dequeue_signal(set)), proc, timeout_of(proc, Timespec, timeout));
+	} finally {
+		proc.set_blocked(previous);
+	}
+
+	if (!taken) throw withErrno('EAGAIN');
+	if (pointer) put_siginfo(memory, pointer, taken);
+	return taken.signal;
+}
+
+/** Leave what a signal says at a pointer, i.e. `copy_siginfo_to_user` */
+function put_siginfo(memory: ProcessMemory, pointer: number, { signal, code, pid = 0, uid = 0, status, value = 0 }: PendingSignal): void {
+	memory.range(pointer, siginfo_size).fill(0);
+	Object.assign(memory.struct(SigInfo, pointer), { signo: signal, code, pid, uid, value: status ?? value });
 }
 
 async function accept(proc: Process, fd: number, address: number, length: number, flags: number): Promise<number> {
@@ -801,6 +860,9 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		with_sigmask(proc, mask, size, () => do_epoll_wait(proc, fd, pointer, count, timeout)),
 	SYS_epoll_pwait2: (proc, fd, pointer, count, timeout, mask, size) =>
 		with_sigmask(proc, mask, size, () => do_epoll_wait(proc, fd, pointer, count, timeout_of(proc, Timespec, timeout))),
+
+	SYS_signalfd: (proc, fd, mask, size) => ksys(proc, 'signalfd', fd, get_sigset(memory_of(proc), mask, size), 0),
+	SYS_signalfd4: (proc, fd, mask, size, flags) => ksys(proc, 'signalfd', fd, get_sigset(memory_of(proc), mask, size), flags),
 
 	// Metadata
 	SYS_stat: (proc, path, pointer) => fill(proc, pointer, 'stat', path_of(proc, path)),
@@ -1025,8 +1087,10 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 
 	// Signals
 	SYS_kill: (proc, pid, signal) => ksys(proc, 'kill', pid, signal),
-	SYS_tkill: (proc, tid, signal) => ksys(proc, 'kill', tid, signal),
-	SYS_tgkill: (proc, _tgid, tid, signal) => ksys(proc, 'kill', tid, signal),
+	SYS_tkill: tkill,
+	SYS_tgkill: (proc, _tgid, tid, signal) => tkill(proc, tid, signal),
+	SYS_rt_sigqueueinfo: sigqueue,
+	SYS_rt_tgsigqueueinfo: (proc, _tgid, tid, signal, info) => sigqueue(proc, tid, signal, info),
 	SYS_rt_sigaction(proc, number, pointer, old_pointer, size) {
 		if (size != sigset_size) throw withErrno('EINVAL');
 		const memory = memory_of(proc);
@@ -1035,12 +1099,13 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 
 		if (pointer) {
 			const { handler, flags, restorer, mask } = memory.struct(KSigaction, pointer);
-			proc.set_action(signal, { handler, flags, restorer, mask: mask[0] << 1 });
+			proc.set_action(signal, { handler, flags, restorer, mask: mask << 1n });
 		}
 
 		if (old_pointer) {
-			const { handler, flags, restorer, mask } = previous ?? ({ handler: SIG_DFL, flags: 0, restorer: 0, mask: 0 } satisfies SignalDisposition);
-			Object.assign(memory.struct(KSigaction, old_pointer), { handler, flags, restorer, mask: [mask >>> 1, 0] });
+			const { handler, flags, restorer, mask } =
+				previous ?? ({ handler: SIG_DFL, flags: 0, restorer: 0, mask: 0n } satisfies SignalDisposition);
+			Object.assign(memory.struct(KSigaction, old_pointer), { handler, flags, restorer, mask: mask >> 1n });
 		}
 		return 0;
 	},
@@ -1068,17 +1133,12 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		if (old_pointer) put_sigset(memory, old_pointer, size, previous);
 		return 0;
 	},
+	SYS_rt_sigtimedwait: sigtimedwait,
 	SYS_rt_sigpending(proc, pointer, size) {
 		put_sigset(memory_of(proc), pointer, size, proc.held);
 		return 0;
 	},
-	SYS_rt_sigsuspend(proc, pointer, size) {
-		const interrupted = watch_interrupts(proc);
-		return with_sigmask(proc, pointer, size, async () => {
-			await wait_event_any([], interrupted, proc);
-			throw withErrno('EINTR');
-		});
-	},
+	SYS_rt_sigsuspend: (proc, pointer, size) => with_sigmask(proc, pointer, size, () => wait_event_any([], () => false, proc).then(nothing)),
 	SYS_pause: proc => wait_event_any([], () => false, proc).then(nothing),
 	/** Handlers run on the usual stack */
 	SYS_sigaltstack: nothing,
@@ -1088,11 +1148,9 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		if (!taken) return 0;
 
 		const { signal, action, restore } = taken;
-		thread_of(proc).put(new Uint8Array(new Uint32Array([action.handler, action.flags, restore]).buffer));
+		thread_of(proc).put(new Uint8Array(new BigUint64Array([BigInt(action.handler), BigInt(action.flags), restore]).buffer));
 		return signal;
 	},
-	/** Go back to what was blocked before a handler, i.e. `rt_sigreturn` */
-	finish_signal: (proc, mask) => proc.set_blocked(mask),
 	SYS_setitimer(proc, which, pointer, old_pointer) {
 		const memory = memory_of(proc);
 		const { value, interval } = memory.struct(Itimerval, pointer);
@@ -1151,4 +1209,6 @@ export const wasm32_syscalls: SyscallTable = new Map<string, SyscallHandler<neve
 		([name, handler]) => [name, (proc: Process, ...args: (number | bigint)[]) => handler(proc, ...args.map(narrow))] as const
 	),
 	['SYS_fork', do_fork],
+	/** Go back to what was blocked before a handler, i.e. `rt_sigreturn` */
+	['finish_signal', (proc: Process, mask: SignalSet) => proc.set_blocked(mask)],
 ]);

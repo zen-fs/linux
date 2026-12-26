@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { O_NOCTTY, O_RDWR } from '@zenfs/core/constants';
 import type { TTY } from '@zenfs/linux';
-import { kill, Process, processes, setpgid, setsid, Signal, spawn, TTYDriver, TtyIoctl } from '@zenfs/linux';
+import { kill, Process, processes, setpgid, setsid, Signal, sigset_of, spawn, TTYDriver, TtyIoctl } from '@zenfs/linux';
 import { fs } from '@zenfs/core';
 import { lflags, WaitOption } from '@zenfs/linux/uapi/abi';
 import { Errno } from 'kerium';
@@ -105,7 +105,7 @@ suite('Waiting', () => {
 
 	test('children nobody wants to wait for', async () => {
 		const parent = make_process();
-		parent.set_action(Signal.CHLD, { handler: SIG_IGN, flags: 0, restorer: 0, mask: 0 });
+		parent.set_action(Signal.CHLD, { handler: SIG_IGN, flags: 0, restorer: 0, mask: 0n });
 		const child = make_process({ parent });
 		const waiting = parent.wait_child(-1);
 		child.exit();
@@ -189,7 +189,7 @@ suite('Terminals', () => {
 		assert.equal(await syscall(job, 'write', fd, encodeUTF8('x'), -1), -Errno.EINTR);
 		job.kill(Signal.CONT);
 
-		job.set_blocked((1 << Signal.TTIN) | (1 << Signal.TTOU));
+		job.set_blocked(sigset_of(Signal.TTIN, Signal.TTOU));
 		assert.equal(await syscall(job, 'read', fd, 10, -1), -Errno.EIO);
 		assert.equal(await syscall(job, 'ioctl', fd, TtyIoctl.SetPgrp, 99999), -Errno.ESRCH);
 		assert.equal(await syscall(job, 'ioctl', fd, TtyIoctl.SetPgrp, make_process().pid), -Errno.EPERM);
