@@ -16,6 +16,8 @@ import { tty } from './drivers/tty/index.js';
 import { usbcore, web_usb } from './drivers/usb/index.js';
 import { web_serial } from './drivers/tty/serial/index.js';
 import { web_storage } from './drivers/webstorage/index.js';
+import { web_bluetooth } from './drivers/bluetooth/index.js';
+import { bluetooth } from './net/bluetooth/index.js';
 import { ConfigFS } from './fs/configfs.js';
 import { DebugFS } from './fs/debugfs.js';
 import { DevTmpFS } from './fs/devtmpfs.js';
@@ -266,6 +268,8 @@ export async function init(options: InitOptions = {}): Promise<Process> {
 	await hid_generic.init();
 	await webhid.init();
 	await web_serial.init();
+	await bluetooth.init();
+	await web_bluetooth.init();
 
 	await wait_for_device_probe();
 	flush_kernel_log();

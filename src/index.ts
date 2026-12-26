@@ -38,9 +38,11 @@ export * from './drivers/tty/index.js';
 export * from './drivers/usb/index.js';
 export * from './drivers/tty/serial/index.js';
 export * from './drivers/webstorage/index.js';
+export * from './drivers/bluetooth/index.js';
 
 export * from './net/socket.js';
 export * from './net/core/sock.js';
+export * from './net/bluetooth/index.js';
 
 export * from './sound/index.js';
 export * from './sound/webmidi/index.js';
