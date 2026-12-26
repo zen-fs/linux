@@ -72,5 +72,11 @@
 		"tabWidth": 4,
 		"printWidth": 150,
 		"arrowParens": "avoid"
+	},
+	"dependencies": {
+		"@types/w3c-web-hid": "^1.0.7",
+		"@types/w3c-web-serial": "^1.0.9",
+		"@types/w3c-web-usb": "^1.0.14",
+		"@types/web-bluetooth": "^0.0.22"
 	}
 }

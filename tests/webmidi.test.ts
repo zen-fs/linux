@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { fs } from '@zenfs/core';
 import { O_APPEND, O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY } from '@zenfs/core/constants';
-import type { MIDIAccessLike, MIDIInputLike, MIDIMessageEventLike, MIDIOutputLike, RawMidiOps } from '@zenfs/linux';
+import type { RawMidiOps } from '@zenfs/linux';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, RawMidi, request_midi_access, snd, SoundCard, wait_for_device_probe, web_midi } from '@zenfs/linux';
 import * as asound from '@zenfs/linux/uapi/asound';
 import { gather_ioctl, ioctl_layout } from '@zenfs/linux/uapi/ioctl';
@@ -92,7 +92,7 @@ class FakeMidi {
 	}
 }
 
-class FakeAccess extends EventTarget implements MIDIAccessLike {
+class FakeAccess extends EventTarget {
 	public readonly inputs = new Map<string, FakePort>();
 	public readonly outputs = new Map<string, FakePort>();
 	public readonly sysexEnabled: boolean;
@@ -113,12 +113,12 @@ class FakeAccess extends EventTarget implements MIDIAccessLike {
 	}
 }
 
-class FakePort implements MIDIInputLike, MIDIOutputLike {
+class FakePort {
 	public connection: 'open' | 'closed' | 'pending' = 'closed';
 	readonly #access: FakeAccess;
 	readonly #hardware: Hardware;
 
-	public readonly listeners = new Set<(event: MIDIMessageEventLike) => void>();
+	public readonly listeners = new Set<(event: Pick<MIDIMessageEvent, 'data'>) => void>();
 
 	public constructor(access: FakeAccess, hardware: Hardware) {
 		this.#access = access;
@@ -165,12 +165,12 @@ class FakePort implements MIDIInputLike, MIDIOutputLike {
 		return this;
 	}
 
-	public addEventListener(type: 'midimessage', listener: (event: MIDIMessageEventLike) => void): void {
+	public addEventListener(type: 'midimessage', listener: (event: Pick<MIDIMessageEvent, 'data'>) => void): void {
 		this.listeners.add(listener);
 		if (this.connection == 'closed') void this.open();
 	}
 
-	public removeEventListener(type: 'midimessage', listener: (event: MIDIMessageEventLike) => void): void {
+	public removeEventListener(type: 'midimessage', listener: (event: Pick<MIDIMessageEvent, 'data'>) => void): void {
 		this.listeners.delete(listener);
 	}
 

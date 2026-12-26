@@ -32,12 +32,6 @@ export interface SensorLike {
 
 type SensorConstructor = new (options: { frequency: number }) => SensorLike;
 
-interface PermissionStatusLike {
-	readonly state: string;
-	addEventListener(type: 'change', listener: () => void): void;
-	removeEventListener(type: 'change', listener: () => void): void;
-}
-
 type SensorClass =
 	| 'Accelerometer'
 	| 'LinearAccelerationSensor'
@@ -52,7 +46,7 @@ type SensorPermission = 'accelerometer' | 'gyroscope' | 'magnetometer' | 'ambien
 
 /** The part of `globalThis` this driver uses. */
 export interface SensorHost extends Partial<Record<SensorClass, SensorConstructor>> {
-	navigator?: { permissions?: { query(descriptor: { name: string }): Promise<PermissionStatusLike> } };
+	navigator?: { permissions?: { query(descriptor: { name: string }): Promise<PermissionStatus> } };
 }
 
 interface SensorKind {
@@ -308,20 +302,20 @@ export class SensorHub {
 
 	protected readonly adding = new Map<SensorName, Promise<WebSensor>>();
 
-	protected readonly permissions = new Map<PermissionStatusLike, () => void>();
+	protected readonly permissions = new Map<PermissionStatus, () => void>();
 
 	protected readonly stopped = new AbortController();
 
 	public constructor(
 		protected readonly parent: Device,
-		protected readonly host: SensorHost = globalThis as SensorHost
+		protected readonly host: SensorHost = globalThis
 	) {}
 
 	protected get supported(): SensorName[] {
 		return sensor_names.filter(name => this.host[kinds[name].api]);
 	}
 
-	protected async query(name: SensorPermission): Promise<PermissionStatusLike | undefined> {
+	protected async query(name: SensorPermission): Promise<PermissionStatus | undefined> {
 		try {
 			return await this.host.navigator?.permissions?.query({ name });
 		} catch {
@@ -333,7 +327,7 @@ export class SensorHub {
 	/** Find the sensors the page can already use, and keep up with which ones those are */
 	public async scan(): Promise<void> {
 		const names = new Set<SensorPermission>(this.supported.flatMap(name => kinds[name].permissions));
-		const statuses = new Map<SensorPermission, PermissionStatusLike>();
+		const statuses = new Map<SensorPermission, PermissionStatus>();
 
 		await Promise.all(
 			[...names].map(async name => {

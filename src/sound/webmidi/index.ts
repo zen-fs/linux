@@ -8,11 +8,8 @@ import { Module } from '../../module.js';
 import { SoundCard } from '../core/init.js';
 import { RawMidi } from '../core/rawmidi.js';
 import { snd } from '../index.js';
-import type { MIDIAccessLike, MIDINavigator, MIDIOptionsLike, MIDIPortLike } from './api.js';
 import { access_errors, midi_error } from './api.js';
 import { InputOps, OutputOps } from './port.js';
-
-export type * from './api.js';
 
 /**
  * How long to wait after a port shows up for the rest of its instrument, in milliseconds.
@@ -31,7 +28,7 @@ interface Instrument {
 
 const instruments = new Set<Instrument>();
 
-let access: MIDIAccessLike | undefined;
+let access: MIDIAccess | undefined;
 
 let settling: ReturnType<typeof setTimeout> | undefined;
 
@@ -41,11 +38,7 @@ export let web_midi_driver: PlatformDriver | undefined;
 /** The device standing in for the Web MIDI API itself, which the cards hang off */
 export let web_midi_device: PlatformDevice | undefined;
 
-function midi_navigator(): MIDINavigator {
-	return navigator as Navigator & MIDINavigator;
-}
-
-function add_instrument(input: MIDIPortLike | undefined, output: MIDIPortLike | undefined): void {
+function add_instrument(input: MIDIPort | undefined, output: MIDIPort | undefined): void {
 	const { name, manufacturer } = (input ?? output)!;
 	const shortname = name || 'MIDI';
 
@@ -83,12 +76,12 @@ function remove_instrument(instrument: Instrument): void {
 	instrument.close();
 }
 
-function connected<Port extends MIDIPortLike>(ports: ReadonlyMap<string, Port>): Port[] {
+function connected<Port extends MIDIPort>(ports: ReadonlyMap<string, Port>): Port[] {
 	return [...ports.values()].filter(port => port.state == 'connected');
 }
 
 /** The ports that are connected but aren't part of a card */
-function new_ports(): { inputs: MIDIPortLike[]; outputs: MIDIPortLike[] } {
+function new_ports(): { inputs: MIDIPort[]; outputs: MIDIPort[] } {
 	const known = new Set([...instruments].flatMap(({ ports }) => ports));
 	return {
 		inputs: access ? connected(access.inputs).filter(({ id }) => !known.has(id)) : [],
@@ -100,7 +93,7 @@ function new_ports(): { inputs: MIDIPortLike[]; outputs: MIDIPortLike[] } {
 function plug(): void {
 	const { inputs, outputs } = new_ports();
 
-	const pairs: [input: MIDIPortLike | undefined, output: MIDIPortLike | undefined][] = inputs.map(input => {
+	const pairs: [input: MIDIPort | undefined, output: MIDIPort | undefined][] = inputs.map(input => {
 		const index = outputs.findIndex(({ name, manufacturer }) => name === input.name && manufacturer === input.manufacturer);
 		return [input, index < 0 ? undefined : outputs.splice(index, 1)[0]];
 	});
@@ -133,7 +126,7 @@ function on_state_change(): void {
 }
 
 /** Use what the browser gave us, unless we already have more than that */
-function attach(granted: MIDIAccessLike): void {
+function attach(granted: MIDIAccess): void {
 	if (!access || granted.sysexEnabled || !access.sysexEnabled) {
 		access?.removeEventListener('statechange', on_state_change);
 		access = granted;
@@ -145,9 +138,15 @@ function attach(granted: MIDIAccessLike): void {
 	plug();
 }
 
+/** `lib.dom` doesn't have `sysex` */
+interface MIDIPermissionDescriptor extends PermissionDescriptor {
+	name: 'midi';
+	sysex: boolean;
+}
+
 async function is_granted(sysex: boolean): Promise<boolean> {
 	try {
-		const status = await midi_navigator().permissions?.query({ name: 'midi', sysex });
+		const status = await navigator.permissions?.query({ name: 'midi', sysex } as MIDIPermissionDescriptor);
 		return status?.state == 'granted';
 	} catch {
 		// The browser doesn't know about the permission
@@ -162,12 +161,12 @@ async function is_granted(sysex: boolean): Promise<boolean> {
  * @throws ENODEV when the browser doesn't have the Web MIDI API, or the driver isn't loaded
  * @throws EACCES when the user or the browser refuses
  */
-export async function request_midi_access(options: MIDIOptionsLike = {}): Promise<void> {
-	const host = midi_navigator();
+export async function request_midi_access(options: MIDIOptions = {}): Promise<void> {
+	const host = navigator;
 	const device = web_midi_device;
 	if (!host.requestMIDIAccess || !device?.driver) throw withErrno('ENODEV');
 
-	let granted: MIDIAccessLike;
+	let granted: MIDIAccess;
 	try {
 		granted = await host.requestMIDIAccess({ sysex: !!options.sysex });
 	} catch (error) {
@@ -226,7 +225,7 @@ export const web_midi: Module = new Module({
 			web_midi_driver = new PlatformDriver({ name: 'webmidi', probe, remove, owner: web_midi });
 			web_midi_driver.register();
 
-			if (!midi_navigator().requestMIDIAccess) return;
+			if (!navigator.requestMIDIAccess) return;
 
 			web_midi_device = new Device({ name: 'webmidi', bus: web_midi_driver.bus }) as PlatformDevice;
 			web_midi_device.attrs = { request: { mode: 0o200, store: store_request } };

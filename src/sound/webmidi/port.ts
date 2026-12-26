@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { withErrno } from 'kerium';
 import type { RawMidiOps, RawMidiSubstream } from '../core/rawmidi.js';
-import type { MIDIAccessLike, MIDIInputLike, MIDIMessageEventLike, MIDIOutputLike, MIDIPortLike } from './api.js';
 import { midi_error, port_errors } from './api.js';
 import { MidiParser } from './parser.js';
 
-async function close_port(port: MIDIPortLike): Promise<void> {
+async function close_port(port: MIDIPort): Promise<void> {
 	try {
 		await port.close();
 	} catch (error) {
@@ -14,7 +13,7 @@ async function close_port(port: MIDIPortLike): Promise<void> {
 	}
 }
 
-async function open_port(port: MIDIPortLike): Promise<void> {
+async function open_port(port: MIDIPort): Promise<void> {
 	try {
 		await port.open();
 	} catch (error) {
@@ -28,17 +27,17 @@ async function open_port(port: MIDIPortLike): Promise<void> {
 }
 
 /** One MIDI port, as the only substream it is good for */
-abstract class PortOps<Port extends MIDIPortLike> implements RawMidiOps {
+abstract class PortOps<Port extends MIDIPort> implements RawMidiOps {
 	/** The port, while it is open */
 	protected port?: Port;
 
 	public constructor(
 		protected readonly id: string,
 		/** The access changes when a page asks for more permissions, and has ports of its own */
-		protected readonly get_access: () => MIDIAccessLike | undefined
+		protected readonly get_access: () => MIDIAccess | undefined
 	) {}
 
-	protected abstract find(access: MIDIAccessLike): Port | undefined;
+	protected abstract find(access: MIDIAccess): Port | undefined;
 
 	public async open(): Promise<void> {
 		const access = this.get_access();
@@ -49,7 +48,7 @@ abstract class PortOps<Port extends MIDIPortLike> implements RawMidiOps {
 		this.opened?.(access);
 	}
 
-	protected opened?(access: MIDIAccessLike): void;
+	protected opened?(access: MIDIAccess): void;
 
 	/** Does nothing when it is closed already */
 	public async close(): Promise<void> {
@@ -62,10 +61,10 @@ abstract class PortOps<Port extends MIDIPortLike> implements RawMidiOps {
 	public abstract trigger(substream: RawMidiSubstream, up: boolean): void;
 }
 
-export class InputOps extends PortOps<MIDIInputLike> {
-	protected listener?: (event: MIDIMessageEventLike) => void;
+export class InputOps extends PortOps<MIDIInput> {
+	protected listener?: (event: MIDIMessageEvent) => void;
 
-	protected find(access: MIDIAccessLike): MIDIInputLike | undefined {
+	protected find(access: MIDIAccess): MIDIInput | undefined {
 		return access.inputs.get(this.id);
 	}
 
@@ -83,7 +82,10 @@ export class InputOps extends PortOps<MIDIInputLike> {
 	}
 }
 
-export class OutputOps extends PortOps<MIDIOutputLike> {
+/** Not every browser has `clear`, and neither does `lib.dom` */
+type ClearableOutput = MIDIOutput & { clear?(): void };
+
+export class OutputOps extends PortOps<MIDIOutput> {
 	protected sysex: boolean = false;
 
 	protected readonly parser = new MidiParser(message => {
@@ -94,11 +96,11 @@ export class OutputOps extends PortOps<MIDIOutputLike> {
 		}
 	});
 
-	protected find(access: MIDIAccessLike): MIDIOutputLike | undefined {
+	protected find(access: MIDIAccess): MIDIOutput | undefined {
 		return access.outputs.get(this.id);
 	}
 
-	protected override opened({ sysexEnabled }: MIDIAccessLike): void {
+	protected override opened({ sysexEnabled }: MIDIAccess): void {
 		this.sysex = sysexEnabled;
 		this.parser.reset();
 	}
@@ -117,9 +119,10 @@ export class OutputOps extends PortOps<MIDIOutputLike> {
 	}
 
 	public drop(): void {
+		const port: ClearableOutput | undefined = this.port;
 		this.parser.reset();
 		try {
-			this.port?.clear?.();
+			port?.clear?.();
 		} catch (error) {
 			throw midi_error(error, port_errors);
 		}

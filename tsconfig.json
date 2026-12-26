@@ -4,7 +4,7 @@
 		"target": "ES2023",
 		"rootDir": "src",
 		"outDir": "dist",
-		"lib": ["ESNext", "ESNext.AsyncIterable"],
+		"lib": ["ESNext", "ESNext.AsyncIterable", "DOM"],
 		"strict": true,
 		"moduleResolution": "NodeNext",
 		"declaration": true,
