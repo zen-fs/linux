@@ -7,8 +7,21 @@
  */
 import { fromFD } from '@zenfs/core/vfs/file';
 import { isAbsolute, join } from '@zenfs/core/path';
-import type { Syscalls } from '@zenfs/linux/uapi/abi';
-import { capabilityVersion, CapData, CapHeader, FcntlCommand, Flock, long, MapFlag, read_flock, ulong } from '@zenfs/linux/uapi/abi';
+import type { ProgramState, Syscalls } from '@zenfs/linux/uapi/abi';
+import {
+	capabilityVersion,
+	CapData,
+	CapHeader,
+	Clock,
+	FcntlCommand,
+	Flock,
+	long,
+	MapFlag,
+	O_CLOEXEC,
+	read_flock,
+	SignalMaskCommand,
+	ulong,
+} from '@zenfs/linux/uapi/abi';
 import type { GuestMemory } from '@zenfs/linux/uapi/ioctl';
 import { gather_ioctl, scatter_ioctl } from '@zenfs/linux/uapi/ioctl';
 import { read_received, Timeval } from '@zenfs/linux/uapi/socket';
@@ -17,15 +30,24 @@ import { packed, struct, types as t } from 'memium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI } from '../../fs/devtmpfs.js';
 import type { ProcessMemory } from '../../mm/nommu.js';
+import { execve } from '../../fs/exec.js';
+import { fork } from '../../fork.js';
 import type { Process } from '../../process.js';
-import { signal_of } from '../../signal.js';
+import { processes, setpgid, setsid } from '../../process.js';
+import type { SignalDisposition } from '../../signal.js';
+import { SIG_DFL, Signal, signal_of } from '../../signal.js';
 import { ksys_getdents, ksys_read } from '../../syscall/fs.js';
 import type { SyscallHandler, SyscallTable } from '../../syscall/table.js';
 import { ksys, thread_of } from '../../syscall/table.js';
+import { wait_event_any, watch_interrupts } from '../../wait.js';
 
 const AT_FDCWD = -100;
+const TIMER_ABSTIME = 1;
 const AT_SYMLINK_NOFOLLOW = 0x100;
 const AT_REMOVEDIR = 0x200;
+
+/** The size of a `struct rusage` in bytes */
+const rusage_size = 144;
 
 class Iovec extends struct('iovec', { base: t.uint32, length: t.uint32 }) {}
 
@@ -49,7 +71,7 @@ class Msghdr extends struct('msghdr', {
 }) {}
 
 /** `struct k_sigaction` */
-class Sigaction extends struct(
+class KSigaction extends struct(
 	'k_sigaction',
 	{
 		handler: t.uint32,
@@ -59,6 +81,22 @@ class Sigaction extends struct(
 	},
 	packed
 ) {}
+
+/** The size of a `sigset_t` in bytes, i.e. `_NSIG / 8` */
+const sigset_size = 8;
+
+/** The signals in a `sigset_t`, as `1 << sig` */
+function get_sigset(memory: ProcessMemory, pointer: number, size: number): number {
+	if (size != sigset_size) throw withErrno('EINVAL');
+	return new DataView(memory.read(pointer, size).buffer).getUint32(0, true) << 1;
+}
+
+function put_sigset(memory: ProcessMemory, pointer: number, size: number, mask: number): void {
+	if (size > sigset_size) throw withErrno('EINVAL');
+	const set = new DataView(new ArrayBuffer(sigset_size));
+	set.setUint32(0, mask >>> 1, true);
+	memory.write(pointer, new Uint8Array(set.buffer, 0, size));
+}
 
 /** The memory of a process, which it has as long as it can make these syscalls */
 export function memory_of(proc: Process): ProcessMemory {
@@ -182,6 +220,52 @@ function timeval_of(time: number): { sec: number; usec: number } {
 	return { sec: Math.floor(time / 1000), usec: Math.round((time % 1000) * 1000) };
 }
 
+/** Sleep, unless a signal arrives first */
+async function sleep(proc: Process, duration: number, remaining: number): Promise<number> {
+	if (!(duration >= 0)) throw withErrno('EINVAL');
+	const memory = memory_of(proc);
+	const end = Date.now() + duration;
+
+	try {
+		await wait_event_any([], () => false, proc, duration);
+	} catch (error) {
+		if (remaining) {
+			const left = Math.max(0, end - Date.now());
+			Object.assign(memory.struct(Timespec, remaining), { sec: Math.floor(left / 1000), nsec: Math.round((left % 1000) * 1e6) });
+		}
+		throw error;
+	}
+	return 0;
+}
+
+/** The strings that a NULL-terminated array points at, like the arguments of `execve` */
+function strings_of(memory: ProcessMemory, pointer: number): string[] {
+	const strings: string[] = [];
+	if (!pointer) return strings;
+
+	for (let entry = pointer; ; entry += 4) {
+		const string = new DataView(memory.read(entry, 4).buffer).getUint32(0, true);
+		if (!string) return strings;
+		strings.push(memory.read_string(string));
+	}
+}
+
+/** Write for a program that didn't ask for errors about nothing reading it, i.e. what `pipe_write` does */
+async function write(proc: Process, fd: number, data: Uint8Array): Promise<number> {
+	try {
+		return Number(await ksys(proc, 'write', fd, data, -1));
+	} catch (error) {
+		if ((error as { code?: string }).code == 'EPIPE') proc.kill(Signal.PIPE);
+		throw error;
+	}
+}
+
+function process_of(proc: Process, pid: number): Process {
+	const target = pid ? processes.get(pid) : proc;
+	if (!target) throw withErrno('ESRCH');
+	return target;
+}
+
 async function accept(proc: Process, fd: number, address: number, length: number, flags: number): Promise<number> {
 	const memory = memory_of(proc);
 	const accepted = Number(await ksys(proc, 'accept', fd, flags));
@@ -273,12 +357,12 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		scatter(buffers, data.subarray(0, length));
 		return length;
 	},
-	SYS_write: (proc, fd, pointer, count) => ksys(proc, 'write', fd, memory_of(proc).read(pointer, count), -1),
+	SYS_write: (proc, fd, pointer, count) => write(proc, fd, memory_of(proc).read(pointer, count)),
 	SYS_pwrite64: (proc, fd, pointer, count, offset) => {
 		if (offset < 0) throw withErrno('EINVAL');
 		return ksys(proc, 'write', fd, memory_of(proc).read(pointer, count), offset);
 	},
-	SYS_writev: (proc, fd, pointer, count) => ksys(proc, 'write', fd, gather(iovecs(memory_of(proc), pointer, count)), -1),
+	SYS_writev: (proc, fd, pointer, count) => write(proc, fd, gather(iovecs(memory_of(proc), pointer, count))),
 	SYS_lseek: (proc, fd, offset, whence) => ksys(proc, 'lseek', fd, offset, whence),
 	SYS_truncate: (proc, path, length) => ksys(proc, 'truncate', path_of(proc, path), length),
 	SYS_ftruncate: (proc, fd, length) => ksys(proc, 'ftruncate', fd, length),
@@ -286,6 +370,12 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_fdatasync: (proc, fd) => ksys(proc, 'fdatasync', fd),
 	SYS_dup: (proc, fd) => ksys(proc, 'dup', fd),
 	SYS_dup2: (proc, from, to) => ksys(proc, 'dup2', from, to),
+	SYS_dup3(proc, from, to, flags) {
+		if (from == to || flags & ~O_CLOEXEC) throw withErrno('EINVAL');
+		const duplicate = ksys(proc, 'dup2', from, to);
+		proc.set_close_on_exec(to, !!(flags & O_CLOEXEC));
+		return duplicate;
+	},
 	SYS_pipe: (proc, pointer) => fill(proc, pointer, 'pipe', 0),
 	SYS_pipe2: (proc, pointer, flags) => fill(proc, pointer, 'pipe', flags),
 	SYS_fcntl(proc, fd, command: FcntlCommand, arg) {
@@ -425,13 +515,39 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_geteuid: proc => ksys(proc, 'geteuid'),
 	SYS_getgid: proc => ksys(proc, 'getgid'),
 	SYS_getegid: proc => ksys(proc, 'getegid'),
-	/** A process only has one thread, and is the leader of its own group and session */
+	/** A process only has one thread */
 	SYS_gettid: getpid,
 	SYS_set_tid_address: getpid,
-	SYS_getpgid: getpid,
-	SYS_getsid: getpid,
-	SYS_setsid: getpid,
-	SYS_setpgid: nothing,
+	SYS_getpgrp: proc => proc.pgid,
+	SYS_getpgid: (proc, pid) => process_of(proc, pid).pgid,
+	SYS_getsid: (proc, pid) => process_of(proc, pid).sid,
+	SYS_setsid: setsid,
+	SYS_setpgid: setpgid,
+	async SYS_execve(proc, path, argv, envp) {
+		const memory = memory_of(proc);
+		const env = strings_of(memory, envp).map(entry => {
+			const [, name, value] = /^([^=]*)=?([^]*)$/.exec(entry)!;
+			return [name, value];
+		});
+		await execve(proc, path_of(proc, path), strings_of(memory, argv), Object.fromEntries(env) as Record<string, string>);
+		return 0;
+	},
+	async SYS_wait4(proc, pid, status_pointer, options, usage) {
+		const memory = memory_of(proc);
+		const result = await proc.wait_child(pid, options);
+		if (!result) return 0;
+		if (status_pointer) memory.write(status_pointer, new Uint8Array(new Int32Array([result.status]).buffer));
+		if (usage) memory.range(usage, rusage_size).fill(0);
+		return result.child.pid;
+	},
+	SYS_nanosleep: (proc, pointer, remaining) => sleep(proc, time_of(memory_of(proc).struct(Timespec, pointer)), remaining),
+	SYS_clock_nanosleep(proc, clock, flags, pointer, remaining) {
+		const time = time_of(memory_of(proc).struct(Timespec, pointer));
+		if (!(flags & TIMER_ABSTIME)) return sleep(proc, time, remaining);
+
+		const now = clock == Number(Clock.Realtime) ? Date.now() : performance.timeOrigin + performance.now();
+		return sleep(proc, Math.max(0, time - now), 0);
+	},
 	SYS_sched_yield: nothing,
 	SYS_getrlimit: nothing,
 	SYS_setrlimit: nothing,
@@ -448,27 +564,82 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 
 	// Signals
 	SYS_kill: (proc, pid, signal) => ksys(proc, 'kill', pid, signal),
-	SYS_tkill: (proc, _tid, signal) => ksys(proc, 'kill', proc.pid, signal),
-	/** Handlers are never called, since programs don't export the table that they are in. The signals still interrupt syscalls. */
-	SYS_rt_sigaction(proc, signal, action, old_action) {
+	SYS_tkill: (proc, tid, signal) => ksys(proc, 'kill', tid, signal),
+	SYS_tgkill: (proc, _tgid, tid, signal) => ksys(proc, 'kill', tid, signal),
+	SYS_rt_sigaction(proc, number, pointer, old_pointer, size) {
+		if (size != sigset_size) throw withErrno('EINVAL');
 		const memory = memory_of(proc);
-		const previous = proc.sigactions.get(signal_of(signal));
+		const signal = signal_of(number);
+		const previous = proc.actions.get(signal);
 
-		if (action) {
-			const disposition = memory.read(action, Sigaction.size);
-			void ksys(proc, 'sigaction', signal, !!new Sigaction(disposition.buffer).handler);
-			proc.sigactions.set(signal_of(signal), disposition);
+		if (pointer) {
+			const { handler, flags, restorer, mask } = memory.struct(KSigaction, pointer);
+			proc.set_action(signal, { handler, flags, restorer, mask: mask[0] << 1 });
 		}
 
-		if (old_action) memory.write(old_action, previous ?? new Uint8Array(Sigaction.size));
+		if (old_pointer) {
+			const { handler, flags, restorer, mask } = previous ?? ({ handler: SIG_DFL, flags: 0, restorer: 0, mask: 0 } satisfies SignalDisposition);
+			Object.assign(memory.struct(KSigaction, old_pointer), { handler, flags, restorer, mask: [mask >>> 1, 0] });
+		}
 		return 0;
 	},
-	SYS_rt_sigprocmask: nothing,
+	SYS_rt_sigprocmask(proc, command: SignalMaskCommand, pointer, old_pointer, size) {
+		const memory = memory_of(proc);
+		const previous = proc.blocked;
+
+		if (pointer) {
+			const mask = get_sigset(memory, pointer, size);
+			switch (command) {
+				case SignalMaskCommand.Block:
+					proc.set_blocked(previous | mask);
+					break;
+				case SignalMaskCommand.Unblock:
+					proc.set_blocked(previous & ~mask);
+					break;
+				case SignalMaskCommand.Set:
+					proc.set_blocked(mask);
+					break;
+				default:
+					throw withErrno('EINVAL');
+			}
+		}
+
+		if (old_pointer) put_sigset(memory, old_pointer, size, previous);
+		return 0;
+	},
 	SYS_rt_sigpending(proc, pointer, size) {
-		const set = memory_of(proc).range(pointer, size).fill(0);
-		new DataView(set.buffer, set.byteOffset, size).setUint32(0, thread_of(proc).pending_signals >>> 1, true);
+		put_sigset(memory_of(proc), pointer, size, proc.held);
 		return 0;
 	},
+	async SYS_rt_sigsuspend(proc, pointer, size) {
+		const mask = get_sigset(memory_of(proc), pointer, size);
+		const interrupted = watch_interrupts(proc);
+		const previous = proc.blocked;
+		proc.set_blocked(mask);
+
+		try {
+			await wait_event_any([], interrupted, proc);
+			throw withErrno('EINTR');
+		} finally {
+			// A handler runs with the new mask, and puts the old one back when it is done
+			if (thread_of(proc).pending_signals) proc.saved_mask = previous;
+			else proc.set_blocked(previous);
+		}
+	},
+	SYS_pause: proc => wait_event_any([], () => false, proc).then(nothing),
+	/** Handlers run on the usual stack */
+	SYS_sigaltstack: nothing,
+	/** Take a signal to handle, and leave how to in the region @returns 0 when there are none */
+	take_signal(proc) {
+		const taken = proc.take_signal();
+		if (!taken) return 0;
+
+		const { signal, action, restore } = taken;
+		thread_of(proc).put(new Uint8Array(new Uint32Array([action.handler, action.flags, restore]).buffer));
+		return signal;
+	},
+	/** Go back to what was blocked before a handler, i.e. `rt_sigreturn` */
+	finish_signal: (proc, mask) => proc.set_blocked(mask),
 	SYS_setitimer(proc, which, pointer, old_pointer) {
 		const memory = memory_of(proc);
 		const { value, interval } = memory.struct(Itimerval, pointer);
@@ -494,12 +665,20 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	},
 };
 
+/** Copy a process. This is given where the program is, since only its thread knows. */
+async function do_fork(proc: Process, state: ProgramState): Promise<number> {
+	return (await fork(proc, state)).pid;
+}
+
 /** Offsets and lengths are `i64`s, which nothing here needs all of */
 function narrow(value: number | bigint): number {
 	return Number(value);
 }
 
 /** Every syscall that a program with linear memory can make */
-export const wasm32_syscalls: SyscallTable = new Map(
-	Object.entries(handlers).map(([name, handler]) => [name, (proc: Process, ...args: (number | bigint)[]) => handler(proc, ...args.map(narrow))])
-);
+export const wasm32_syscalls: SyscallTable = new Map<string, SyscallHandler<never>>([
+	...Object.entries(handlers).map(
+		([name, handler]) => [name, (proc: Process, ...args: (number | bigint)[]) => handler(proc, ...args.map(narrow))] as const
+	),
+	['SYS_fork', do_fork],
+]);

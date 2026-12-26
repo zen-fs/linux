@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { FromThread, SyscallMessage, ToThread } from '@zenfs/linux/uapi/abi';
+import type { FromThread, ProgramState, SyscallMessage, ToThread } from '@zenfs/linux/uapi/abi';
 import { defaultRegionSize, ERESTARTSYS, regionOffset, SyscallData, SyscallStatus } from '@zenfs/linux/uapi/abi';
 import { Errno, withErrno } from 'kerium';
 import { err, warn } from 'kerium/log';
+import type { Section } from 'memium/memory';
 import { ProcessMemory } from './mm/nommu.js';
 import type { Process } from './process.js';
 import { Signal } from './signal.js';
@@ -30,6 +31,10 @@ export interface ThreadImage {
 	module?: WebAssembly.Module;
 	/** The syscalls that the program can make, when they aren't the usual ones */
 	syscalls?: SyscallTable;
+	/** What to continue from, for a program that is a copy of another process */
+	state?: ProgramState;
+	/** What is mapped in the memory of such a program */
+	sections?: Section[];
 }
 
 /** The parts of a web worker this uses, so the kernel does not need the DOM to be typed */
@@ -176,7 +181,7 @@ export class Thread {
 	 * Start the thread.
 	 */
 	public async start(image: ThreadImage): Promise<void> {
-		const { script, exe, interpreter, module } = image;
+		const { script, exe, interpreter, module, state, sections } = image;
 		this.image = image;
 		const host = (this.host = await create_thread(script));
 
@@ -186,7 +191,7 @@ export class Thread {
 					void this.syscall(message);
 					break;
 				case 'memory':
-					this.proc.mm = new ProcessMemory(message.memory);
+					this.proc.mm = new ProcessMemory(message.memory, sections);
 					break;
 				case 'fault':
 					this.fault(message.reason);
@@ -206,6 +211,7 @@ export class Thread {
 			exe,
 			interpreter,
 			module,
+			state,
 		});
 	}
 

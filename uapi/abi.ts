@@ -669,6 +669,13 @@ export enum SignalActionFlag {
 	ResetHandler = 0x80000000,
 }
 
+/** What `rt_sigprocmask` does with the signals it is given */
+export enum SignalMaskCommand {
+	Block = 0,
+	Unblock = 1,
+	Set = 2,
+}
+
 /** Options of `wait4` */
 export enum WaitOption {
 	/** Return 0 instead of waiting */
@@ -909,6 +916,37 @@ export interface InitMessage {
 	interpreter: string;
 	/** The program, when the kernel is what loaded it */
 	module?: WebAssembly.Module;
+	/** Where the program is, when it isn't starting from the beginning */
+	state?: ProgramState;
+}
+
+/** What the kernel exports the variable globals of a program as, followed by a number */
+export const exported_global = 'kernel:global:';
+
+/** What the kernel exports the table of functions of a program as */
+export const exported_table = 'kernel:table';
+
+/** A part of the call stack of a program, along with the globals from when it was saved */
+export interface SavedStack {
+	frames: Uint8Array;
+	globals: WebAssembly.Global['value'][];
+}
+
+/** Somewhere `longjmp` can go back to */
+export interface SavedJump extends SavedStack {
+	/** The stack pointer when it was saved */
+	pointer: number;
+}
+
+/** Everything `fork` copies from a WebAssembly program */
+export interface ProgramState {
+	stack: SavedStack;
+	/** Where the program can still jump back to, by what its `jmp_buf`s have in them */
+	jumps: Map<number, SavedJump>;
+	/** Where in memory stacks are saved */
+	buffer: number;
+	/** Only set by the kernel */
+	memory?: SharedArrayBuffer;
 }
 
 /** A syscall on its way to the kernel */

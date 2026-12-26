@@ -8,6 +8,7 @@ import type { Handle } from '@zenfs/core/vfs/file';
 import { MapFlag, MremapFlag } from '@zenfs/linux/uapi/abi';
 import type { GuestMemory } from '@zenfs/linux/uapi/ioctl';
 import { withErrno } from 'kerium';
+import type { GrowableMemory, Section } from 'memium/memory';
 import { WebAssemblyMemory } from 'memium/memory';
 import { decodeUTF8 } from 'utilium';
 import { DeviceHandle } from '../fs/file.js';
@@ -22,6 +23,19 @@ function page_align(length: number): number {
 
 /** The memory of a process, like `struct mm_struct`. Pointers can be negative, since WebAssembly passes them as `i32`s. */
 export class ProcessMemory extends WebAssemblyMemory implements GuestMemory {
+	/** @param sections what is mapped already, for a copy of the memory of another process */
+	public constructor(memory: GrowableMemory, sections: Section[] = []) {
+		super(memory);
+		this.map = sections;
+	}
+
+	/** Copy everything for another process, i.e. `dup_mm` */
+	public duplicate(): { memory: SharedArrayBuffer; sections: Section[] } {
+		const memory = new SharedArrayBuffer(this.byteLength);
+		new Uint8Array(memory).set(new Uint8Array(this.buffer));
+		return { memory, sections: structuredClone(this.map) };
+	}
+
 	/**
 	 * The memory at a pointer, without copying it, i.e. what `access_ok` allows.
 	 * @throws EFAULT when any of it is outside of the memory

@@ -9,6 +9,7 @@ import { warn } from 'kerium/log';
 import { decodeASCII, encodeUTF8 } from 'utilium';
 import { memory_of, wasm32_syscalls } from '../arch/wasm32/syscalls.js';
 import { wasm_entry } from '../arch/wasm32/entry.js';
+import { export_state } from '../arch/wasm32/module.js';
 import type { Process } from '../process.js';
 import type { SyscallTable } from '../syscall/table.js';
 import type { ThreadImage } from '../thread.js';
@@ -49,14 +50,9 @@ const host: Record<string, (proc: Process, ...args: number[]) => number | void> 
 		return 1;
 	},
 
-	/*
-	 * The stack of a WebAssembly program can't be saved or restored.
-	 * The reference implementation of WALI does the same thing as these.
-	 */
-	setjmp: nothing,
-	sigsetjmp: nothing,
+	/** Only programs that can't be taken off of their stack get here, see `../arch/wasm32/stack.ts` */
 	longjmp(proc) {
-		warn(`${proc.comm}: longjmp is not supported`);
+		warn(`${proc.comm}: longjmp needs a program that was built with Asyncify`);
 		proc.exit(1);
 	},
 };
@@ -69,9 +65,9 @@ export const binfmt_wali = {
 		return decodeASCII(buf.subarray(0, 4)) === '\0asm';
 	},
 	async load({ proc, filename }: BinPrm): Promise<ThreadImage> {
-		const data = fs.readFileSync.call<FSContext, [string], Uint8Array<ArrayBuffer>>(proc.context, filename);
+		const data = fs.readFileSync.call<FSContext, [string], Uint8Array>(proc.context, filename);
 
-		const module = await WebAssembly.compile(data).catch(error => {
+		const module = await WebAssembly.compile(export_state(data)).catch(error => {
 			throw withErrno('ENOEXEC', `${filename}: ${String(error)}`);
 		});
 

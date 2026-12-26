@@ -73,10 +73,7 @@ export class Process {
 	/** The signals userspace asked not to get, i.e. the ones with `SIG_IGN` */
 	public readonly ignored = new Set<Signal>();
 
-	/** What a program with linear memory last gave `sigaction`, so that it can be given back */
-	public readonly sigactions = new Map<Signal, Uint8Array>();
-
-	/** What to do for signals, for programs that say more than whether they handle one */
+	/** What a program with linear memory last gave `sigaction` */
 	public readonly actions = new Map<Signal, SignalDisposition>();
 
 	/** The signals that are held back, as `1 << sig` */

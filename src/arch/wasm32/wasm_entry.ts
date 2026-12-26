@@ -3,12 +3,14 @@
  * What a thread runs when its program is a WebAssembly module.
  * Every import enters the kernel, except for what only needs the memory of the process.
  */
-import { Clock, FutexCommand } from '@zenfs/linux/uapi/abi';
-import { ready, trap } from '@zenfs/linux/uapi/base';
+import { Clock, exported_table, FutexCommand, SignalActionFlag } from '@zenfs/linux/uapi/abi';
+import { enter_kernel, ready, returned, set_signal_delivery, trap } from '@zenfs/linux/uapi/base';
 import { send } from '@zenfs/linux/uapi/port';
 import { Errno } from 'kerium';
+import { wasmPageSize } from 'memium/memory';
+import { CallStack } from './stack.js';
 
-const { module } = await ready;
+const { module, state } = await ready;
 
 let memory: WebAssembly.Memory;
 
@@ -78,20 +80,77 @@ const local: Record<string, WebAssembly.ImportValue> = {
 };
 
 /** Syscalls return an `i64`, and everything else that a program can import returns an `i32` */
-function enter_kernel(name: string): WebAssembly.ImportValue {
+function forward(name: string): WebAssembly.ImportValue {
 	if (name.startsWith('SYS_')) return (...args: unknown[]) => trap(name, args);
 	return (...args: unknown[]) => Number(trap(name, args));
 }
 
+let stack: CallStack | undefined;
+
+/** What takes the program off of its stack, if it can be */
+const suspending: Record<string, WebAssembly.ImportValue> = {
+	SYS_fork: () => stack?.fork() ?? -BigInt(Errno.ENOSYS),
+	setjmp: (pointer: number) => stack?.setjmp(pointer) ?? 0,
+	sigsetjmp: (pointer: number, save_mask: number) => stack?.setjmp(pointer, save_mask) ?? 0,
+	longjmp(pointer: number, value: number) {
+		if (stack) stack.longjmp(pointer, value);
+		trap('longjmp', []);
+	},
+};
+
+type Handler = (...args: (number | bigint)[]) => void;
+
+/**
+ * Call a signal handler.
+ * Binaryen's `--fpcast-emu` changes every function in the table to have the same type, with many `i64` parameters.
+ */
+function call_handler(handler: Handler, signal: number): void {
+	if (handler.length > 3) handler(...Array.from({ length: handler.length }, (_, i) => (i ? 0n : BigInt(signal))));
+	else handler(signal, 0, 0);
+}
+
+/** Run the handler of every signal that was raised, like `exit_to_user_mode_loop` */
+function deliver(table: WebAssembly.Table): boolean {
+	let restart = true;
+
+	while (true) {
+		const signal = Number(enter_kernel('take_signal', [], false));
+		if (!signal) return restart;
+
+		const [index, flags, restore] = new Uint32Array(returned.slice().buffer);
+		restart &&= !!(flags & SignalActionFlag.Restart);
+
+		const call = (): void => call_handler(table.get(index) as Handler, signal);
+		if (stack) stack.run_handler(call);
+		else call();
+
+		enter_kernel('finish_signal', [restore], false);
+	}
+}
+
 try {
 	const imports: WebAssembly.Imports = {};
-	for (const { module: from, name } of WebAssembly.Module.imports(module!)) (imports[from] ??= {})[name] = local[name] ?? enter_kernel(name);
+	for (const { module: from, name } of WebAssembly.Module.imports(module!))
+		(imports[from] ??= {})[name] = local[name] ?? suspending[name] ?? forward(name);
 
 	const { exports } = await WebAssembly.instantiate(module!, imports);
 	memory = exports.memory as WebAssembly.Memory;
-	send({ $: 'memory', memory });
+	stack = CallStack.of(exports);
 
-	(exports._start as () => void)();
+	if (state) {
+		const { byteLength } = memory.buffer;
+		memory.grow((state.memory!.byteLength - byteLength) / wasmPageSize);
+		new Uint8Array(memory.buffer).set(new Uint8Array(state.memory!));
+	}
+
+	send({ $: 'memory', memory });
+	const table = exports[exported_table] as WebAssembly.Table | undefined;
+	if (table) set_signal_delivery(() => deliver(table));
+
+	const start = exports._start as () => void;
+	if (state) stack!.restore(state);
+	if (stack) stack.run(start);
+	else start();
 	trap('SYS_exit_group', [0]);
 } catch (error) {
 	send({ $: 'fault', reason: String(error) });

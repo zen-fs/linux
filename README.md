@@ -70,6 +70,17 @@ A device that only one file can have open is busy for processes until that happe
 WebAssembly programs have to use shared memory, which browsers only allow on pages that are [cross-origin isolated](https://developer.mozilla.org/docs/Web/API/Window/crossOriginIsolated).
 Memory can be mapped with `mmap`, but only anonymously or as a private copy of a file.
 
+`fork`, `setjmp` and `longjmp` need the program to be built with Binaryen's [Asyncify](https://github.com/WebAssembly/binaryen/blob/main/src/passes/Asyncify.cpp), which can be done to one that is already compiled:
+
+```sh
+wasm-opt program.wasm --asyncify --pass-arg=asyncify-imports@wali.SYS_fork,wali.setjmp,wali.sigsetjmp -o program
+```
+
+Without it `fork` fails with `ENOSYS`, `setjmp` always returns 0, and `longjmp` ends the program.
+If the program calls functions through pointers with the wrong type, like Bash does, add `--fpcast-emu` before `--asyncify`.
+
+Signal handlers run when a program returns from a syscall, so one that never makes any only notices signals that end it.
+
 Threads for these programs are started with a script of their own.
 If you use a bundler that doesn't handle `new URL('./wasm_entry.js', import.meta.url)`, add `@zenfs/linux/arch/wasm32/wasm_entry` as an entry point and put the result next to the script that has `@zenfs/linux` in it, as `wasm_entry.js`.
 

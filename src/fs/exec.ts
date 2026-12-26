@@ -160,7 +160,6 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 	proc.thread = undefined;
 	proc.mm = undefined;
 	proc.flush_signal_handlers();
-	proc.sigactions.clear();
 	proc.did_exec = true;
 
 	await close_on_exec(proc);

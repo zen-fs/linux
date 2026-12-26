@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { before, suite, test } from 'node:test';
 import { boot, make_process } from './common.ts';
 import type { Call } from './guest/wasm.ts';
+import { process_program } from './guest/process.ts';
 import { assemble, run_program, start_program } from './guest/wasm.ts';
 
 before(boot);
@@ -179,6 +180,51 @@ suite('Syscalls', () => {
 		const [seconds, nanoseconds] = new BigInt64Array(memory.buffer, scratch, 2);
 		const time = Number(seconds) * 1000 + Number(nanoseconds) / 1e6;
 		assert.ok(time >= start && time <= Date.now());
+	});
+});
+
+suite('Processes', () => {
+	const program = Uint8Array.from(atob(process_program), character => character.charCodeAt(0));
+
+	/** Run part of `guest/process.c` @returns what it printed */
+	async function run_part(name: string): Promise<string[]> {
+		const output = await run_program(program, { argv: ['program', name] });
+		return decodeUTF8(output).trim().split('\n');
+	}
+
+	test('fork', async () => {
+		assert.deepEqual(await run_part('fork'), [
+			...['child is a child 1', 'child counter 11', 'child local 3'],
+			...['same pid 1', 'status 1792', 'parent counter 101', 'parent local 3', 'no children -10'],
+		]);
+	});
+
+	test('execve', async () => {
+		assert.deepEqual(await run_part('exec'), ['missing -2', 'status 2304']);
+	});
+
+	test('signals', async () => {
+		assert.deepEqual(await run_part('signals'), [
+			...['read -4', 'byte 0', 'handled 10'],
+			...['read 1', 'byte 121', 'handled 10'],
+			...['blocked 0', 'pending 1', 'suspend -4', 'suspended 1', 'mask is back 1', 'unblocked 2', 'ignored 2'],
+		]);
+	});
+
+	test('setjmp and longjmp', async () => {
+		assert.deepEqual(await run_part('jumps'), [
+			...['jumped 0', 'jumped 1', 'jumped 2', 'jumped 3', 'times 4', 'copied 1'],
+			...['out of a handler 10', 'mask 0', 'jumped in a child 1', 'status 1024'],
+		]);
+	});
+
+	test('stopping and continuing', async () => {
+		assert.deepEqual(await run_part('stop'), ['stopped 4991', 'continued 65535', 'exited 1280', 'told 1']);
+	});
+
+	test('fork in a program without Asyncify', async () => {
+		const { results } = await run([{ name: 'SYS_fork', args: [] }]);
+		assert.deepEqual(results, [-Errno.ENOSYS]);
 	});
 });
 
