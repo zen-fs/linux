@@ -663,6 +663,18 @@ export enum MremapFlag {
 	Fixed = 2,
 }
 
+/** `CLOCK_*` */
+export enum Clock {
+	Realtime = 0,
+	Monotonic = 1,
+	ProcessCpu = 2,
+	ThreadCpu = 3,
+	MonotonicRaw = 4,
+	RealtimeCoarse = 5,
+	MonotonicCoarse = 6,
+	Boottime = 7,
+}
+
 /** Commands of `futex`, and the flag they can have */
 export enum FutexCommand {
 	Wait = 0,

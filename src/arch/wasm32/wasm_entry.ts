@@ -3,7 +3,7 @@
  * What a thread runs when its program is a WebAssembly module.
  * Every import enters the kernel, except for what only needs the memory of the process.
  */
-import { FutexCommand } from '@zenfs/linux/uapi/abi';
+import { Clock, FutexCommand } from '@zenfs/linux/uapi/abi';
 import { ready, trap } from '@zenfs/linux/uapi/base';
 import { send } from '@zenfs/linux/uapi/port';
 import { Errno } from 'kerium';
@@ -19,14 +19,33 @@ function put_time(pointer: number, time: number, scale: number): void {
 	view.setBigInt64(pointer + 8, BigInt(Math.floor((time % 1000) * scale)), true);
 }
 
+function clock_time(clock: Clock): number | undefined {
+	switch (clock) {
+		case Clock.Realtime:
+		case Clock.RealtimeCoarse:
+			return Date.now();
+		case Clock.Monotonic:
+		case Clock.MonotonicRaw:
+		case Clock.MonotonicCoarse:
+		case Clock.Boottime:
+			return performance.timeOrigin + performance.now();
+		case Clock.ProcessCpu:
+		case Clock.ThreadCpu:
+			return performance.now();
+	}
+}
+
 /** What doesn't have to enter the kernel, like the vDSO */
 const local: Record<string, WebAssembly.ImportValue> = {
-	SYS_clock_gettime(_clock: number, pointer: number): bigint {
-		put_time(pointer, Date.now(), 1e6);
+	SYS_clock_gettime(clock: Clock, pointer: number): bigint {
+		const time = clock_time(clock);
+		if (time === undefined) return -BigInt(Errno.EINVAL);
+		put_time(pointer, time, 1e6);
 		return 0n;
 	},
 
-	SYS_clock_getres(_clock: number, pointer: number): bigint {
+	SYS_clock_getres(clock: Clock, pointer: number): bigint {
+		if (clock_time(clock) === undefined) return -BigInt(Errno.EINVAL);
 		if (pointer) put_time(pointer, 1, 1e6);
 		return 0n;
 	},

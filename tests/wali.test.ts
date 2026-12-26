@@ -167,6 +167,19 @@ suite('Syscalls', () => {
 		assert.deepEqual(results, [0, 0, 0, -Errno.EINTR]);
 		assert.deepEqual([...memory.subarray(512, 544)], [5, ...new Uint8Array(23), ...new Uint8Array(8).fill(0xff)]);
 	});
+
+	test('clocks', async () => {
+		const start = Date.now();
+		const { results, memory } = await run([
+			{ name: 'SYS_clock_gettime', args: [0, scratch] },
+			{ name: 'SYS_clock_gettime', args: [1, scratch + 16] },
+			{ name: 'SYS_clock_gettime', args: [99, scratch] },
+		]);
+		assert.deepEqual(results, [0, 0, -Errno.EINVAL]);
+		const [seconds, nanoseconds] = new BigInt64Array(memory.buffer, scratch, 2);
+		const time = Number(seconds) * 1000 + Number(nanoseconds) / 1e6;
+		assert.ok(time >= start && time <= Date.now());
+	});
 });
 
 suite('Memory', () => {
