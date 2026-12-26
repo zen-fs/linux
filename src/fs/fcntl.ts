@@ -8,7 +8,7 @@ import { Cap, require_capable } from '../capability.js';
 import type { Process } from '../process.js';
 import { thread_of } from '../syscall/table.js';
 import { DeviceHandle, fget } from './file.js';
-import { get_lock, set_lock } from './locks.js';
+import { fput, get_lock, set_lock } from './locks.js';
 
 /** The flags `F_SETFL` can change, i.e. `SETFL_MASK` */
 const changeable_flags = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME;
@@ -23,18 +23,24 @@ export function flags_of(handle: Handle): number {
 
 /**
  * The commands of `fcntl` that are about locks.
- * `GetLock` leaves its answer in the region.
+ * `GetLock` and `GetFileLock` leave their answer in the region.
  */
 export async function fcntl_lock(proc: Process, fd: number, command: abi.FcntlCommand, lock: abi.FlockFields): Promise<number> {
 	const handle = fget(proc.context, fd);
+	const flags = flags_of(handle);
 
 	switch (command) {
 		case abi.FcntlCommand.GetLock:
-			thread_of(proc).put(abi.flock_bytes(get_lock(proc, handle, lock)));
+		case abi.FcntlCommand.GetFileLock:
+			thread_of(proc).put(abi.flock_bytes(get_lock(proc, handle, lock, command == abi.FcntlCommand.GetFileLock)));
 			return 0;
 		case abi.FcntlCommand.SetLock:
 		case abi.FcntlCommand.SetLockWait:
-			await set_lock(proc, fd, handle, flags_of(handle), lock, command == abi.FcntlCommand.SetLockWait);
+			await set_lock(proc, fd, handle, flags, lock, command == abi.FcntlCommand.SetLockWait, false);
+			return 0;
+		case abi.FcntlCommand.SetFileLock:
+		case abi.FcntlCommand.SetFileLockWait:
+			await set_lock(proc, fd, handle, flags, lock, command == abi.FcntlCommand.SetFileLockWait, true);
 			return 0;
 		default:
 			throw withErrno('EINVAL');
@@ -51,7 +57,7 @@ export function fd_install(proc: Process, handle: Handle, close_on_exec: boolean
 	let fd = lowest;
 	while (descriptors.has(fd)) fd++;
 	if (fd >= limit) {
-		handle.closeSync();
+		fput(handle);
 		throw withErrno('EMFILE');
 	}
 

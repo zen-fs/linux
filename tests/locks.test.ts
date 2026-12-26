@@ -3,7 +3,7 @@ import { fs } from '@zenfs/core';
 import { O_CREAT, O_RDONLY, O_RDWR, O_WRONLY } from '@zenfs/core/constants';
 import { execve, Process, set_thread_factory, Signal } from '@zenfs/linux';
 import type { FlockFields } from '@zenfs/linux/uapi/abi';
-import { FcntlCommand, flock_bytes, LockType, read_flock } from '@zenfs/linux/uapi/abi';
+import { FcntlCommand, flock_bytes, FlockOperation, LockType, read_flock } from '@zenfs/linux/uapi/abi';
 import { Errno } from 'kerium';
 import { encodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
@@ -187,6 +187,94 @@ suite('Letting go', () => {
 	});
 });
 
+suite('Open files', () => {
+	const { SetFileLock, SetFileLockWait, GetFileLock } = FcntlCommand;
+
+	test('own their locks, so children share them and closing another one changes nothing', async () => {
+		const [first, second] = await share(2);
+		assert.equal(await syscall(first.proc, 'fcntl', first.fd, SetFileLock, range(LockType.Write, 0, 10)), 0);
+		const child = make_process({ parent: first.proc });
+		assert.equal(await syscall(child, 'fcntl', first.fd, SetFileLock, range(LockType.Write, 10, 10)), 0);
+
+		const other = await syscall(first.proc, 'open', first.path, O_RDWR, 0);
+		assert.equal(await syscall(first.proc, 'fcntl', other, SetFileLock, range(LockType.Write, 0, 10)), -Errno.EAGAIN);
+		await syscall(first.proc, 'close', other);
+		await syscall(first.proc, 'close', first.fd);
+		assert.deepEqual(await conflict(second.proc, second.fd, 0, 0), [LockType.Write, 0, 20, -1]);
+
+		const waiting = syscall(second.proc, 'fcntl', second.fd, SetFileLockWait, range(LockType.Write, 0, 0));
+		child.exit(0);
+		assert.equal(await waiting, 0);
+	});
+
+	test('conflict with the locks of processes, even their own', async () => {
+		const [{ proc, fd }] = await share(1);
+		await lock(proc, fd, LockType.Write, 0, 10);
+		assert.equal(await syscall(proc, 'fcntl', fd, SetFileLock, range(LockType.Read, 0, 1)), -Errno.EAGAIN);
+		assert.equal(await syscall(proc, 'fcntl', fd, GetFileLock, range(LockType.Read, 0, 1)), 0);
+		assert.equal(read_flock(region_of(proc)).pid, proc.pid);
+	});
+
+	test('need the process to be 0', async () => {
+		const [{ proc, fd }] = await share(1);
+		for (const command of [SetFileLock, SetFileLockWait, GetFileLock])
+			assert.equal(await syscall(proc, 'fcntl', fd, command, { ...range(LockType.Read, 0, 1), pid: 1 }), -Errno.EINVAL);
+	});
+});
+
+suite('flock', () => {
+	const { Shared, Exclusive, NonBlocking, Unlock, Mandatory } = FlockOperation;
+
+	test('writers exclude everyone and readers only writers', async () => {
+		const [first, second] = await share(2, O_RDONLY);
+		assert.equal(await syscall(first.proc, 'flock', first.fd, Shared), 0);
+		assert.equal(await syscall(second.proc, 'flock', second.fd, Shared), 0);
+		assert.equal(await syscall(second.proc, 'flock', second.fd, Exclusive | NonBlocking), -Errno.EAGAIN);
+		// The shared lock is gone after that
+		assert.equal(await syscall(first.proc, 'flock', first.fd, Exclusive | NonBlocking), 0);
+		assert.equal(await syscall(second.proc, 'flock', second.fd, Shared | NonBlocking), -Errno.EAGAIN);
+	});
+
+	test('does not get in the way of the other locks', async () => {
+		const [first, second] = await share(2);
+		await syscall(first.proc, 'flock', first.fd, Exclusive);
+		assert.equal(await lock(second.proc, second.fd, LockType.Write, 0, 0), 0);
+	});
+
+	test('goes with the open file', async () => {
+		const [first, second] = await share(2);
+		await syscall(first.proc, 'flock', first.fd, Exclusive);
+		const duplicate = await syscall(first.proc, 'dup', first.fd);
+		assert.equal(await syscall(first.proc, 'flock', duplicate, Exclusive | NonBlocking), 0);
+		await syscall(first.proc, 'close', first.fd);
+		assert.equal(await syscall(second.proc, 'flock', second.fd, Exclusive | NonBlocking), -Errno.EAGAIN);
+
+		const waiting = syscall(second.proc, 'flock', second.fd, Exclusive);
+		await syscall(first.proc, 'close', duplicate);
+		assert.equal(await waiting, 0);
+	});
+
+	test('waiting is interrupted by a signal', async () => {
+		const [first, second] = await share(2);
+		await syscall(first.proc, 'flock', first.fd, Exclusive);
+		const waiting = syscall(second.proc, 'flock', second.fd, Shared);
+		await setImmediate();
+		second.proc.catch_signal(Signal.USR1);
+		second.proc.kill(Signal.USR1);
+		assert.equal(await waiting, -Errno.EINTR);
+		await syscall(first.proc, 'flock', first.fd, Unlock);
+		assert.equal(await syscall(first.proc, 'flock', first.fd, Exclusive | NonBlocking), 0);
+	});
+
+	test('mistakes', async () => {
+		const [{ proc, fd }] = await share(1);
+		assert.equal(await syscall(proc, 'flock', fd, 0), -Errno.EINVAL);
+		assert.equal(await syscall(proc, 'flock', fd, Shared | Exclusive), -Errno.EINVAL);
+		assert.equal(await syscall(proc, 'flock', 99, Shared), -Errno.EBADF);
+		assert.equal(await syscall(proc, 'flock', 99, Mandatory), 0);
+	});
+});
+
 test('from WASM', async () => {
 	const [{ proc, fd, path }] = await share(1);
 	await lock(proc, fd, LockType.Write, 10, 5);
@@ -202,13 +290,14 @@ test('from WASM', async () => {
 			{ name: 'SYS_fcntl', args: [opened, FcntlCommand.SetLock, 128] },
 			{ name: 'SYS_fcntl', args: [opened, FcntlCommand.GetLock, 128] },
 			{ name: 'SYS_fcntl', args: [opened, FcntlCommand.SetLock, 160] },
+			{ name: 'SYS_flock', args: [opened, FlockOperation.Exclusive | FlockOperation.NonBlocking] },
 		],
 		data,
 		256
 	);
 
 	const memory = await run_program(wasm);
-	assert.deepEqual([...new BigInt64Array(memory.buffer, 0, 4)], [3n, -BigInt(Errno.EAGAIN), 0n, 0n]);
+	assert.deepEqual([...new BigInt64Array(memory.buffer, 0, 5)], [3n, -BigInt(Errno.EAGAIN), 0n, 0n, 0n]);
 	assert.deepEqual(read_flock(memory.subarray(128, 160)), { type: LockType.Write, whence: SEEK_SET, start: 10, length: 5, pid: proc.pid });
 	assert.equal(await conflict(proc, fd, 0, 0), undefined);
 });

@@ -79,6 +79,11 @@ export function set_lock(fd: number, lock: FlockFields, wait: boolean = false): 
 	syscall('fcntl', fd, wait ? FcntlCommand.SetLockWait : FcntlCommand.SetLock, lock);
 }
 
+/** Lock or unlock a whole file @param operation some `FlockOperation`s */
+export function flock(fd: number, operation: number): void {
+	syscall('flock', fd, operation);
+}
+
 /**
  * @param arg a value, or the bytes of one
  * @returns what the command answers with, or what it returned when it has no answer

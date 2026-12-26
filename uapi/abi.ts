@@ -733,6 +733,10 @@ export enum FcntlCommand {
 	GetLock = 5,
 	SetLock = 6,
 	SetLockWait = 7,
+	/** The locks of open files instead of processes, i.e. `F_OFD_GETLK` */
+	GetFileLock = 36,
+	SetFileLock = 37,
+	SetFileLockWait = 38,
 	DuplicateCloseOnExec = 1030,
 }
 
@@ -742,6 +746,15 @@ export enum LockType {
 	Read = 0,
 	Write = 1,
 	Unlock = 2,
+}
+
+/** What `flock` does, i.e. `LOCK_*` */
+export enum FlockOperation {
+	Shared = 1,
+	Exclusive = 2,
+	NonBlocking = 4,
+	Unlock = 8,
+	Mandatory = 32,
 }
 
 /** `struct flock` */
@@ -870,6 +883,8 @@ export interface Syscalls {
 	dup(fd: number): number;
 	dup2(oldfd: number, newfd: number): number;
 	fcntl(fd: number, command: FcntlCommand, arg: number | FlockFields): number;
+	/** @param operation some {@link FlockOperation}s */
+	flock(fd: number, operation: number): number;
 	/** Leaves the answer in the region, for a command that has one. See `./ioctl.js` for what each takes and gives. */
 	ioctl(fd: number, request: number, arg: unknown): number;
 

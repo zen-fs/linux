@@ -803,15 +803,19 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_fcntl(proc, fd, command: FcntlCommand, arg) {
 		switch (command) {
 			case FcntlCommand.GetLock:
+			case FcntlCommand.GetFileLock:
 				return fill(proc, arg, 'fcntl', fd, command, read_flock(memory_of(proc).range(arg, Flock.size)));
 			case FcntlCommand.SetLock:
 			case FcntlCommand.SetLockWait:
+			case FcntlCommand.SetFileLock:
+			case FcntlCommand.SetFileLockWait:
 				return ksys(proc, 'fcntl', fd, command, read_flock(memory_of(proc).range(arg, Flock.size)));
 			default:
 				// Everything else takes an `int`, and what is above that can be anything
 				return ksys(proc, 'fcntl', fd, command, Number(BigInt.asIntN(32, BigInt(arg))));
 		}
 	},
+	SYS_flock: (proc, fd, operation) => ksys(proc, 'flock', fd, operation),
 	async SYS_ioctl(proc, fd, request, pointer) {
 		const memory = memory_of(proc);
 		const command = request >>> 0;

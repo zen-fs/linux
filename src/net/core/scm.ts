@@ -7,6 +7,7 @@ import { withErrno } from 'kerium';
 import { Cap, capable } from '../../capability.js';
 import { fd_install } from '../../fs/fcntl.js';
 import { fget } from '../../fs/file.js';
+import { fput } from '../../fs/locks.js';
 import type { Process } from '../../process.js';
 
 /** How many files a message can have, i.e. `SCM_MAX_FD` */
@@ -37,7 +38,7 @@ export interface ControlData {
 }
 
 export function scm_destroy({ files }: ControlData): void {
-	for (const file of files.splice(0)) file.closeSync();
+	for (const file of files.splice(0)) fput(file);
 }
 
 /** i.e. `scm_check_creds` */

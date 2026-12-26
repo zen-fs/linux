@@ -11,7 +11,7 @@ import { withErrno } from 'kerium';
 import { DevTmpFS } from './devtmpfs.js';
 import { DeviceHandle, fget } from './file.js';
 import { KernelFS } from './kernfs.js';
-import { remove_locks } from './locks.js';
+import { remove_file_locks, remove_locks } from './locks.js';
 import { open_fifo, reopen_pipe } from './pipe.js';
 
 export interface OpenedFile {
@@ -83,6 +83,10 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
 export async function close_file($: FSContext, fd: number): Promise<void> {
 	const handle = fget($, fd);
 	remove_locks($, handle);
-	fs.closeSync.call($, fd);
+	try {
+		fs.closeSync.call($, fd);
+	} finally {
+		remove_file_locks(handle);
+	}
 	if (handle instanceof DeviceHandle) await handle.released;
 }
