@@ -211,6 +211,7 @@ function assert_can_wait(nowait: boolean): void {
 }
 
 const socket_file_ops: FileOperations<Socket> = {
+	stream: true,
 	async read({ private_data: socket }, buffer, start, end, nowait) {
 		assert_can_wait(nowait);
 		const data = await sock_read(socket, Math.min(buffer.byteLength, end - start));

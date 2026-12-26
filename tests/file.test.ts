@@ -553,6 +553,15 @@ suite('Operations that wait', () => {
 });
 
 suite('Pipes', () => {
+	test('have no position', async () => {
+		const proc = make_process();
+		await syscall(proc, 'pipe', 0);
+		const [read, write] = new Int32Array(region_of(proc).buffer);
+		assert.equal(await syscall(proc, 'lseek', read, 0, 1), -Errno.ESPIPE);
+		assert.equal(await syscall(proc, 'read', read, 1, 0), -Errno.ESPIPE);
+		assert.equal(await syscall(proc, 'write', write, new Uint8Array(1), 0), -Errno.ESPIPE);
+	});
+
 	test('move data and end', async () => {
 		const proc = make_process();
 		await syscall(proc, 'pipe', 0);

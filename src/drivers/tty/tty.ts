@@ -757,6 +757,7 @@ export class TTYDriver {
 
 	/** What the character device layer sees. Reads drain the line discipline, writes go to the terminal. */
 	public readonly fops: FileOperations<TTY> = {
+		stream: true,
 		// What a file refers to can change while it is open, but it has to close the terminal it opened
 		open: file => {
 			const tty = (file.private_data = this.tty_of(file));

@@ -292,6 +292,7 @@ function assert_there(client: EvdevClient): void {
 }
 
 const evdev_ops: FileOperations<EvdevClient> = {
+	stream: true,
 	release(file) {
 		const client = file.private_data;
 		const { evdev } = client;

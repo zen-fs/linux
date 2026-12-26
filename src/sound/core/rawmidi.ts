@@ -607,6 +607,7 @@ export class RawMidi implements SoundDevice {
 	}
 
 	protected readonly ops: FileOperations<RawMidiFile> = {
+		stream: true,
 		open: file => this.open(file),
 		release: file => this.release(file),
 		read: (file, buffer) => this.read(file, buffer),

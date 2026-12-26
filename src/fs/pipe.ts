@@ -102,6 +102,7 @@ function release_end(pipe: Pipe, write: boolean): void {
 }
 
 const read_ops: FileOperations<Pipe> = {
+	stream: true,
 	read({ private_data: pipe }, buffer, start, end) {
 		const into = buffer.subarray(0, end - start);
 		if (into.byteLength && !pipe.readable && pipe.open.write) throw withErrno('EAGAIN');
@@ -113,6 +114,7 @@ const read_ops: FileOperations<Pipe> = {
 };
 
 const write_ops: FileOperations<Pipe> = {
+	stream: true,
 	write({ private_data: pipe }, buffer) {
 		// Nothing left to read it, so the write is pointless and Linux says so rather than buffering
 		if (!pipe.open.read) throw withErrno('EPIPE');

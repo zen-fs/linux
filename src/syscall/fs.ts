@@ -92,6 +92,10 @@ async function wait_ready(proc: Process, { file }: DeviceHandle, events: number,
 	await wait_event(queue, ready, proc);
 }
 
+function assert_seekable(handle: Handle): void {
+	if (handle instanceof DeviceHandle && handle.file.ops.stream) throw withErrno('ESPIPE');
+}
+
 /** Whether an operation failed because something else got to the device first, so a blocking caller has to sleep again */
 function should_retry({ file }: DeviceHandle, error: unknown): boolean {
 	return (error as { code?: string }).code == 'EAGAIN' && !(file.flags & O_NONBLOCK) && !!file.ops.poll_wait?.(file);
@@ -155,6 +159,7 @@ export async function ksys_read(proc: Process, fd: number, into: Uint8Array, pos
 	const handle = fromFD(proc.context, fd);
 	const length = into.byteLength;
 	const start = position < 0 ? undefined : position;
+	if (start !== undefined) assert_seekable(handle);
 
 	const give = (data: Uint8Array): number => {
 		into.set(data);
@@ -191,6 +196,7 @@ define_syscall('read', async (proc, fd, count, position) => {
 define_syscall('write', async (proc, fd, data, position) => {
 	const handle = fromFD(proc.context, fd);
 	const start = position < 0 ? undefined : position;
+	if (start !== undefined) assert_seekable(handle);
 
 	if (handle instanceof DeviceHandle) {
 		handle.assert_writable();
@@ -224,6 +230,7 @@ define_syscall('write', async (proc, fd, data, position) => {
 
 define_syscall('lseek', (proc, fd, offset, whence) => {
 	const handle = fromFD(proc.context, fd);
+	assert_seekable(handle);
 
 	switch (whence) {
 		case Whence.Set:
