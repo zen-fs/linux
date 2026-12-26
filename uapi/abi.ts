@@ -648,6 +648,20 @@ export const enum Whence {
 
 export const O_CLOEXEC = 0o2000000;
 
+/** Flags of `mmap` */
+export enum MapFlag {
+	Shared = 0x1,
+	Private = 0x2,
+	Fixed = 0x10,
+	Anonymous = 0x20,
+}
+
+/** Flags of `mremap` */
+export enum MremapFlag {
+	MayMove = 1,
+	Fixed = 2,
+}
+
 /** Commands of `fcntl` */
 export enum FcntlCommand {
 	Duplicate = 0,
