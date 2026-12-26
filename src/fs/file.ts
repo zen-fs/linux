@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import type { FSContext, InodeLike } from '@zenfs/core';
+import { InodeFlags } from '@zenfs/core';
+import { O_RDWR, O_WRONLY } from '@zenfs/core/constants';
+import type { IoctlContext } from '@zenfs/core/internal/ioctl';
+import { Handle } from '@zenfs/core/vfs/file';
+import type { VNode } from '@zenfs/core/vfs/vnode';
+import { find_ioctl } from '@zenfs/linux/uapi/ioctl';
+import { UV, withErrno } from 'kerium';
+import { err } from 'kerium/log';
+import type { DevT } from '../device.js';
+import { finish_nowait } from '../wait.js';
+import type { DeviceFile, DeviceIoctl, FileOperations } from './devtmpfs.js';
+
+/**
+ * A device file that has been opened, i.e. `struct file`.
+ * The synchronous methods fail with EAGAIN while the driver is still opening the file.
+ */
+export class OpenDeviceFile implements DeviceFile {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	public private_data: any;
+
+	/** Set while the driver is opening the file */
+	public opening?: Promise<void>;
+
+	protected opened: boolean = false;
+
+	public constructor(
+		public ops: FileOperations,
+		public readonly path: string,
+		public inode: InodeLike,
+		public readonly devt: DevT,
+		public readonly flags: number = O_RDWR
+	) {}
+
+	/** @returns nothing when the file is already open */
+	public open(): Promise<void> | undefined {
+		const opening = this.ops.open?.(this);
+
+		if (!(opening instanceof Promise)) {
+			this.opened = true;
+			return;
+		}
+
+		this.opening = opening.then(() => void (this.opened = true)).finally(() => (this.opening = undefined));
+		return this.opening;
+	}
+
+	/**
+	 * Let go of the file. This does nothing for one that isn't open.
+	 * Like on Linux, nobody can do anything about a release that fails, so it is only logged.
+	 */
+	public release(): Promise<void> | undefined {
+		if (this.opening) {
+			return this.opening.then(
+				() => this.release(),
+				() => {}
+			);
+		}
+
+		if (!this.opened) return;
+		this.opened = false;
+
+		const failed = (error: unknown): void => void err(`${this.path}: failed to release: ${String(error)}`);
+
+		try {
+			const released = this.ops.release?.(this);
+			if (released instanceof Promise) return released.catch(failed);
+		} catch (error) {
+			failed(error);
+		}
+	}
+
+	protected assert_open(): void {
+		if (this.opening) throw withErrno('EAGAIN');
+	}
+
+	public readSync(buffer: Uint8Array, start: number, end: number): number {
+		this.assert_open();
+		if (!this.ops.read) throw withErrno('EINVAL');
+		return finish_nowait(this.ops.read(this, buffer, start, end, true)) ?? end - start;
+	}
+
+	public async read(buffer: Uint8Array, start: number, end: number): Promise<number> {
+		await this.opening;
+		if (!this.ops.read) throw withErrno('EINVAL');
+		return (await this.ops.read(this, buffer, start, end, false)) ?? end - start;
+	}
+
+	public writeSync(data: Uint8Array, offset: number): number {
+		this.assert_open();
+		if (!this.ops.write) throw withErrno('EINVAL');
+		return finish_nowait(this.ops.write(this, data, offset, true)) ?? data.byteLength;
+	}
+
+	public async write(data: Uint8Array, offset: number): Promise<number> {
+		await this.opening;
+		if (!this.ops.write) throw withErrno('EINVAL');
+		return (await this.ops.write(this, data, offset, false)) ?? data.byteLength;
+	}
+
+	public async sync(): Promise<void> {
+		await this.opening;
+		await this.ops.sync?.(this, false);
+	}
+
+	/** @returns nothing when the driver doesn't have the command */
+	public find_ioctl(command: number): DeviceIoctl | undefined {
+		return find_ioctl(this.ops.ioctl, command);
+	}
+
+	public ioctlSync(op: DeviceIoctl, context: IoctlContext, command: number, args: unknown[]): unknown {
+		this.assert_open();
+		return finish_nowait<unknown>(op({ ...context, command, nowait: true }, this, ...args));
+	}
+
+	public async ioctl(op: DeviceIoctl, context: IoctlContext, command: number, args: unknown[]): Promise<unknown> {
+		await this.opening;
+		return await op({ ...context, command, nowait: false }, this, ...args);
+	}
+}
+
+function view_of(buffer: ArrayBufferView, offset: number, length: number): Uint8Array {
+	return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength).subarray(offset, offset + length);
+}
+
+/**
+ * A descriptor's handle on a device, which goes to the driver with an open file of its own.
+ * The file is released along with the last reference to the handle.
+ */
+export class DeviceHandle extends Handle {
+	/** Settles once a driver that releases the file asynchronously is done */
+	public released?: Promise<void>;
+
+	public constructor(
+		context: FSContext,
+		path: string,
+		internalPath: string,
+		flag: number,
+		vnode: VNode,
+		public readonly file: OpenDeviceFile
+	) {
+		super(context, path, internalPath, flag, vnode);
+	}
+
+	protected override disposeSync(force?: boolean): void {
+		super.disposeSync(force);
+		this.released = this.file.release();
+	}
+
+	protected override dispose(force?: boolean): void {
+		super.dispose(force);
+		this.released = this.file.release();
+	}
+
+	/** @throws EBADF when the handle is closed or wasn't opened for reading */
+	public assert_readable(): void {
+		if (this.closed || this.flag & O_WRONLY) throw UV('EBADF', 'read', this.path);
+	}
+
+	/** @throws EBADF when the handle is closed or wasn't opened for writing */
+	public assert_writable(): void {
+		if (this.closed || !(this.flag & (O_WRONLY | O_RDWR))) throw UV('EBADF', 'write', this.path);
+		this.assertWritable('write', true);
+		if (this.inode.flags! & InodeFlags.Immutable) throw UV('EPERM', 'write', this.path);
+	}
+
+	/** Update the position and times after a read */
+	protected did_read(end: number, positioned: boolean): void {
+		if (!positioned) this._position = end;
+		if (this.inode.flags! & InodeFlags.NoAtime || this.fs.attributes.has('no_atime')) return;
+		this.inode.atimeMs = Date.now();
+		this.vnode.metadataDirty = true;
+	}
+
+	/** Update the position and times after a write */
+	protected did_write(end: number, positioned: boolean): void {
+		if (!positioned) this._position = end;
+		this.inode.mtimeMs = this.inode.ctimeMs = Date.now();
+		this.vnode.metadataDirty = true;
+	}
+
+	public override readSync(
+		buffer: ArrayBufferView,
+		offset: number = 0,
+		length: number = buffer.byteLength - offset,
+		position?: number | null
+	): number {
+		this.assert_readable();
+		const start = position ?? this._position;
+		const count = this.file.readSync(view_of(buffer, offset, length), start, start + length);
+		this.did_read(start + count, position != null);
+		return count;
+	}
+
+	public override async read(
+		buffer: ArrayBufferView,
+		offset: number = 0,
+		length: number = buffer.byteLength - offset,
+		position?: number | null
+	): Promise<number> {
+		this.assert_readable();
+		const start = position ?? this._position;
+		const count = await this.file.read(view_of(buffer, offset, length), start, start + length);
+		this.did_read(start + count, position != null);
+		return count;
+	}
+
+	public override writeSync(buffer: Uint8Array, offset: number = 0, length: number = buffer.byteLength - offset, position?: number | null): number {
+		this.assert_writable();
+		const start = position ?? this.position;
+		const count = this.file.writeSync(buffer.subarray(offset, offset + length), start);
+		this.did_write(start + count, position != null);
+		return count;
+	}
+
+	public override async write(
+		buffer: Uint8Array,
+		offset: number = 0,
+		length: number = buffer.byteLength - offset,
+		position?: number | null
+	): Promise<number> {
+		this.assert_writable();
+		const start = position ?? this.position;
+		const count = await this.file.write(buffer.subarray(offset, offset + length), start);
+		this.did_write(start + count, position != null);
+		return count;
+	}
+
+	/**
+	 * Have the driver finish what it was given, i.e. `f_op->fsync`.
+	 * `sync` only does the inode, since closing a file calls it too.
+	 */
+	public async fsync(): Promise<void> {
+		await this.sync();
+		await this.file.sync();
+	}
+}

@@ -574,7 +574,9 @@ function at(dirfd: number, path: number, call: () => bigint): bigint {
 
 const POLLIN = 1,
 	POLLPRI = 2,
-	POLLOUT = 4;
+	POLLOUT = 4,
+	POLLERR = 8,
+	POLLHUP = 16;
 
 function duration(ptr: number, per_ms: number): number {
 	if (!ptr) return -1;
@@ -629,6 +631,7 @@ function select_fds(nfds: number, readfds: number, writefds: number, exceptfds: 
 
 	const sets = [readfds, writefds, exceptfds];
 	const wants = [POLLIN, POLLOUT, POLLPRI];
+	const answers = [POLLIN | POLLHUP | POLLERR, POLLOUT | POLLERR, POLLPRI];
 
 	const events = new Map<number, number>();
 	for (const [i, set] of sets.entries()) {
@@ -651,7 +654,7 @@ function select_fds(nfds: number, readfds: number, writefds: number, exceptfds: 
 	fds.forEach(({ fd }, i) => {
 		const mask = answer.getUint16(i * 2, true);
 		for (const [s, set] of sets.entries()) {
-			if (!set || !(mask & wants[s])) continue;
+			if (!set || !(mask & answers[s]) || !((events.get(fd) ?? 0) & wants[s])) continue;
 			bytes[set + (fd >> 3)] |= 1 << (fd & 7);
 			ready++;
 		}

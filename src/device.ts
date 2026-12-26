@@ -12,7 +12,7 @@ import type { Attribute, UEventEnv } from './kobject.js';
 import { KObject, sysfs_create_link, sysfs_remove_link } from './kobject.js';
 import type { DevicePowerInfo } from './power.js';
 import { dev_block_kobj, dev_char_kobj, devices_kobj, virtual_kobj } from './drivers/base/base.js';
-import { device_nodes, devtmpfs } from './fs/devtmpfs.js';
+import { device_nodes, devtmpfs, release_kernel_files } from './fs/devtmpfs.js';
 
 export interface DeviceAttribute extends Attribute {}
 
@@ -422,6 +422,7 @@ export class Device<TData = unknown> {
 		if (this.dev_t) {
 			device_nodes.delete(this);
 			devtmpfs?.delete_node(this);
+			release_kernel_files(is_block_dev(this) ? 'block' : 'char', this.dev_t);
 			sysfs_remove_link(is_block_dev(this) ? dev_block_kobj : dev_char_kobj, format_dev_t(this.dev_t));
 		}
 

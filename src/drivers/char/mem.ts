@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { withErrno } from 'kerium';
 import { Device } from '../../device.js';
-import type { DeviceFile, FileOperations } from '../../fs/devtmpfs.js';
+import type { FileOperations } from '../../fs/devtmpfs.js';
 import * as char_dev from '../../fs/char_dev.js';
 import { Class } from '../base/class.js';
 
@@ -59,30 +59,13 @@ const dev_list: Record<number, MemDevice> = {
 	9: { name: 'urandom', ops: random_ops, mode: 0o666 },
 };
 
-/**
- * All of these share one major, so the real driver is picked using the minor.
- * Linux does this in `memory_open` since it only gets to swap a file's operations once, when it is opened.
- * We have no such hook, so every operation looks the device up.
- */
-function mem_dev(file: DeviceFile): FileOperations {
-	const dev = dev_list[file.devt.minor];
-	if (!dev) throw withErrno('ENXIO');
-	return dev.ops;
-}
-
+/** All of these share one major, so opening one picks the real driver using the minor, i.e. `memory_open` */
 const memory_ops: FileOperations = {
-	open: file => mem_dev(file).open?.(file),
-	release: file => mem_dev(file).release?.(file),
-	sync: file => mem_dev(file).sync?.(file),
-	read(file, buffer, start, end) {
-		const { read } = mem_dev(file);
-		if (!read) throw withErrno('EINVAL');
-		read(file, buffer, start, end);
-	},
-	write(file, buffer, offset) {
-		const { write } = mem_dev(file);
-		if (!write) throw withErrno('EINVAL');
-		write(file, buffer, offset);
+	open(file) {
+		const dev = dev_list[file.devt.minor];
+		if (!dev) throw withErrno('ENXIO');
+		file.ops = dev.ops;
+		return dev.ops.open?.(file);
 	},
 };
 

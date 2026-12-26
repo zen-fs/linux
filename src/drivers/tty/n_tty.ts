@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { Signal } from '../../signal.js';
+import { finish_later } from '../../wait.js';
 import type { TTY } from './tty.js';
 import { cc, iflags, lflags, oflags } from '@zenfs/linux/uapi/abi';
 import { encodeUTF8 } from 'utilium';
@@ -38,7 +39,7 @@ export class LineDiscipline {
 	/** Echo bytes back to the terminal, if the terminal is set to echo */
 	protected echo(...bytes: number[]): void {
 		if (!(this.tty.termios.lflag & lflags.ECHO)) return;
-		this.tty.write_raw(new Uint8Array(bytes));
+		finish_later(this.tty.write_raw(new Uint8Array(bytes)), `${this.tty.name}: failed to echo`);
 	}
 
 	/** Take bytes that arrived from the terminal, i.e. `n_tty_receive_buf`. */
@@ -96,7 +97,7 @@ export class LineDiscipline {
 
 			if (byte == 0x0a) {
 				this.line.push(byte);
-				if (lflag & (lflags.ECHO | lflags.ECHONL)) this.tty.write(new Uint8Array([0x0a]));
+				if (lflag & (lflags.ECHO | lflags.ECHONL)) finish_later(this.tty.write(new Uint8Array([0x0a])), `${this.tty.name}: failed to echo`);
 				this.commit();
 				continue;
 			}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { withErrno } from 'kerium';
+import { err } from 'kerium/log';
 import type { Process } from './process.js';
 
 /**
@@ -91,4 +92,9 @@ export function finish_nowait<T>(result: T | Promise<T>): T {
 	if (!(result instanceof Promise)) return result;
 	result.catch(() => {});
 	throw withErrno('ENOTSUP', 'The operation has to wait, which a synchronous call can not do');
+}
+
+/** Leave an operation to finish by itself, logging it if it fails */
+export function finish_later(result: unknown, description: string): void {
+	if (result instanceof Promise) result.catch(error => err(`${description}: ${error}`));
 }

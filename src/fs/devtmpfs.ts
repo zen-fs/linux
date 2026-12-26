@@ -5,60 +5,109 @@ import { S_IFBLK, S_IFCHR } from '@zenfs/core/constants';
 import type { IoctlContext } from '@zenfs/core/internal/ioctl';
 import { dirname } from '@zenfs/core/path';
 import { withErrno } from 'kerium';
+import { warn } from 'kerium/log';
 import type { Device, DevT } from '../device.js';
 import { fromDev, is_block_dev, toDev } from '../device.js';
 import type { WaitQueue } from '../wait.js';
 import * as block_dev from './block_dev.js';
 import * as char_dev from './char_dev.js';
+import { DeviceHandle, OpenDeviceFile } from './file.js';
 
 /**
- * A file a device driver is operating on.
+ * An open file a device driver is operating on, i.e. `struct file`.
+ *
+ * Descriptors that share an open file share one of these.
+ * File system calls that don't go through a syscall share one for the whole kernel.
  */
-export interface DeviceFile {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export interface DeviceFile<PrivateData = any> {
 	/** The path of the file, relative to the root of the file system it is on */
 	readonly path: string;
 	readonly inode: InodeLike;
 	/** The device number of the node, i.e. `inode.rdev` */
 	readonly devt: DevT;
+	/** The `O_*` flags the file was opened with */
+	readonly flags: number;
+	/** Whatever the driver wants to keep with the file. Set this in `open`. */
+	private_data: PrivateData;
+	/** What operates on the file. `open` can change this, like `replace_fops`. */
+	ops: FileOperations<PrivateData>;
+}
+
+export interface DeviceIoctlContext extends IoctlContext {
+	/** The command being run, for operations that handle more than one size of it */
+	readonly command: number;
+	/** Whether the caller can't wait @see FileOperations */
+	readonly nowait: boolean;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type DeviceIoctl = (context: IoctlContext, file: DeviceFile, ...args: any[]) => any;
+export type DeviceIoctl<PrivateData = any> = (context: DeviceIoctlContext, file: DeviceFile<PrivateData>, ...args: any[]) => any;
 
 /**
  * The operations a device driver provides, like Linux's `struct file_operations`.
  *
- * @privateRemarks
- * `open` and `release` are never called right now since `@zenfs/core` has no hook for opening a file.
- * They are here so drivers can be written against the interface they may eventually get.
+ * Operations that take a while can return a promise.
+ * With `nowait` set the caller can't wait for one, i.e. `IOCB_NOWAIT`:
+ * the operation has to finish right away, or throw `ENOTSUP` before it has done anything.
  */
-export interface FileOperations {
-	open?: (file: DeviceFile) => void;
-	release?: (file: DeviceFile) => void;
-	read?: (file: DeviceFile, buffer: Uint8Array, start: number, end: number) => number | void;
-	write?: (file: DeviceFile, buffer: Uint8Array, offset: number) => number | void;
-	sync?: (file: DeviceFile) => void;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export interface FileOperations<PrivateData = any> {
+	/** The file isn't released if this fails */
+	open?: (file: DeviceFile<PrivateData>) => void | Promise<void>;
+	/** Called once, after the last reference to the file is gone */
+	release?: (file: DeviceFile<PrivateData>) => void | Promise<void>;
+	/** @returns how many bytes were read, or nothing if it was all of them */
+	read?: (file: DeviceFile<PrivateData>, buffer: Uint8Array, start: number, end: number, nowait: boolean) => number | void | Promise<number | void>;
+	/** @returns how many bytes were written, or nothing if it was all of them */
+	write?: (file: DeviceFile<PrivateData>, buffer: Uint8Array, offset: number, nowait: boolean) => number | void | Promise<number | void>;
+	sync?: (file: DeviceFile<PrivateData>, nowait: boolean) => void | Promise<void>;
 	/**
-	 * Which of {@link EPOLLIN} and {@link EPOLLOUT} the device is ready for right now, i.e. the mask
-	 * `f_op->poll` gives back. Without this a device is always taken to be ready.
+	 * What the device is ready for right now as `EPOLL*`, i.e. the mask `f_op->poll` gives back.
+	 * Without this a device is always taken to be ready.
 	 */
-	poll?: (file: DeviceFile) => number;
+	poll?: (file: DeviceFile<PrivateData>) => number;
 	/**
 	 * What to sleep on until that changes, i.e. the queue `poll_wait` registers on.
 	 * A device with one is a device a read can block on.
 	 */
-	poll_wait?: (file: DeviceFile) => WaitQueue | undefined;
-	ioctl?: Record<number, DeviceIoctl>;
+	poll_wait?: (file: DeviceFile<PrivateData>) => WaitQueue | undefined;
+	/** By command. One with a size of 0 handles every size of it, see `_IOC` in `uapi/ioctl`. */
+	ioctl?: Record<number, DeviceIoctl<PrivateData>>;
 }
 
 /** There is something to read, i.e. `EPOLLIN` */
 export const EPOLLIN = 0x001;
 
+/** There is something urgent to read, i.e. `EPOLLPRI` */
+export const EPOLLPRI = 0x002;
+
 /** A write would not block, i.e. `EPOLLOUT` */
 export const EPOLLOUT = 0x004;
 
-/** A device file together with what its driver does, which is what a `f_op` is called with */
-export type DeviceFileWithOps = DeviceFile & { ops: FileOperations };
+/** The device failed, i.e. `EPOLLERR`. This is always polled for. */
+export const EPOLLERR = 0x008;
+
+/** The device is gone, i.e. `EPOLLHUP`. This is always polled for. */
+export const EPOLLHUP = 0x010;
+
+/** The files direct file system calls go through, by device number */
+const kernel_files = { char: new Map<number, OpenDeviceFile>(), block: new Map<number, OpenDeviceFile>() };
+
+/**
+ * Release the files the kernel has open on a range of device numbers.
+ * @internal
+ */
+export function release_kernel_files(type: keyof typeof kernel_files, devt: DevT, count: number = 1): void {
+	const files = kernel_files[type];
+	const first = toDev(devt);
+
+	for (const [dev, file] of files) {
+		if (dev < first || dev >= first + count) continue;
+		files.delete(dev);
+		void file.release();
+	}
+}
 
 /**
  * The devtmpfs nodes are created in, like Linux's `mnt`.
@@ -165,62 +214,83 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 	}
 
 	/**
-	 * The driver handling the node at `path`, if it is a device node.
-	 * @param inode The node's inode, for callers that already have an authoritative one
+	 * Make a file for the node at `path`, if it is a device node. The file still has to be opened.
 	 * @throws ENXIO when nothing has claimed the node's device number
+	 * @internal
 	 */
-	public _device(path: string, inode: InodeLike = this.statSync(path)): DeviceFileWithOps | undefined {
+	public _open_device(path: string, inode: InodeLike, flags?: number): OpenDeviceFile | undefined {
 		if (!isCharacterDevice(inode) && !isBlockDevice(inode)) return;
 
 		const devt = fromDev(inode.rdev);
 
-		const dev = isCharacterDevice(inode) ? char_dev.lookup(devt) : block_dev.lookup(devt);
-		if (!dev) throw withErrno('ENXIO');
+		const device = isCharacterDevice(inode) ? char_dev.lookup(devt) : block_dev.lookup(devt);
+		if (!device) throw withErrno('ENXIO');
 
-		return { path, inode, devt, ops: dev.ops };
+		return new OpenDeviceFile(device.ops, path, inode, devt, flags);
+	}
+
+	/**
+	 * The file the kernel has open on the node at `path`, if it is a device node.
+	 * This opens it when it isn't, which can still be going on when this returns.
+	 */
+	protected kernel_file(path: string, inode: InodeLike = this.statSync(path)): OpenDeviceFile | undefined {
+		const files = kernel_files[isBlockDevice(inode) ? 'block' : 'char'];
+
+		const existing = isBlockDevice(inode) || isCharacterDevice(inode) ? files.get(inode.rdev) : undefined;
+		if (existing) {
+			existing.inode = inode;
+			return existing;
+		}
+
+		const file = this._open_device(path, inode);
+		if (!file) return;
+
+		// Nothing is kept when this throws, so the next use tries again
+		const opening = file.open();
+		files.set(inode.rdev, file);
+
+		opening?.catch(error => {
+			if (files.get(inode.rdev) === file) files.delete(inode.rdev);
+			warn(`${path}: failed to open: ${String(error)}`);
+		});
+
+		return file;
+	}
+
+	/** The file an ioctl is for, which is the descriptor's own when there is one */
+	protected ioctl_file(context: IoctlContext): OpenDeviceFile | undefined {
+		return context.file instanceof DeviceHandle ? context.file.file : this.kernel_file(context.path, context.inode);
 	}
 
 	public readSync(path: string, buffer: Uint8Array, start: number, end: number): number {
-		const file = this._device(path);
-		if (!file) return super.readSync(path, buffer, start, end);
-
-		if (!file.ops.read) throw withErrno('EINVAL');
-		return file.ops.read(file, buffer, start, end) ?? end - start;
+		const file = this.kernel_file(path);
+		return file ? file.readSync(buffer, start, end) : super.readSync(path, buffer, start, end);
 	}
 
 	public async read(path: string, buffer: Uint8Array, start: number, end: number): Promise<number> {
-		const file = this._device(path);
-		if (!file) return await super.read(path, buffer, start, end);
-
-		if (!file.ops.read) throw withErrno('EINVAL');
-		return file.ops.read(file, buffer, start, end) ?? end - start;
+		const file = this.kernel_file(path);
+		return file ? await file.read(buffer, start, end) : await super.read(path, buffer, start, end);
 	}
 
 	public writeSync(path: string, buffer: Uint8Array, offset: number): number {
-		const file = this._device(path);
-		if (!file) return super.writeSync(path, buffer, offset);
-
-		if (!file.ops.write) throw withErrno('EINVAL');
-		return file.ops.write(file, buffer, offset) ?? buffer.byteLength;
+		const file = this.kernel_file(path);
+		return file ? file.writeSync(buffer, offset) : super.writeSync(path, buffer, offset);
 	}
 
 	public async write(path: string, buffer: Uint8Array, offset: number): Promise<number> {
-		const file = this._device(path);
-		if (!file) return await super.write(path, buffer, offset);
-
-		if (!file.ops.write) throw withErrno('EINVAL');
-		return file.ops.write(file, buffer, offset) ?? buffer.byteLength;
+		const file = this.kernel_file(path);
+		return file ? await file.write(buffer, offset) : await super.write(path, buffer, offset);
 	}
 
 	public ioctlSync(context: IoctlContext, command: number, ...args: unknown[]): unknown {
-		const file = this._device(context.path, context.inode);
-		const op = file?.ops.ioctl?.[command];
-		return op ? op(context, file, ...args) : super.ioctlSync(context, command, ...args);
+		const file = this.ioctl_file(context);
+		const op = file?.find_ioctl(command);
+		return file && op ? file.ioctlSync(op, context, command, args) : super.ioctlSync(context, command, ...args);
 	}
 
 	public async ioctl(context: IoctlContext, command: number, ...args: unknown[]): Promise<unknown> {
-		const file = this._device(context.path, context.inode);
-		const op = file?.ops.ioctl?.[command];
-		return op ? await op(context, file, ...args) : await super.ioctl(context, command, ...args);
+		const file = this.ioctl_file(context);
+		const op = file?.find_ioctl(command);
+		return file && op ? await file.ioctl(op, context, command, args) : await super.ioctl(context, command, ...args);
 	}
 }

@@ -2,12 +2,15 @@
 import type { FSContext } from '@zenfs/core';
 import { bindContext, boundContexts, defaultContext, fs } from '@zenfs/core';
 import { O_RDWR } from '@zenfs/core/constants';
-import { dupFD } from '@zenfs/core/vfs/file.js';
+import { dupFD, toFD } from '@zenfs/core/vfs/file.js';
 import { UV, withErrno } from 'kerium';
+import { warn } from 'kerium/log';
 import type { Capabilities } from './capability.js';
 import { copy_capabilities, initial_capabilities } from './capability.js';
 import { console_tty } from './drivers/tty/console.js';
 import type { TTY } from './drivers/tty/tty.js';
+import { DeviceHandle } from './fs/file.js';
+import { open_file } from './fs/open.js';
 import type { SignalHandler, SignalLike } from './signal.js';
 import { default_action, sig_kernel_only, Signal, signal_name, signal_of } from './signal.js';
 import type { Thread } from './thread.js';
@@ -140,9 +143,15 @@ export class Process {
 				this.context.descriptors.set(fd, handle.ref());
 			}
 		else {
-			const fd = fs.openSync.call(this.context, init.console ?? '/dev/console', O_RDWR);
+			const { handle, opening } = open_file(this.context, init.console ?? '/dev/console', { flag: O_RDWR });
+			const fd = toFD(handle, this.context);
 			dupFD(this.context, fd);
 			dupFD(this.context, fd);
+
+			opening?.catch(error => {
+				warn(`unable to open an initial console: ${String(error)}`);
+				for (const [fd, open] of [...this.context.descriptors]) if (open === handle) fs.closeSync.call(this.context, fd);
+			});
 		}
 
 		this.parent?.children.add(this);
@@ -257,17 +266,22 @@ export class Process {
 			}
 		}
 
-		for (const fd of [...this.context.descriptors.keys()]) {
+		const released: Promise<void>[] = [];
+
+		for (const [fd, handle] of [...this.context.descriptors]) {
 			try {
 				fs.closeSync.call(this.context, fd);
 			} catch {
 				// A descriptor that is already gone is not worth failing an exit over
 			}
+			if (handle instanceof DeviceHandle && handle.released) released.push(handle.released);
 		}
 
 		if (this.tty?.foreground === this) this.tty.foreground = this.parent;
 
-		this._exited.resolve(code);
+		// Whoever waits for the process can count on its files being released, i.e. `exit_files` before `exit_notify`
+		if (released.length) void Promise.all(released).then(() => this._exited.resolve(code));
+		else this._exited.resolve(code);
 
 		// With no parent left to wait for it, there is nothing to keep the zombie around for
 		if (!this.parent) this.reap();

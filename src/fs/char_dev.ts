@@ -4,6 +4,7 @@ import type { DevT } from '../device.js';
 import { format_dev_t, minorMask } from '../device.js';
 import type { Module } from '../module.js';
 import type { FileOperations } from './devtmpfs.js';
+import { release_kernel_files } from './devtmpfs.js';
 
 export const charDevMajorMax = 512;
 
@@ -169,6 +170,8 @@ export class CharDevice {
 			if (i != -1) ranges.splice(i, 1);
 			if (!ranges.length) dev_map.delete(this.devt.major);
 		}
+
+		release_kernel_files('char', this.devt, this.count);
 
 		delete this.devt;
 		this.count = 0;

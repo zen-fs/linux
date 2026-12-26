@@ -109,11 +109,11 @@ export function unregister(major: number, devName: string): void {
  * always relative to the whole disk, since partitions are remapped before they get here.
  */
 export interface BlockDeviceOperations {
-	open?: (file: DeviceFile) => void;
-	release?: (file: DeviceFile) => void;
-	read?: (file: DeviceFile, buffer: Uint8Array, start: number, end: number) => void;
-	write?: (file: DeviceFile, buffer: Uint8Array, offset: number) => void;
-	sync?: (file: DeviceFile) => void;
+	open?: (file: DeviceFile) => void | Promise<void>;
+	release?: (file: DeviceFile) => void | Promise<void>;
+	read?: (file: DeviceFile, buffer: Uint8Array, start: number, end: number, nowait: boolean) => void | Promise<void>;
+	write?: (file: DeviceFile, buffer: Uint8Array, offset: number, nowait: boolean) => void | Promise<void>;
+	sync?: (file: DeviceFile, nowait: boolean) => void | Promise<void>;
 	dev_node?: (disk: GenDisk) => DevNode | undefined;
 	ioctl?: Record<number, DeviceIoctl>;
 }
@@ -225,9 +225,9 @@ export class BlockDevice {
 		return {
 			open: file => this.disk.ops.open?.(file),
 			release: file => this.disk.ops.release?.(file),
-			sync: file => this.disk.ops.sync?.(file),
+			sync: (file, nowait) => this.disk.ops.sync?.(file, nowait),
 
-			read: (file, buffer, start, end) => {
+			read: (file, buffer, start, end, nowait) => {
 				const { read } = this.disk.ops;
 				if (!read) throw withErrno('EINVAL');
 
@@ -235,12 +235,14 @@ export class BlockDevice {
 				const limit = this.nr_sectors * sectorSize;
 
 				// Past the end of the device, so there is nothing to read
-				if (start >= limit) return;
+				if (start >= limit) return 0;
 
-				read(file, buffer, base + start, base + Math.min(end, limit));
+				const stop = Math.min(end, limit);
+				const reading = read(file, buffer, base + start, base + stop, nowait);
+				return reading instanceof Promise ? reading.then(() => stop - start) : stop - start;
 			},
 
-			write: (file, buffer, offset) => {
+			write: (file, buffer, offset, nowait) => {
 				const { write } = this.disk.ops;
 				if (!write) throw withErrno('EINVAL');
 				if (this.read_only) throw withErrno('EROFS');
@@ -251,7 +253,8 @@ export class BlockDevice {
 				// A write that runs off the end is cut short rather than spilling into the next partition
 				const data = buffer.subarray(0, limit - offset);
 
-				write(file, data, this.start * sectorSize + offset);
+				const writing = write(file, data, this.start * sectorSize + offset, nowait);
+				return writing instanceof Promise ? writing.then(() => data.byteLength) : data.byteLength;
 			},
 
 			ioctl: {

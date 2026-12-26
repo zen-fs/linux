@@ -27,9 +27,9 @@ export const console_driver = new TTYDriver({
 	lines: 2,
 	type: 'system',
 	ops: {
-		write(tty, data) {
+		write(tty, data, nowait) {
 			if (!console_tty) throw withErrno('ENXIO', 'There is no console');
-			console_tty.write_raw(data);
+			return console_tty.write_raw(data, nowait);
 		},
 		redirect: () => console_tty ?? undefined,
 		winsize: () => console_tty?.winsize,

@@ -185,13 +185,19 @@ function kernel_log(...message: string[]): void {
 	}
 
 	flush_kernel_log();
-	console_tty.write(encodeUTF8(text + '\n'));
+	write_console(text);
+}
+
+/** A console that fails to take a message can't be told about in another one */
+function write_console(text: string): void {
+	const writing = console_tty?.write(encodeUTF8(text + '\n'));
+	if (writing instanceof Promise) writing.catch(() => {});
 }
 
 /** Give a console everything logged before it existed, i.e. what `register_console` replays */
 function flush_kernel_log(): void {
 	if (!console_tty) return;
-	for (const line of pending.splice(0)) console_tty.write(encodeUTF8(line + '\n'));
+	for (const line of pending.splice(0)) write_console(line);
 }
 
 export async function init(options: InitOptions = {}): Promise<Process> {

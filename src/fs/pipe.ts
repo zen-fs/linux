@@ -2,13 +2,13 @@
 import type { FSContext, InodeLike } from '@zenfs/core';
 import { InMemoryStore, StoreFS } from '@zenfs/core';
 import { O_RDONLY, O_WRONLY, S_IFIFO } from '@zenfs/core/constants';
-import { Handle, toFD } from '@zenfs/core/vfs/file';
+import { toFD } from '@zenfs/core/vfs/file';
 import { cacheOf } from '@zenfs/core/vfs/vcache';
 import { withErrno } from 'kerium';
-import { processes } from '../process.js';
 import { WaitQueue } from '../wait.js';
-import type { DeviceFile, DeviceFileWithOps, FileOperations } from './devtmpfs.js';
+import type { FileOperations } from './devtmpfs.js';
 import { EPOLLIN, EPOLLOUT } from './devtmpfs.js';
+import { DeviceHandle, OpenDeviceFile } from './file.js';
 
 /** How much a pipe holds before a write has to wait. Linux's default is sixteen pages. */
 export const pipeCapacity = 65536;
@@ -20,6 +20,9 @@ class Pipe {
 
 	/** Whatever is sleeping on the pipe, at either end */
 	public readonly wait = new WaitQueue();
+
+	/** Whether each end is still open, i.e. `readers` and `writers` */
+	public readonly open = { read: true, write: true };
 
 	public constructor(public readonly id: number) {}
 
@@ -57,12 +60,6 @@ class Pipe {
 	}
 }
 
-/** Which end of which pipe a file on {@link PipeFS} is */
-interface End {
-	pipe: Pipe;
-	write: boolean;
-}
-
 /** The read end of pipe 3 is `/3.r` and the write end `/3.w`, so the two ends are separate files */
 function path_of(id: number, write: boolean): string {
 	return `/${id}.${write ? 'w' : 'r'}`;
@@ -73,8 +70,6 @@ function path_of(id: number, write: boolean): string {
  * There is one, the way there is one `pipe_mnt`.
  */
 export class PipeFS extends StoreFS<InMemoryStore> {
-	protected readonly pipes = new Map<number, Pipe>();
-
 	protected next = 1;
 
 	public constructor() {
@@ -87,7 +82,6 @@ export class PipeFS extends StoreFS<InMemoryStore> {
 	/** Make a pipe and the two files that are its ends */
 	public create(): { pipe: Pipe; read: InodeLike; write: InodeLike } {
 		const pipe = new Pipe(this.next++);
-		this.pipes.set(pipe.id, pipe);
 
 		const mode = S_IFIFO | 0o600;
 		return {
@@ -96,85 +90,33 @@ export class PipeFS extends StoreFS<InMemoryStore> {
 			write: this.createFileSync(path_of(pipe.id, true), { mode, uid: 0, gid: 0 }),
 		};
 	}
-
-	/** @internal */
-	public _end(path: string): End | undefined {
-		const match = /^\/(\d+)\.([rw])$/.exec(path);
-		if (!match) return;
-
-		const pipe = this.pipes.get(Number(match[1]));
-		return pipe && { pipe, write: match[2] == 'w' };
-	}
-
-	/**
-	 * The operations for a pipe end, in the shape the syscalls already look for on a device node.
-	 * @internal
-	 */
-	public _device(path: string, inode: InodeLike = this.statSync(path)): DeviceFileWithOps | undefined {
-		const end = this._end(path);
-		if (!end) return;
-
-		return { path, inode, devt: { major: 0, minor: end.pipe.id }, ops: pipe_ops };
-	}
-
-	public override readSync(path: string, buffer: Uint8Array, start: number, end: number): number {
-		const file = this._device(path);
-		if (!file) return super.readSync(path, buffer, start, end);
-		return pipe_ops.read!(file, buffer, start, end) ?? 0;
-	}
-
-	public override writeSync(path: string, buffer: Uint8Array, offset: number): number {
-		const file = this._device(path);
-		if (!file) return super.writeSync(path, buffer, offset);
-		return pipe_ops.write!(file, buffer, offset) ?? buffer.byteLength;
-	}
 }
 
 export const pipefs = new PipeFS();
 
-/** How many descriptors anywhere still refer to one end of a pipe */
-function open_ends(path: string): number {
-	let count = 0;
-
-	for (const proc of processes.values()) {
-		for (const handle of proc.context.descriptors.values()) {
-			if (handle.fs === pipefs && handle.internalPath == path) count++;
-		}
-	}
-
-	return count;
+/** Close one end, letting whatever is sleeping at the other know */
+function release_end(pipe: Pipe, write: boolean): void {
+	pipe.open[write ? 'write' : 'read'] = false;
+	pipefs.unlinkSync(path_of(pipe.id, write));
+	pipe.wait.wake_up();
 }
 
-/** The other end of the pipe a path belongs to */
-function opposite(path: string): string {
-	return path.endsWith('.w') ? path.slice(0, -1) + 'r' : path.slice(0, -1) + 'w';
-}
+const read_ops: FileOperations<Pipe> = {
+	read: ({ private_data: pipe }, buffer, start, end) => pipe.take(buffer.subarray(0, end - start)),
+	poll: ({ private_data: pipe }) => (pipe.readable || !pipe.open.write ? EPOLLIN : 0),
+	poll_wait: ({ private_data: pipe }) => pipe.wait,
+	release: ({ private_data: pipe }) => release_end(pipe, false),
+};
 
-function end_of(file: DeviceFile): End {
-	const end = pipefs._end(file.path);
-	if (!end) throw withErrno('EBADF');
-	return end;
-}
-
-/**
- * What a pipe does, i.e. `pipefifo_fops`.
- */
-const pipe_ops: FileOperations = {
-	read(file, buffer, start, end) {
-		return end_of(file).pipe.take(buffer.subarray(start, end));
-	},
-	write(file, buffer) {
+const write_ops: FileOperations<Pipe> = {
+	write({ private_data: pipe }, buffer) {
 		// Nothing left to read it, so the write is pointless and Linux says so rather than buffering
-		if (!open_ends(opposite(file.path))) throw withErrno('EPIPE');
-		return end_of(file).pipe.put(buffer);
+		if (!pipe.open.read) throw withErrno('EPIPE');
+		return pipe.put(buffer);
 	},
-	poll(file) {
-		const { pipe, write } = end_of(file);
-
-		if (write) return pipe.writable || !open_ends(opposite(file.path)) ? EPOLLOUT : 0;
-		return pipe.readable || !open_ends(opposite(file.path)) ? EPOLLIN : 0;
-	},
-	poll_wait: file => end_of(file).pipe.wait,
+	poll: ({ private_data: pipe }) => (pipe.writable || !pipe.open.read ? EPOLLOUT : 0),
+	poll_wait: ({ private_data: pipe }) => pipe.wait,
+	release: ({ private_data: pipe }) => release_end(pipe, true),
 };
 
 /**
@@ -185,10 +127,16 @@ const pipe_ops: FileOperations = {
 export function create_pipe($: FSContext, flags: number = 0): [read: number, write: number] {
 	const { pipe, read, write } = pipefs.create();
 
-	const name = `pipe:[${pipe.id}]`;
+	function open_end(ops: FileOperations<Pipe>, inode: InodeLike, is_write: boolean): number {
+		const path = path_of(pipe.id, is_write);
+		const flag = (is_write ? O_WRONLY : O_RDONLY) | flags;
 
-	return [
-		toFD(new Handle($, name, path_of(pipe.id, false), O_RDONLY | flags, cacheOf(pipefs).ref(path_of(pipe.id, false), read)), $),
-		toFD(new Handle($, name, path_of(pipe.id, true), O_WRONLY | flags, cacheOf(pipefs).ref(path_of(pipe.id, true), write)), $),
-	];
+		const file = new OpenDeviceFile(ops, path, inode, { major: 0, minor: pipe.id }, flag);
+		file.private_data = pipe;
+		void file.open();
+
+		return toFD(new DeviceHandle($, `pipe:[${pipe.id}]`, path, flag, cacheOf(pipefs).ref(path, inode), file), $);
+	}
+
+	return [open_end(read_ops, read, false), open_end(write_ops, write, true)];
 }

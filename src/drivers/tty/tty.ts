@@ -7,7 +7,7 @@ import { encodeUTF8 } from 'utilium';
 import { Device, type DevNode } from '../../device.js';
 import * as char_dev from '../../fs/char_dev.js';
 import { CharDevice } from '../../fs/char_dev.js';
-import type { DeviceFile, FileOperations } from '../../fs/devtmpfs.js';
+import type { DeviceFile, DeviceIoctlContext, FileOperations } from '../../fs/devtmpfs.js';
 import { EPOLLIN, EPOLLOUT } from '../../fs/devtmpfs.js';
 import type { Module } from '../../module.js';
 import type { Process } from '../../process.js';
@@ -34,18 +34,21 @@ export const tty_class = new Class('tty', { dev_node: (): DevNode => ({ mode: 0o
  * worked out from the device file, redirect and all, so a driver never sees a minor.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type TTYIoctl = (context: IoctlContext, tty: TTY, ...args: any[]) => any;
+export type TTYIoctl = (context: DeviceIoctlContext, tty: TTY, ...args: any[]) => any;
 
 /**
  * What a tty driver has to do to move bytes, i.e. `struct tty_operations`.
+ * `nowait` means the same as it does for {@link FileOperations}.
  */
 export interface TTYOperations {
 	/** Send bytes to the terminal. They have already been through output processing. */
-	write(tty: TTY, data: Uint8Array): void;
-	open?(tty: TTY): void;
-	close?(tty: TTY): void;
-	/** Called after the line settings change, e.g. when something turns off echo */
-	set_termios?(tty: TTY, old: Termios): void;
+	write(tty: TTY, data: Uint8Array, nowait: boolean): void | Promise<void>;
+	/** Called every time the terminal is opened. `tty.count` is 1 for the first. */
+	open?(tty: TTY): void | Promise<void>;
+	/** Called for every `open` that worked. `tty.count` is 0 for the last. */
+	close?(tty: TTY): void | Promise<void>;
+	/** Called after the line settings change, e.g. when something turns off echo. They are changed back if this fails. */
+	set_termios?(tty: TTY, old: Termios, nowait: boolean): void | Promise<void>;
 	winsize?(tty: TTY): WinSize | undefined;
 	/**
 	 * The terminal this one's output ends up on, which is only interesting for a tty that
@@ -148,14 +151,46 @@ export class TTY {
 		this.ldisc.receive(typeof data == 'string' ? encodeUTF8(data) : data);
 	}
 
+	/** How many open files refer to the terminal, i.e. `tty->count` */
+	public count: number = 0;
+
+	/** Set while the driver is closing the terminal, which has to finish before it can be opened again */
+	protected closing?: Promise<void>;
+
 	/** Start using the terminal, i.e. the `open` half of `tty_operations` */
-	public open(): void {
-		this.driver.ops.open?.(this);
+	public open(): void | Promise<void> {
+		if (this.closing) return this.closing.then(() => this.open());
+
+		this.count++;
+
+		try {
+			const opening = this.driver.ops.open?.(this);
+			if (!(opening instanceof Promise)) return;
+
+			return opening.catch(error => {
+				this.count--;
+				throw error;
+			});
+		} catch (error) {
+			this.count--;
+			throw error;
+		}
 	}
 
 	/** Stop using the terminal */
-	public close(): void {
-		this.driver.ops.close?.(this);
+	public close(): void | Promise<void> {
+		this.count--;
+
+		const closing = this.driver.ops.close?.(this);
+		if (!(closing instanceof Promise)) return;
+
+		const settled = closing
+			.catch(() => {})
+			.then(() => {
+				if (this.closing === settled) this.closing = undefined;
+			});
+		this.closing = settled;
+		return closing;
 	}
 
 	/**
@@ -169,20 +204,32 @@ export class TTY {
 	}
 
 	/** Send bytes to the terminal, after output processing */
-	public write(data: Uint8Array): void {
-		this.driver.ops.write(this, this.ldisc.process_output(data));
+	public write(data: Uint8Array, nowait: boolean = false): void | Promise<void> {
+		return this.driver.ops.write(this, this.ldisc.process_output(data), nowait);
 	}
 
 	/** Send bytes to the terminal without output processing, e.g. for echoing */
-	public write_raw(data: Uint8Array): void {
-		this.driver.ops.write(this, data);
+	public write_raw(data: Uint8Array, nowait: boolean = false): void | Promise<void> {
+		return this.driver.ops.write(this, data, nowait);
 	}
 
 	/** Change the line settings, i.e. `TCSETS` */
-	public set_termios(termios: Partial<Termios>): void {
+	public set_termios(termios: Partial<Termios>, nowait: boolean = false): void | Promise<void> {
 		const old = this.termios;
-		this.termios = { ...old, ...termios };
-		this.driver.ops.set_termios?.(this, old);
+		const changed = { ...old, ...termios };
+		this.termios = changed;
+
+		const restore = (error: unknown): never => {
+			if (this.termios === changed) this.termios = old;
+			throw error;
+		};
+
+		try {
+			const setting = this.driver.ops.set_termios?.(this, old, nowait);
+			if (setting instanceof Promise) return setting.catch(restore);
+		} catch (error) {
+			restore(error);
+		}
 	}
 
 	/** The attributes the tty's device gets in sysfs */
@@ -258,11 +305,12 @@ export const tty_ioctls: Record<number, TTYIoctl> = {
 	// A copy, so changing the settings has to go through `set_termios` and the driver hears about it
 	[TtyIoctl.GetTermios]: ($, tty): Termios => ({ ...tty.termios, cc: [...tty.termios.cc] }),
 	// Writes go straight to the terminal, so there is never any output to drain
-	[TtyIoctl.SetTermios]: ($, tty, termios: Partial<Termios>): void => tty.set_termios(termios),
-	[TtyIoctl.SetTermiosDrain]: ($, tty, termios: Partial<Termios>): void => tty.set_termios(termios),
-	[TtyIoctl.SetTermiosFlush]: ($, tty, termios: Partial<Termios>): void => {
+	[TtyIoctl.SetTermios]: ({ nowait }, tty, termios: Partial<Termios>) => tty.set_termios(termios, nowait),
+	[TtyIoctl.SetTermiosDrain]: ({ nowait }, tty, termios: Partial<Termios>) => tty.set_termios(termios, nowait),
+	[TtyIoctl.SetTermiosFlush]: ({ nowait }, tty, termios: Partial<Termios>) => {
+		const setting = tty.set_termios(termios, nowait);
 		tty.ldisc.flush();
-		tty.set_termios(termios);
+		return setting;
 	},
 	[TtyIoctl.Flush]: ($, tty, queue: number = tcflush.TCIFLUSH): void => {
 		// There is no output queue, so `TCOFLUSH` has nothing to throw away
@@ -358,11 +406,12 @@ export class TTYDriver {
 	}
 
 	/** What the character device layer sees. Reads drain the line discipline, writes go to the terminal. */
-	public readonly fops: FileOperations = {
-		open: file => this.tty_of(file).open(),
-		release: file => this.tty_of(file).close(),
+	public readonly fops: FileOperations<TTY> = {
+		// What a file refers to can change while it is open, but it has to close the terminal it opened
+		open: file => (file.private_data = this.tty_of(file)).open(),
+		release: file => file.private_data.close(),
 		read: (file, buffer, start, end) => this.tty_of(file).ldisc.read(buffer.subarray(0, Math.max(end - start, 0))),
-		write: (file, buffer) => this.tty_of(file).write(buffer),
+		write: (file, buffer, offset, nowait) => this.tty_of(file).write(buffer, nowait),
 		poll: file => (this.tty_of(file).readable ? EPOLLIN : 0) | EPOLLOUT,
 		poll_wait: file => this.tty_of(file).read_wait,
 		ioctl: {},

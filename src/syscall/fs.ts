@@ -3,9 +3,8 @@ import type { FSContext, InodeLike } from '@zenfs/core';
 import { fs } from '@zenfs/core';
 import { O_DIRECTORY, O_NONBLOCK } from '@zenfs/core/constants';
 import type { StatsFs } from '@zenfs/core/node/stats';
-import type { Handle } from '@zenfs/core/vfs/file';
 import { dupFD, fromFD, toFD } from '@zenfs/core/vfs/file';
-import { ioctlSync } from '@zenfs/core/vfs/ioctl';
+import { ioctl as ioctlAsync } from '@zenfs/core/vfs/ioctl';
 import * as vfs from '@zenfs/core/vfs/sync';
 import * as xattr from '@zenfs/core/vfs/xattr';
 import type { StatFsFields } from '@zenfs/linux/uapi/abi';
@@ -15,10 +14,12 @@ import { _IOC_SIZE, ioctl_layout, ioctl_size } from '@zenfs/linux/uapi/ioctl';
 import { withErrno } from 'kerium';
 import { encodeUTF8 } from 'utilium';
 import { Cap, require_capable } from '../capability.js';
-import type { DeviceFileWithOps } from '../fs/devtmpfs.js';
-import { DevTmpFS, EPOLLIN, EPOLLOUT } from '../fs/devtmpfs.js';
+import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../fs/devtmpfs.js';
+import type { OpenDeviceFile } from '../fs/file.js';
+import { DeviceHandle } from '../fs/file.js';
 import { KernelFS } from '../fs/kernfs.js';
-import { create_pipe, PipeFS } from '../fs/pipe.js';
+import { close_file, open_file } from '../fs/open.js';
+import { create_pipe } from '../fs/pipe.js';
 import type { Process } from '../process.js';
 import { processes } from '../process.js';
 import { wait_event, wait_event_any } from '../wait.js';
@@ -49,59 +50,87 @@ function give_stat(proc: Process, inode: InodeLike): number {
 	return thread_of(proc).filled(Stat.size);
 }
 
-define_syscall('open', (proc, path, flags, mode) => {
-	const handle = vfs.open(proc.context, path, { flag: flags, mode, allowDirectory: !!(flags & O_DIRECTORY) });
+/**
+ * Watch for the process being signaled, stopped, or given another program.
+ * After any of those nothing is waiting for the syscall that was running, and the region isn't its to fill.
+ */
+function watch_interrupts(proc: Process): () => boolean {
+	const { thread } = proc;
+	const interrupts = thread?.interrupts;
+	return () => proc.thread !== thread || thread?.interrupts !== interrupts;
+}
+
+define_syscall('open', async (proc, path, flags, mode) => {
+	const interrupted = watch_interrupts(proc);
+	const { handle, opening } = open_file(proc.context, path, { flag: flags, mode, allowDirectory: !!(flags & O_DIRECTORY) });
+
+	try {
+		await opening;
+		if (interrupted()) throw withErrno('EINTR');
+	} catch (error) {
+		handle.closeSync();
+		throw error;
+	}
+
 	return toFD(handle, proc.context);
 });
 
-define_syscall('close', (proc, fd) => fs.closeSync.call(proc.context, fd));
-
-function device_of(handle: Handle): DeviceFileWithOps | undefined {
-	const fs = handle.fs;
-	return fs instanceof DevTmpFS || fs instanceof PipeFS ? fs._device(handle.internalPath) : undefined;
-}
+define_syscall('close', (proc, fd) => close_file(proc.context, fd));
 
 /**
  * What a device is ready for, i.e. the mask `f_op->poll` gives back.
  * Anything without a `poll` is always ready, since a file always has an answer.
  */
-function poll(file: DeviceFileWithOps | undefined): number {
+function poll(file: OpenDeviceFile | undefined): number {
 	return file?.ops.poll?.(file) ?? EPOLLIN | EPOLLOUT;
+}
+
+/** Sleep until a device is ready for one of `events`, the way `n_tty_read` waits on `read_wait` */
+async function wait_ready(proc: Process, { file, flag }: DeviceHandle, events: number): Promise<void> {
+	await file.opening;
+
+	const queue = file.ops.poll_wait?.(file);
+	const ready = (): boolean => !!(poll(file) & (events | EPOLLERR | EPOLLHUP));
+
+	if (!queue || ready()) return;
+	if (flag & O_NONBLOCK) throw withErrno('EAGAIN');
+	await wait_event(queue, ready, proc);
 }
 
 define_syscall('read', async (proc, fd, count, position) => {
 	const handle = fromFD(proc.context, fd);
-	const device = device_of(handle);
-	const queue = device?.ops.poll_wait?.(device);
-
-	// A device with nothing to give sleeps until it has some, the way `n_tty_read` waits on `read_wait`
-	if (queue && !(poll(device) & EPOLLIN)) {
-		if (handle.flag & O_NONBLOCK) throw withErrno('EAGAIN');
-		await wait_event(queue, () => !!(poll(device) & EPOLLIN), proc);
-	}
-
 	const { region } = thread_of(proc);
-	const into = region.subarray(0, Math.min(count, region.byteLength));
+	const length = Math.min(count, region.byteLength);
+	const start = position < 0 ? undefined : position;
 
-	const length = handle.readSync(into, 0, into.byteLength, position < 0 ? undefined : position);
+	if (!(handle instanceof DeviceHandle)) return thread_of(proc).filled(handle.readSync(region, 0, length, start));
 
-	return thread_of(proc).filled(length);
+	handle.assert_readable();
+	const interrupted = watch_interrupts(proc);
+	await wait_ready(proc, handle, EPOLLIN);
+
+	// The region is shared memory, which most web APIs refuse to fill
+	const buffer = new Uint8Array(length);
+	const got = await handle.read(buffer, 0, length, start);
+	if (interrupted()) throw withErrno('EINTR');
+
+	return thread_of(proc).put(buffer.subarray(0, got));
 });
 
 define_syscall('write', async (proc, fd, data, position) => {
 	const handle = fromFD(proc.context, fd);
-	const device = device_of(handle);
-	const queue = device?.ops.poll_wait?.(device);
+	const start = position < 0 ? undefined : position;
 
-	if (queue && !(poll(device) & EPOLLOUT)) {
-		if (handle.flag & O_NONBLOCK) throw withErrno('EAGAIN');
-		await wait_event(queue, () => !!(poll(device) & EPOLLOUT), proc);
+	if (handle instanceof DeviceHandle) {
+		handle.assert_writable();
+		await wait_ready(proc, handle, EPOLLOUT);
+		return await handle.write(data, 0, data.byteLength, start);
 	}
 
 	// Storing to an attribute can take as long as it wants
-	if (handle.fs instanceof KernelFS) return await handle.write(data, 0, data.byteLength, position < 0 ? undefined : position);
+	if (handle.fs instanceof KernelFS) return await handle.write(data, 0, data.byteLength, start);
 
-	return handle.writeSync(data, 0, data.byteLength, position < 0 ? undefined : position);
+	return handle.writeSync(data, 0, data.byteLength, start);
 });
 
 define_syscall('lseek', (proc, fd, offset, whence) => {
@@ -126,16 +155,23 @@ define_syscall('lseek', (proc, fd, offset, whence) => {
 });
 
 define_syscall('ftruncate', (proc, fd, length) => fromFD(proc.context, fd).truncateSync(length));
-define_syscall('fsync', (proc, fd) => fromFD(proc.context, fd).syncSync());
-define_syscall('fdatasync', (proc, fd) => fromFD(proc.context, fd).datasyncSync());
+
+function fsync(proc: Process, fd: number): void | Promise<void> {
+	const handle = fromFD(proc.context, fd);
+	return handle instanceof DeviceHandle ? handle.fsync() : handle.syncSync();
+}
+
+define_syscall('fsync', fsync);
+define_syscall('fdatasync', fsync);
 define_syscall('dup', (proc, fd) => dupFD(proc.context, fd));
 
-define_syscall('dup2', (proc, oldfd, newfd) => {
+define_syscall('dup2', async (proc, oldfd, newfd) => {
 	if (oldfd == newfd) return newfd;
 
 	const handle = fromFD(proc.context, oldfd);
-	if (proc.context.descriptors.has(newfd)) fs.closeSync.call(proc.context, newfd);
+	const closing = proc.context.descriptors.has(newfd) ? close_file(proc.context, newfd) : undefined;
 	proc.context.descriptors.set(newfd, handle.ref());
+	await closing;
 	return newfd;
 });
 
@@ -148,11 +184,14 @@ function ioctl_argument(request: Ioctl, argument: IoctlLayout['argument'], arg: 
 	return target;
 }
 
-define_syscall('ioctl', (proc, fd, request, arg) => {
+define_syscall('ioctl', async (proc, fd, request, arg) => {
+	const interrupted = watch_interrupts(proc);
 	const { argument, answer, returns } = ioctl_layout(request) ?? {};
 
-	const ioctl = ioctlSync as unknown as (this: FSContext, fd: number, command: number, ...args: unknown[]) => unknown;
-	const value = ioctl.call(proc.context, fd, request, ioctl_argument(request, argument, arg));
+	const ioctl = ioctlAsync as unknown as (this: FSContext, fd: number, command: number, ...args: unknown[]) => Promise<unknown>;
+	const value = await ioctl.call(proc.context, fd, request, ioctl_argument(request, argument, arg));
+
+	if (interrupted()) throw withErrno('EINTR');
 
 	if (answer) {
 		const into = thread_of(proc).region.subarray(0, ioctl_size(request, answer));
@@ -173,16 +212,20 @@ define_syscall('ioctl', (proc, fd, request, arg) => {
 const POLLNVAL = 0x20;
 
 define_syscall('poll', async (proc, fds, timeout) => {
-	const entries = fds.map(({ fd, events }) => {
-		try {
-			const device = device_of(fromFD(proc.context, fd));
-			return { events, device, queue: device?.ops.poll_wait?.(device) };
-		} catch {
-			return { events, invalid: true };
-		}
-	});
+	const entries = await Promise.all(
+		fds.map(async ({ fd, events }) => {
+			try {
+				const handle = fromFD(proc.context, fd);
+				const file = handle instanceof DeviceHandle ? handle.file : undefined;
+				await file?.opening;
+				return { events: events | EPOLLERR | EPOLLHUP, file, queue: file?.ops.poll_wait?.(file) };
+			} catch {
+				return { events, invalid: true };
+			}
+		})
+	);
 
-	const masks = (): number[] => entries.map(e => ('invalid' in e ? POLLNVAL : poll(e.device) & e.events));
+	const masks = (): number[] => entries.map(e => ('invalid' in e ? POLLNVAL : poll(e.file) & e.events));
 
 	const ready = (): number => masks().filter(Boolean).length;
 
