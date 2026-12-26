@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import type { FSContext } from '@zenfs/core';
+import { O_RDONLY, O_WRONLY } from '@zenfs/core/constants';
+import type { Handle } from '@zenfs/core/vfs/file';
+import type { VNode } from '@zenfs/core/vfs/vnode';
+import type { FlockFields } from '@zenfs/linux/uapi/abi';
+import { LockType, Whence } from '@zenfs/linux/uapi/abi';
+import { withErrno } from 'kerium';
+import type { Process } from '../process.js';
+import { wait_event, WaitQueue } from '../wait.js';
+
+/** `O_ACCMODE` */
+const accessMode = 3;
+
+/** A lock on a range of a file, i.e. `struct file_lock` */
+interface FileLock {
+	/** Every process has a context of its own, like it has a `files_struct` */
+	readonly owner: FSContext;
+	readonly type: LockType;
+	readonly start: number;
+	/** Not part of the range. Infinite for a lock that goes on past the end of the file. */
+	readonly end: number;
+}
+
+/** The locks on a file, i.e. `struct file_lock_context` */
+interface FileLocks {
+	held: FileLock[];
+	/** Woken when something is unlocked */
+	readonly released: WaitQueue;
+}
+
+const locked_files = new WeakMap<VNode, FileLocks>();
+
+/** What each process that is asleep wants, i.e. `blocked_hash` */
+const blocked = new Map<FSContext, { readonly lock: FileLock; readonly locks: FileLocks }>();
+
+function locks_of(vnode: VNode): FileLocks {
+	const existing = locked_files.get(vnode);
+	if (existing) return existing;
+	const locks: FileLocks = { held: [], released: new WaitQueue() };
+	locked_files.set(vnode, locks);
+	return locks;
+}
+
+function range_base(handle: Handle, whence: Whence): number {
+	switch (whence) {
+		case Whence.Set:
+			return 0;
+		case Whence.Cur:
+			return handle.position;
+		case Whence.End:
+			return handle.inode.size;
+		default:
+			throw withErrno('EINVAL');
+	}
+}
+
+/** Work out what a program asked for, i.e. `flock_to_posix_lock` */
+function read_lock(proc: Process, handle: Handle, { type, whence, start: offset, length }: FlockFields): FileLock {
+	const from = range_base(handle, whence) + offset;
+	const start = length < 0 ? from + length : from;
+	if (from < 0 || start < 0) throw withErrno('EINVAL');
+	if (type != LockType.Read && type != LockType.Write && type != LockType.Unlock) throw withErrno('EINVAL');
+
+	return { owner: proc.context, type, start, end: length > 0 ? from + length : length < 0 ? from : Infinity };
+}
+
+/** Find a lock that is in the way of another, i.e. `posix_locks_conflict` */
+function find_conflict({ held }: FileLocks, wanted: FileLock): FileLock | undefined {
+	return held.find(
+		({ owner, type, start, end }) =>
+			owner !== wanted.owner && start < wanted.end && end > wanted.start && (type == LockType.Write || wanted.type == LockType.Write)
+	);
+}
+
+/** Whether waiting for a lock would be waiting for the process itself, i.e. `posix_locks_deadlock` */
+function would_deadlock(wanted: FileLock, conflict: FileLock): boolean {
+	const seen = new Set<FSContext>();
+	let { owner } = conflict;
+
+	while (!seen.has(owner)) {
+		seen.add(owner);
+		const waiting = blocked.get(owner);
+		const next = waiting && find_conflict(waiting.locks, waiting.lock);
+		if (!next) return false;
+		if (next.owner === wanted.owner) return true;
+		owner = next.owner;
+	}
+
+	return false;
+}
+
+/** Put a lock in place of what its owner has in the range, i.e. the end of `posix_lock_inode` */
+function apply_lock(locks: FileLocks, lock: FileLock): void {
+	const held: FileLock[] = [];
+	let { start, end } = lock;
+
+	for (const other of locks.held) {
+		const touches = other.start <= end && other.end >= start;
+		if (other.owner !== lock.owner || !touches) {
+			held.push(other);
+			continue;
+		}
+
+		if (other.type == lock.type) {
+			start = Math.min(start, other.start);
+			end = Math.max(end, other.end);
+			continue;
+		}
+
+		if (other.start < lock.start) held.push({ ...other, end: Math.min(other.end, lock.start) });
+		if (other.end > lock.end) held.push({ ...other, start: Math.max(other.start, lock.end) });
+	}
+
+	if (lock.type != LockType.Unlock) held.push({ ...lock, start, end });
+
+	locks.held = held.sort((first, second) => first.start - second.start);
+	locks.released.wake_up();
+}
+
+/** Find what is in the way of a lock, i.e. `F_GETLK` */
+export function get_lock(proc: Process, handle: Handle, wanted: FlockFields): FlockFields {
+	if (wanted.type == LockType.Unlock) throw withErrno('EINVAL');
+
+	const conflict = find_conflict(locks_of(handle.vnode), read_lock(proc, handle, wanted));
+	if (!conflict) return { ...wanted, type: LockType.Unlock };
+
+	const { owner, type, start, end } = conflict;
+	return { type, whence: Whence.Set, start, length: end == Infinity ? 0 : end - start, pid: owner.id };
+}
+
+/**
+ * Lock or unlock part of a file, i.e. `F_SETLK` and `F_SETLKW`.
+ * @param flags the `O_*` flags of the file
+ * @param wait whether to wait for locks that are in the way, instead of failing with EAGAIN
+ * @throws EDEADLK when waiting would never end
+ */
+export async function set_lock(proc: Process, fd: number, handle: Handle, flags: number, wanted: FlockFields, wait: boolean): Promise<void> {
+	const lock = read_lock(proc, handle, wanted);
+	const access = flags & accessMode;
+	if (lock.type == LockType.Read && access == O_WRONLY) throw withErrno('EBADF');
+	if (lock.type == LockType.Write && access == O_RDONLY) throw withErrno('EBADF');
+
+	const locks = locks_of(handle.vnode);
+
+	const acquired = (): boolean => {
+		if (proc.zombie) throw withErrno('EINTR');
+		if (proc.context.descriptors.get(fd) !== handle) throw withErrno('EBADF');
+
+		const conflict = lock.type == LockType.Unlock ? undefined : find_conflict(locks, lock);
+		if (!conflict) {
+			blocked.delete(proc.context);
+			apply_lock(locks, lock);
+			return true;
+		}
+
+		if (!wait) throw withErrno('EAGAIN');
+		if (would_deadlock(lock, conflict)) throw withErrno('EDEADLK');
+		blocked.set(proc.context, { lock, locks });
+		return false;
+	};
+
+	try {
+		await wait_event(locks.released, acquired, proc);
+	} finally {
+		blocked.delete(proc.context);
+	}
+}
+
+/** Let go of the locks a process has on a file. Closing any of its descriptors for the file does this, i.e. `locks_remove_posix`. */
+export function remove_locks(owner: FSContext, { vnode }: Handle): void {
+	const locks = locked_files.get(vnode);
+	if (!locks?.held.some(lock => lock.owner === owner)) return;
+	locks.held = locks.held.filter(lock => lock.owner !== owner);
+	locks.released.wake_up();
+}

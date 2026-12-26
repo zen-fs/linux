@@ -17,7 +17,7 @@ import { encodeUTF8 } from 'utilium';
 import { Cap, require_capable } from '../capability.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../fs/devtmpfs.js';
 import type { OpenDeviceFile } from '../fs/file.js';
-import { fcntl } from '../fs/fcntl.js';
+import { fcntl, fcntl_lock } from '../fs/fcntl.js';
 import { DeviceHandle } from '../fs/file.js';
 import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
@@ -242,7 +242,7 @@ function fsync(proc: Process, fd: number): void | Promise<void> {
 define_syscall('fsync', fsync);
 define_syscall('fdatasync', fsync);
 define_syscall('dup', (proc, fd) => fcntl(proc, fd, FcntlCommand.Duplicate, 0));
-define_syscall('fcntl', fcntl);
+define_syscall('fcntl', (proc, fd, command, arg) => (typeof arg == 'number' ? fcntl(proc, fd, command, arg) : fcntl_lock(proc, fd, command, arg)));
 
 define_syscall('dup2', async (proc, oldfd, newfd) => {
 	if (oldfd == newfd) return newfd;

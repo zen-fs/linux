@@ -10,6 +10,7 @@ import { copy_capabilities, initial_capabilities } from './capability.js';
 import { console_tty } from './drivers/tty/console.js';
 import type { TTY } from './drivers/tty/tty.js';
 import { DeviceHandle } from './fs/file.js';
+import { remove_locks } from './fs/locks.js';
 import { open_file } from './fs/open.js';
 import type { SignalHandler, SignalLike } from './signal.js';
 import { default_action, sig_kernel_only, Signal, signal_name, signal_of } from './signal.js';
@@ -279,6 +280,7 @@ export class Process {
 		const released: Promise<void>[] = [];
 
 		for (const [fd, handle] of [...this.context.descriptors]) {
+			remove_locks(this.context, handle);
 			try {
 				fs.closeSync.call(this.context, fd);
 			} catch {

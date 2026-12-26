@@ -6,8 +6,8 @@
  * turns these into `node:fs` lives above them.
  */
 import { decodeUTF8 } from 'utilium';
-import type { DirentFields, FcntlCommand, Termios, Whence } from './abi.js';
-import { Ioctl, read_dirents, Stat, StatFs, TermiosAbi, Winsize } from './abi.js';
+import type { DirentFields, FlockFields, Termios, Whence } from './abi.js';
+import { FcntlCommand, Ioctl, read_dirents, read_flock, Stat, StatFs, TermiosAbi, Winsize } from './abi.js';
 import { copyOut, returned, syscall, syscall_64 } from './base.js';
 import { ioctl_layout } from './ioctl.js';
 
@@ -66,6 +66,17 @@ export function dup2(oldfd: number, newfd: number): number {
 
 export function fcntl(fd: number, command: FcntlCommand, arg: number = 0): number {
 	return syscall('fcntl', fd, command, arg);
+}
+
+/** Find what is in the way of a lock @returns the lock that is, or one with a type of `Unlock` when nothing is */
+export function get_lock(fd: number, lock: FlockFields): FlockFields {
+	syscall('fcntl', fd, FcntlCommand.GetLock, lock);
+	return read_flock(returned);
+}
+
+/** Lock or unlock part of a file @param wait whether to wait for locks that are in the way */
+export function set_lock(fd: number, lock: FlockFields, wait: boolean = false): void {
+	syscall('fcntl', fd, wait ? FcntlCommand.SetLockWait : FcntlCommand.SetLock, lock);
 }
 
 /**

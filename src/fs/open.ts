@@ -6,6 +6,7 @@ import { fromFD } from '@zenfs/core/vfs/file';
 import * as vfs from '@zenfs/core/vfs/sync';
 import { DevTmpFS } from './devtmpfs.js';
 import { DeviceHandle } from './file.js';
+import { remove_locks } from './locks.js';
 
 export interface OpenedFile {
 	handle: Handle;
@@ -43,6 +44,7 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
  */
 export async function close_file($: FSContext, fd: number): Promise<void> {
 	const handle = fromFD($, fd);
+	remove_locks($, handle);
 	fs.closeSync.call($, fd);
 	if (handle instanceof DeviceHandle) await handle.released;
 }

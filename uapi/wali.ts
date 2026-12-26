@@ -2,7 +2,7 @@
 import { Errno } from 'kerium';
 import { struct, types as t } from 'memium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
-import { capabilityVersion, CapData, CapHeader, FcntlCommand } from './abi.js';
+import { capabilityVersion, CapData, CapHeader, FcntlCommand, Flock, read_flock } from './abi.js';
 import type { Syscalls } from './abi.js';
 import './asound.js';
 import './hidraw.js';
@@ -249,9 +249,18 @@ export const wali = {
 	SYS_dup: (fd: number) => sys('dup', fd),
 	SYS_dup2: (from: number, to: number) => sys('dup2', from, to),
 	SYS_fcntl: (fd: number, command: number, arg: number) => {
-		// There are no file locks, so nothing is ever in the way of one
-		if (command == FcntlCommand.GetLock || command == FcntlCommand.SetLock || command == FcntlCommand.SetLockWait) return 0n;
-		return sys('fcntl', fd, command, arg);
+		switch (command) {
+			case FcntlCommand.GetLock: {
+				const result = sys('fcntl', fd, command, read_flock(read_at(arg, Flock.size)));
+				if (result >= 0n) give(arg, Flock.size);
+				return result;
+			}
+			case FcntlCommand.SetLock:
+			case FcntlCommand.SetLockWait:
+				return sys('fcntl', fd, command, read_flock(read_at(arg, Flock.size)));
+			default:
+				return sys('fcntl', fd, command, arg);
+		}
 	},
 	SYS_ioctl: (fd: number, request: number, ptr: number) => {
 		// Wasm hands over an `i32`, so the numbers with the top bit set arrive negative

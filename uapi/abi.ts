@@ -661,6 +661,46 @@ export enum FcntlCommand {
 	DuplicateCloseOnExec = 1030,
 }
 
+/** What a lock allows, i.e. `F_RDLCK`, `F_WRLCK` and `F_UNLCK` */
+export enum LockType {
+	/** Others can lock it for reading too */
+	Read = 0,
+	Write = 1,
+	Unlock = 2,
+}
+
+/** `struct flock` */
+export class Flock extends struct('flock', {
+	type: t.int16,
+	whence: t.int16,
+	start: long,
+	length: long,
+	pid: t.int32,
+}) {}
+
+/** A lock on part of a file */
+export interface FlockFields {
+	type: LockType;
+	/** What `start` is relative to */
+	whence: Whence;
+	start: number;
+	/** 0 is everything from `start` on, and a negative one is what comes before it */
+	length: number;
+	/** The process that has the lock, which only `GetLock` gives */
+	pid: number;
+}
+
+export function flock_bytes(lock: FlockFields): Uint8Array {
+	const flock = new Flock(new ArrayBuffer(Flock.size));
+	Object.assign(flock, lock);
+	return new Uint8Array(flock.buffer);
+}
+
+export function read_flock(bytes: Uint8Array): FlockFields {
+	const { type, whence, start, length, pid } = new Flock(bytes.slice().buffer);
+	return { type, whence, start, length, pid };
+}
+
 /** The one descriptor flag there is */
 export const FD_CLOEXEC = 1;
 
@@ -684,7 +724,7 @@ export interface Syscalls {
 	fdatasync(fd: number): number;
 	dup(fd: number): number;
 	dup2(oldfd: number, newfd: number): number;
-	fcntl(fd: number, command: FcntlCommand, arg: number): number;
+	fcntl(fd: number, command: FcntlCommand, arg: number | FlockFields): number;
 	/** Leaves the answer in the region, for a command that has one. See `./ioctl.js` for what each takes and gives. */
 	ioctl(fd: number, request: number, arg: unknown): number;
 

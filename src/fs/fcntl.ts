@@ -7,7 +7,9 @@ import * as abi from '@zenfs/linux/uapi/abi';
 import { withErrno } from 'kerium';
 import { Cap, require_capable } from '../capability.js';
 import type { Process } from '../process.js';
+import { thread_of } from '../syscall/table.js';
 import { DeviceHandle } from './file.js';
+import { get_lock, set_lock } from './locks.js';
 
 /** The flags `F_SETFL` can change, i.e. `SETFL_MASK` */
 const changeable_flags = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME;
@@ -18,6 +20,26 @@ const open_flags = O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | abi.O_CLOEXEC;
 /** The `O_*` flags of an open file, i.e. `f_flags` */
 export function flags_of(handle: Handle): number {
 	return (handle instanceof DeviceHandle ? handle.file.flags : handle.flag) & ~open_flags;
+}
+
+/**
+ * The commands of `fcntl` that are about locks.
+ * `GetLock` leaves its answer in the region.
+ */
+export async function fcntl_lock(proc: Process, fd: number, command: abi.FcntlCommand, lock: abi.FlockFields): Promise<number> {
+	const handle = fromFD(proc.context, fd);
+
+	switch (command) {
+		case abi.FcntlCommand.GetLock:
+			thread_of(proc).put(abi.flock_bytes(get_lock(proc, handle, lock)));
+			return 0;
+		case abi.FcntlCommand.SetLock:
+		case abi.FcntlCommand.SetLockWait:
+			await set_lock(proc, fd, handle, flags_of(handle), lock, command == abi.FcntlCommand.SetLockWait);
+			return 0;
+		default:
+			throw withErrno('EINVAL');
+	}
 }
 
 /** Give a file another descriptor, which is the first free one from `lowest` on */
