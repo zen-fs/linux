@@ -30,6 +30,7 @@ export * from './drivers/base/platform.js';
 export * from './drivers/input/index.js';
 export * from './drivers/of/device_tree.js';
 export * from './drivers/char/mem.js';
+export * from './drivers/hid/index.js';
 export * from './drivers/iio/index.js';
 export * from './drivers/power/supply/index.js';
 export * from './drivers/tty/index.js';

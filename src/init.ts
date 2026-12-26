@@ -8,6 +8,7 @@ import { driver_init } from './drivers/base/init.js';
 import { char_dev_init } from './drivers/char/mem.js';
 import { evdev, gamepad, input_core, joydev } from './drivers/input/index.js';
 import { of_platform_populate } from './drivers/of/device_tree.js';
+import { hid, hid_generic, webhid } from './drivers/hid/index.js';
 import { industrialio, web_sensor } from './drivers/iio/index.js';
 import { web_battery } from './drivers/power/supply/index.js';
 import { console_tty } from './drivers/tty/console.js';
@@ -260,6 +261,9 @@ export async function init(options: InitOptions = {}): Promise<Process> {
 	await gamepad.init();
 	await usbcore.init();
 	await web_usb.init();
+	await hid.init();
+	await hid_generic.init();
+	await webhid.init();
 
 	await wait_for_device_probe();
 	flush_kernel_log();

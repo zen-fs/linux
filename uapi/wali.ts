@@ -4,6 +4,7 @@ import { decodeUTF8, encodeUTF8 } from 'utilium';
 import { capabilityVersion, CapData, CapHeader } from './abi.js';
 import type { Syscalls } from './abi.js';
 import './asound.js';
+import './hidraw.js';
 import { pending, returned, syscall_raw } from './base.js';
 import './input.js';
 import type { GuestMemory } from './ioctl.js';
