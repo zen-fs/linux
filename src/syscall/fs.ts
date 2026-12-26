@@ -51,17 +51,11 @@ import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
 import { close_file, linked_handle, open_file } from '../fs/open.js';
 import { create_pipe } from '../fs/pipe.js';
+import { get_anon_bdev } from '../fs/super.js';
 import { sock_from_file, sock_read, sock_write } from '../net/socket.js';
 import type { Process } from '../process.js';
 import { interruptible, wait_event, wait_event_any, watch_interrupts, watch_thread } from '../wait.js';
 import { define_syscall, thread_of } from './table.js';
-
-const anonymous_devices = new Map<string, number>();
-
-/** The number of the device a file system is on. None of them have a real one, so each gets the next that is free. */
-function get_anon_bdev({ uuid }: FileSystem): number {
-	return anonymous_devices.getOrInsertComputed(uuid, () => anonymous_devices.size + 1);
-}
 
 /** Leave a `struct stat` in the region, which is where `stat` and friends put their answer */
 function give_stat(proc: Process, fs: FileSystem, inode: InodeLike): number {

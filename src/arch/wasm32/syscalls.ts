@@ -745,6 +745,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_alarm: (proc, seconds) => Math.ceil(proc.setitimer(0, seconds * 1000, 0).value / 1000),
 
 	// The system
+	SYS_sysinfo: sysinfo,
 	SYS_uname: (proc, pointer) => fill(proc, pointer, 'uname'),
 	SYS_sethostname: (proc, pointer, length) => ksys(proc, 'sethostname', decodeUTF8(memory_of(proc).read(pointer, length))),
 	SYS_setdomainname: (proc, pointer, length) => ksys(proc, 'setdomainname', decodeUTF8(memory_of(proc).read(pointer, length))),

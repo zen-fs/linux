@@ -9,12 +9,14 @@ import { initConfig } from '../init.js';
 import { modules } from '../module.js';
 import { current, processes } from '../process.js';
 import { init_uts, set_domainname, set_hostname } from '../uts.js';
+import { memory_usage, uptime } from '../sysinfo.js';
 import * as block_dev from './block_dev.js';
 import { sectorSize } from './block_dev.js';
 import * as char_dev from './char_dev.js';
 import { flags_of } from './fcntl.js';
 import type { KFSContents } from './kernfs.js';
 import { KernelFS } from './kernfs.js';
+import { get_anon_bdev } from './super.js';
 
 /** A file in procfs. Unlike sysfs attributes, most of these are generated wholesale when read. */
 export interface ProcFile {
@@ -93,6 +95,36 @@ function show_mounts(ctx: FSContext): string {
 	}
 
 	return text;
+}
+
+/** Escape what separates the columns of a mount table, i.e. `mangle` */
+function mangle(text: string): string {
+	return text.replace(/[ \t\n\\]/g, char => '\\' + char.charCodeAt(0).toString(8).padStart(3, '0'));
+}
+
+/** `/proc/<pid>/mountinfo` */
+function show_mountinfo({ mounts }: FSContext): string {
+	const paths = [...mounts.keys()];
+	const id_of = (path: string): number => paths.indexOf(path) + 1;
+
+	let text = '';
+	for (const [path, fs] of mounts) {
+		const parent = paths
+			.filter(other => other != path && (other == '/' || path.startsWith(other + '/')))
+			.reduce((longest, other) => (other.length > longest.length ? other : longest), '');
+
+		const access = fs.attributes.has('no_write') ? 'ro' : 'rw';
+		const options = access + (fs.attributes.has('no_atime') ? ',noatime' : '');
+		text += `${id_of(path)} ${id_of(parent)} 0:${get_anon_bdev(fs)} / ${mangle(path)} ${options} - ${fs.name} ${mangle(fs.label || fs.name)} ${access}\n`;
+	}
+	return text;
+}
+
+/** `/proc/meminfo`, in KiB */
+function show_meminfo(): string {
+	const { total, free } = memory_usage();
+	const line = (name: string, size: number): string => `${name}:`.padEnd(16) + `${Math.floor(size / 1024)} kB\n`.padStart(12);
+	return line('MemTotal', total) + line('MemFree', free) + line('MemAvailable', free) + line('SwapTotal', 0) + line('SwapFree', 0);
 }
 
 /** `/proc/<pid>/fd`, a link per open descriptor */
@@ -182,6 +214,7 @@ class ContextDir extends ProcDir {
 			fdinfo: new FdInfoDir(ctx),
 			status: file(() => show_status(ctx)),
 			mounts: file(() => show_mounts(ctx)),
+			mountinfo: file(() => show_mountinfo(ctx)),
 			comm: file(() => (proc()?.comm || 'context') + '\n'),
 			cmdline: file(() => proc()?.argv.join('\0') ?? ''),
 			environ: file(() =>
@@ -248,11 +281,8 @@ function show_filesystems(ctx: FSContext): string {
 		.join('');
 }
 
-/** When procfs was first loaded, which is as close to a boot time as we have */
-const boot = performance.now();
-
 function show_uptime(): string {
-	const up = (performance.now() - boot) / 1000;
+	const up = uptime();
 	// The second number is idle time across every CPU. Nothing here does work, so all of it is idle.
 	return `${up.toFixed(2)} ${(up * (navigator.hardwareConcurrency || 1)).toFixed(2)}\n`;
 }
@@ -289,6 +319,7 @@ export const proc_root: ProcRoot = new ProcRoot({
 	cmdline: file(() => initConfig._saved + '\n'),
 	devices: file(show_devices),
 	filesystems: file(() => show_filesystems(self())),
+	meminfo: file(show_meminfo),
 	modules: file(show_modules),
 	mounts: file(() => show_mounts(self())),
 	partitions: file(show_partitions),
