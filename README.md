@@ -73,10 +73,13 @@ Memory can be mapped with `mmap`, but only anonymously, as a private copy of a f
 `fork`, `setjmp` and `longjmp` need the program to be built with Binaryen's [Asyncify](https://github.com/WebAssembly/binaryen/blob/main/src/passes/Asyncify.cpp), which can be done to one that is already compiled:
 
 ```sh
-wasm-opt program.wasm --asyncify --pass-arg=asyncify-imports@wali.SYS_fork,wali.setjmp,wali.sigsetjmp -o program
+wasm-opt program.wasm --asyncify --pass-arg=asyncify-imports@wali.SYS_fork,wali.SYS_clone,wali.SYS_clone3,wali.setjmp,wali.sigsetjmp -o program
 ```
 
-Without it `fork` fails with `ENOSYS`, `setjmp` always returns 0, and `longjmp` ends the program.
+`clone` and `clone3` make processes with their own copy of the memory, so they can't be used for threads.
+`CLONE_VM` is only allowed along with `CLONE_VFORK`, where the difference rarely matters.
+
+Without Asyncify `fork` fails with `ENOSYS`, `setjmp` always returns 0, and `longjmp` ends the program.
 If the program calls functions through pointers with the wrong type, like Bash does, add `--fpcast-emu` before `--asyncify`.
 
 Signal handlers run when a program returns from a syscall, so one that never makes any only notices signals that end it.

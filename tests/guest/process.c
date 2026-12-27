@@ -13,6 +13,10 @@ WALI(SYS_read) i64 read(int fd, void *data, int length);
 WALI(SYS_close) i64 close(int fd);
 WALI(SYS_pipe) i64 pipe(int *fds);
 WALI(SYS_fork) i64 fork(void);
+WALI(SYS_clone) i64 clone(unsigned flags, void *stack, int *parent_tid, int *child_tid, void *tls);
+WALI(SYS_clone3) i64 clone3(const void *args, int size);
+WALI(SYS_open) i64 open(const char *path, int flags, int mode);
+WALI(SYS_mkdir) i64 mkdir(const char *path, int mode);
 WALI(SYS_execve) i64 execve(const char *path, const char **argv, const char **envp);
 WALI(SYS_wait4) i64 wait4(int pid, int *status, int options, void *usage);
 WALI(SYS_kill) i64 kill(int pid, int signal);
@@ -228,6 +232,63 @@ static void test_stop(void) {
 	print("told", handled == SIGCHLD);
 }
 
+struct clone_args {
+	u64 flags, pidfd, child_tid, parent_tid, exit_signal, stack, stack_size, tls, set_tid, set_tid_size, cgroup;
+};
+enum { CLONE_VM = 0x100, CLONE_PIDFD = 0x1000, CLONE_VFORK = 0x4000, CLONE_THREAD = 0x10000 };
+enum { CLONE_PARENT_SETTID = 0x100000, CLONE_CHILD_SETTID = 0x1000000 };
+#define CLONE_INTO_CGROUP 0x200000000ull
+enum { __WALL = 0x40000000, WNOHANG = 1 };
+
+static void test_clone(void) {
+	int status, pid, ends[2];
+	static int parent_tid, child_tid, pidfd;
+	char byte = 0;
+
+	struct clone_args args = {CLONE_THREAD};
+	print("thread", clone3(&args, sizeof args));
+	print("small", clone3(&args, 32));
+
+	args = (struct clone_args){CLONE_PIDFD | CLONE_PARENT_SETTID | CLONE_CHILD_SETTID};
+	args.pidfd = (int)&pidfd, args.child_tid = (int)&child_tid, args.parent_tid = (int)&parent_tid, args.exit_signal = SIGCHLD;
+	pid = clone3(&args, sizeof args);
+	if (!pid) {
+		print("child has its id", child_tid == getpid());
+		exit_group(1);
+	}
+	wait4(pid, &status, 0, 0);
+	print("status", status);
+	print("parent has it too", parent_tid == pid && !child_tid);
+	print("descriptor", pidfd);
+
+	args = (struct clone_args){0};
+	pid = clone3(&args, 64);
+	if (!pid) exit_group(2);
+	print("not found", wait4(pid, &status, 0, 0));
+	print("found", wait4(pid, &status, __WALL, 0) == pid);
+
+	pipe(ends);
+	pid = clone(CLONE_VM | CLONE_VFORK | SIGCHLD, 0, 0, 0, 0);
+	if (!pid) {
+		write(ends[1], "x", 1);
+		exit_group(0);
+	}
+	print("waited", wait4(pid, &status, WNOHANG, 0) == pid);
+
+	mkdir("/cgroup/cloned", 0755);
+	args = (struct clone_args){CLONE_INTO_CGROUP};
+	args.exit_signal = SIGCHLD, args.cgroup = open("/cgroup/cloned", 0, 0);
+	pid = clone3(&args, sizeof args);
+	if (!pid) {
+		char path[64];
+		int length = read(open("/proc/self/cgroup", 0, 0), path, sizeof path);
+		write(1, path, length);
+		exit_group(0);
+	}
+	wait4(pid, &status, 0, 0);
+	print("done", status);
+}
+
 void _start(void) {
 	char name[16];
 	copy_argument(name, 1);
@@ -242,5 +303,6 @@ void _start(void) {
 		else test_stop();
 		break;
 	case 'j': test_jumps(); break;
+	case 'c': test_clone(); break;
 	}
 }

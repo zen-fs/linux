@@ -33,6 +33,7 @@ import {
 import { EpollEvent, EpollOp, TimerFlag } from '@zenfs/linux/uapi/event';
 import type { GuestMemory } from '@zenfs/linux/uapi/ioctl';
 import { gather_ioctl, scatter_ioctl } from '@zenfs/linux/uapi/ioctl';
+import { clone_args_sizes, CloneArgs, CloneFlag, exit_signal_mask, ExtendedCloneFlag } from '@zenfs/linux/uapi/sched';
 import type { ChildCode } from '@zenfs/linux/uapi/signal';
 import { SignalCode } from '@zenfs/linux/uapi/signal';
 import { read_received, Timeval } from '@zenfs/linux/uapi/socket';
@@ -50,7 +51,8 @@ import { pidfd_send_signal } from '../../fs/pidfs.js';
 import { timerfd_gettime, timerfd_settime } from '../../fs/timerfd.js';
 import type { ProcessMemory } from '../../mm/nommu.js';
 import { execve } from '../../fs/exec.js';
-import { fork } from '../../fork.js';
+import type { CloneOptions } from '../../fork.js';
+import { clone } from '../../fork.js';
 import type { Process } from '../../process.js';
 import { info_from, kill, processes, setpgid, setsid } from '../../process.js';
 import type { Limit } from '../../rlimit.js';
@@ -1254,9 +1256,67 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	},
 };
 
+interface CloneTargets {
+	/** Where the parent wants the id of the child */
+	parent_tid: number;
+	/** Where the parent wants the descriptor of the child */
+	pidfd: number;
+}
+
 /** Copy a process. This is given where the program is, since only its thread knows. */
-async function do_fork(proc: Process, state: ProgramState): Promise<number> {
-	return (await fork(proc, state)).pid;
+async function do_clone(proc: Process, state: ProgramState, options: CloneOptions, { parent_tid, pidfd }: CloneTargets): Promise<number> {
+	const flags = options.flags ?? 0;
+	const both = CloneFlag.ProcessDescriptor | CloneFlag.SetParentId;
+	if ((flags & both) == both && parent_tid == pidfd) throw withErrno('EINVAL');
+
+	const put = (pointer: number, value: number): void => memory_of(proc).write(pointer, new Uint8Array(new Int32Array([value]).buffer));
+	const { pid } = await clone(proc, state, {
+		...options,
+		created(child, descriptor) {
+			if (descriptor !== undefined) put(pidfd, descriptor);
+			if (flags & CloneFlag.SetParentId && parent_tid) put(parent_tid, child.pid);
+		},
+	});
+	return pid;
+}
+
+/** The arguments are in the order that x86-64 has them. There is no other stack to start on, since the copy has its own. */
+function sys_clone(proc: Process, state: ProgramState, flags: number, _stack: number, parent_tid: number, child_tid: number): Promise<number> {
+	const options = { flags: (flags & ~exit_signal_mask) >>> 0, exit_signal: flags & exit_signal_mask, child_tid };
+	return do_clone(proc, state, options, { parent_tid, pidfd: parent_tid });
+}
+
+/** Every flag of `clone3`, other than the ones it can't have because `clone` has a signal there */
+const clone3_flags = 0xffffff80 & ~CloneFlag.Detached;
+
+/** i.e. `copy_clone_args_from_user` and `clone3_args_valid` */
+function sys_clone3(proc: Process, state: ProgramState, pointer: number, size: number): Promise<number> {
+	const memory = memory_of(proc);
+	if (size > 4096) throw withErrno('E2BIG');
+	if (size < clone_args_sizes[0]) throw withErrno('EINVAL');
+
+	const given = memory.read(pointer, size);
+	if (given.subarray(CloneArgs.size).some(Boolean)) throw withErrno('E2BIG');
+	const bytes = new Uint8Array(CloneArgs.size);
+	bytes.set(given.subarray(0, CloneArgs.size));
+	const args = new CloneArgs(bytes.buffer, 0);
+
+	const flags = Number(args.flags & 0xffffffffn);
+	const extended = Number(args.flags >> 32n);
+	const exit_signal = Number(args.exit_signal);
+	const all_extended = Object.values(ExtendedCloneFlag).reduce<number>((all, flag) => (typeof flag == 'number' ? all | flag : all), 0);
+	const { IntoCgroup, ClearSignalHandlers } = ExtendedCloneFlag;
+
+	// Processes can't choose their id
+	if (args.set_tid || args.set_tid_size) throw withErrno('EINVAL');
+	if (exit_signal & ~exit_signal_mask || (flags & ~clone3_flags) >>> 0 || extended & ~all_extended) throw withErrno('EINVAL');
+	if (extended & IntoCgroup && (args.cgroup > 0x7fffffffn || size < clone_args_sizes[2])) throw withErrno('EINVAL');
+	if (flags & CloneFlag.SharedSignalHandlers && extended & ClearSignalHandlers) throw withErrno('EINVAL');
+	if (flags & (CloneFlag.Thread | CloneFlag.SameParent) && exit_signal) throw withErrno('EINVAL');
+	if (!args.stack != !args.stack_size) throw withErrno('EINVAL');
+
+	const options = { flags, extended, exit_signal, cgroup: Number(args.cgroup), child_tid: Number(args.child_tid) };
+	return do_clone(proc, state, options, { parent_tid: Number(args.parent_tid), pidfd: Number(args.pidfd) });
 }
 
 /** Offsets and lengths are `i64`s, which nothing here needs all of */
@@ -1269,7 +1329,9 @@ export const wasm32_syscalls: SyscallTable = new Map<string, SyscallHandler<neve
 	...Object.entries(handlers).map(
 		([name, handler]) => [name, (proc: Process, ...args: (number | bigint)[]) => handler(proc, ...args.map(narrow))] as const
 	),
-	['SYS_fork', do_fork],
+	['SYS_fork', async (proc: Process, state: ProgramState) => (await clone(proc, state)).pid],
+	['SYS_clone', sys_clone],
+	['SYS_clone3', sys_clone3],
 	/** Go back to what was blocked before a handler, i.e. `rt_sigreturn` */
 	['finish_signal', (proc: Process, mask: SignalSet) => proc.set_blocked(mask)],
 ]);

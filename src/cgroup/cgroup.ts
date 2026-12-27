@@ -7,6 +7,7 @@ import { basename, dirname } from '@zenfs/core/path';
 import { cacheOf } from '@zenfs/core/vfs/vcache';
 import { Mask } from '@zenfs/linux/uapi/inotify';
 import { withErrno } from 'kerium';
+import { fget_raw } from '../fs/file.js';
 import type { MountContext } from '../fs/filesystems.js';
 import { assert_options, register_filesystem } from '../fs/filesystems.js';
 import type { KFSContents, KFSFile, KFSLink } from '../fs/kernfs.js';
@@ -197,11 +198,15 @@ export class Cgroup {
 		return !this.ancestors().some(ancestor => ancestor !== this && !!ancestor.parent && ancestor.is_thread_root);
 	}
 
-	/** Move a process here, i.e. `cgroup_attach_task` */
-	public attach(proc: Process): void {
+	/** Check whether processes can be moved here, i.e. `cgroup_migrate_vet_dst` */
+	public assert_can_attach(): void {
 		if (!this.is_valid) throw withErrno('ENOTSUP');
 		if (this.enabled.size && !this.can_be_thread_root) throw withErrno('EBUSY');
+	}
 
+	/** Move a process here, i.e. `cgroup_attach_task` */
+	public attach(proc: Process): void {
+		this.assert_can_attach();
 		const { cgroup } = proc;
 		if (proc.zombie || cgroup === this) return;
 
@@ -290,6 +295,20 @@ export const cgroup_root = new Cgroup('');
 
 export const init_cgroup_namespace: CgroupNamespace = new CgroupNamespace(cgroup_root);
 
+/** Whether the running process can write to the `cgroup.procs` of a cgroup */
+function may_write_procs(cgroup: Cgroup): boolean {
+	const inode = cacheOf(cgroupfs).statSync((cgroup.parent ? cgroup.path : '') + '/cgroup.procs');
+	return !current || hasAccess(current.context, inode, W_OK);
+}
+
+/** Check whether the running process can move something from one cgroup to another, i.e. `cgroup_procs_write_permission` */
+function assert_may_move(source: Cgroup, target: Cgroup): void {
+	const common = target.ancestors().find(ancestor => source.has_ancestor(ancestor))!;
+	if (!may_write_procs(common)) throw withErrno('EACCES');
+	const boundary = delegated_namespace()?.root;
+	if (boundary && !(source.has_ancestor(boundary) && target.has_ancestor(boundary))) throw withErrno('ENOENT');
+}
+
 /** Move the process that was written to a file, i.e. `__cgroup_procs_write` */
 function write_procs(target: Cgroup, value: string, whole_process: boolean): void {
 	const pid = kstrtoint(value.trim());
@@ -297,14 +316,21 @@ function write_procs(target: Cgroup, value: string, whole_process: boolean): voi
 	const proc = pid ? processes.get(pid) : current;
 	if (!proc) throw withErrno('ESRCH');
 
-	const common = target.ancestors().find(ancestor => proc.cgroup.has_ancestor(ancestor))!;
-	const inode = cacheOf(cgroupfs).statSync((common.parent ? common.path : '') + '/cgroup.procs');
-	if (current && !hasAccess(current.context, inode, W_OK)) throw withErrno('EACCES');
-	const boundary = delegated_namespace()?.root;
-	if (boundary && !(proc.cgroup.has_ancestor(boundary) && target.has_ancestor(boundary))) throw withErrno('ENOENT');
+	assert_may_move(proc.cgroup, target);
 	// The threads of a process can't be in different cgroups
 	if (!whole_process && proc.cgroup !== target) throw withErrno('ENOTSUP');
 	target.attach(proc);
+}
+
+/** The cgroup of a descriptor that a process wants to start a child in, i.e. `cgroup_css_set_fork` */
+export function cgroup_for_child(proc: Process, fd: number): Cgroup {
+	const { fs, internalPath } = fget_raw(proc.context, fd);
+	if (fs.uuid != cgroupfs.uuid) throw withErrno('EBADF');
+	const target = cgroupfs.cgroup_at(internalPath);
+	if (!may_write_procs(target)) throw withErrno('EACCES');
+	assert_may_move(proc.cgroup, target);
+	target.assert_can_attach();
+	return target;
 }
 
 const show_procs = ({ live }: Cgroup): string => live.map(({ pid }) => pid + '\n').join('');
@@ -473,6 +499,14 @@ export class CgroupFS extends KernelFS<CgroupDir, KFSFile, KFSLink> {
 			node = node.lookup(part);
 		}
 		return node;
+	}
+
+	/** @throws ENODEV when the cgroup is gone, and EBADF when the path isn't a directory */
+	public cgroup_at(path: string): Cgroup {
+		const node = this.lookup(path);
+		if (!node) throw withErrno('ENODEV');
+		if (!this.is_dir(node)) throw withErrno('EBADF');
+		return node.cgroup;
 	}
 
 	protected is_dir(node: CgroupDir | KFSFile | KFSLink): node is CgroupDir {

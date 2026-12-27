@@ -39,6 +39,8 @@ export interface ProcessInit {
 	parent?: Process;
 	tty?: TTY | null;
 	context?: FSContext;
+	/** The cgroup to start in, instead of the one of the parent */
+	cgroup?: Cgroup;
 	/**
 	 * What to open the standard descriptors on when there is no parent to inherit them from.
 	 * @default '/dev/console'
@@ -69,8 +71,8 @@ export function comm_of(path: string): string {
 	return path.slice(path.lastIndexOf('/') + 1).slice(0, comm_size - 1);
 }
 
-/** `__WNOTHREAD`, `__WALL` and `__WCLONE`, which make no difference without threads */
-export const wait_clone_options = 0xe0000000;
+/** What says which children to wait for */
+export const wait_clone_options = WaitOption.NotOfThreads | WaitOption.All | WaitOption.Clones;
 
 /** Something that happened to a child */
 export interface ChildEvent {
@@ -250,12 +252,18 @@ export class Process {
 	/** Whether the process can be debugged, i.e. `SUID_DUMP_USER` */
 	public dumpable: boolean = true;
 
+	/** What to send to the parent when the process exits, or 0 for nothing */
+	public exit_signal: Signal | 0 = Signal.CHLD;
+
+	/** Whether nothing waits for the process, so it is gone as soon as it exits */
+	public autoreap: boolean = false;
+
 	/** What to send to the process when its parent exits */
 	public death_signal?: Signal;
 
 	/** @throws EAGAIN when its cgroup can't have any more */
 	public constructor(init: ProcessInit = {}) {
-		this.cgroup = init.parent?.cgroup ?? cgroup_root;
+		this.cgroup = init.cgroup ?? init.parent?.cgroup ?? cgroup_root;
 		this.cgroup.can_fork();
 		this.cgroup_namespace = init.parent?.cgroup_namespace ?? init_cgroup_namespace;
 		this.uts = init.parent?.uts ?? init_uts;
@@ -565,6 +573,7 @@ export class Process {
 
 			this.children.delete(child);
 			child.parent = reaper;
+			child.exit_signal = Signal.CHLD;
 			reaper.children.add(child);
 			if (child.dead) child.notify_parent();
 			else if (child.death_signal) child.kill(child.death_signal);
@@ -619,10 +628,11 @@ export class Process {
 		const { parent } = this;
 		if (!parent) return;
 
-		const unwanted = parent.ignored.has(Signal.CHLD) || !!((parent.actions.get(Signal.CHLD)?.flags ?? 0) & SignalActionFlag.NoChildWait);
-		const { killed_by } = this;
-		if (killed_by) parent.kill(Signal.CHLD, this.info(ChildCode.Killed, killed_by));
-		else parent.kill(Signal.CHLD, this.info(ChildCode.Exited, this.code! & 0xff));
+		const { exit_signal, killed_by } = this;
+		const ignored = parent.ignored.has(Signal.CHLD) || !!((parent.actions.get(Signal.CHLD)?.flags ?? 0) & SignalActionFlag.NoChildWait);
+		const unwanted = this.autoreap || (ignored && exit_signal == Signal.CHLD);
+		if (exit_signal)
+			parent.kill(exit_signal, killed_by ? this.info(ChildCode.Killed, killed_by) : this.info(ChildCode.Exited, this.code! & 0xff));
 		if (unwanted) this.reap();
 		parent.child_wait.wake_up();
 	}
@@ -650,8 +660,12 @@ export class Process {
 	public async wait_for_child(matches: (child: Process) => boolean, options: number): Promise<ChildEvent | undefined> {
 		let found: ChildEvent | undefined;
 
+		// i.e. `eligible_child`
+		const is_eligible = ({ exit_signal }: Process): boolean =>
+			!!(options & WaitOption.All) || (exit_signal != Signal.CHLD) == !!(options & WaitOption.Clones);
+
 		const find = (): boolean => {
-			const children = [...this.children].filter(matches);
+			const children = [...this.children].filter(child => is_eligible(child) && matches(child));
 			if (!children.length) throw withErrno('ECHILD');
 
 			for (const child of children) {

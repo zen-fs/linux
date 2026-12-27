@@ -89,7 +89,9 @@ let stack: CallStack | undefined;
 
 /** What takes the program off of its stack, if it can be */
 const suspending: Record<string, WebAssembly.ImportValue> = {
-	SYS_fork: () => stack?.fork() ?? -BigInt(Errno.ENOSYS),
+	SYS_fork: () => stack?.fork('SYS_fork') ?? -BigInt(Errno.ENOSYS),
+	SYS_clone: (...args: unknown[]) => stack?.fork('SYS_clone', args) ?? -BigInt(Errno.ENOSYS),
+	SYS_clone3: (...args: unknown[]) => stack?.fork('SYS_clone3', args) ?? -BigInt(Errno.ENOSYS),
 	setjmp: (pointer: number) => stack?.setjmp(pointer) ?? 0,
 	sigsetjmp: (pointer: number, save_mask: number) => stack?.setjmp(pointer, save_mask) ?? 0,
 	longjmp(pointer: number, value: number) {

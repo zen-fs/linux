@@ -8,7 +8,7 @@ import { Errno, withErrno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
 import { before, suite, test } from 'node:test';
-import { boot, make_process, register_device } from './common.ts';
+import { boot, make_process, register_device, syscall } from './common.ts';
 import type { Call } from './guest/wasm.ts';
 import { process_program } from './guest/process.ts';
 import { assemble, run_program, start_program } from './guest/wasm.ts';
@@ -223,6 +223,16 @@ suite('Processes', () => {
 		assert.deepEqual(await run_part('fork'), [
 			...['child is a child 1', 'child counter 11', 'child local 3'],
 			...['same pid 1', 'status 1792', 'parent counter 101', 'parent local 3', 'no children -10'],
+		]);
+	});
+
+	test('clone', async () => {
+		const proc = make_process();
+		await syscall(proc, 'mkdir', '/cgroup', 0o755);
+		assert.equal(await syscall(proc, 'mount', '', '/cgroup', 'cgroup2', 0, ''), 0);
+		assert.deepEqual(await run_part('clone'), [
+			...['thread -22', 'small -22', 'child has its id 1', 'status 256', 'parent has it too 1', 'descriptor 3'],
+			...['not found -10', 'found 1', 'waited 1', '0::/cloned', 'done 0'],
 		]);
 	});
 

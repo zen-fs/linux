@@ -13,6 +13,7 @@ import { capabilities_on_exec } from '../capability.js';
 import type { ProcessInit } from '../process.js';
 import { comm_of, Process } from '../process.js';
 import type { ThreadImage } from '../thread.js';
+import { Signal } from '../signal.js';
 import { Thread } from '../thread.js';
 import { binfmt_wali } from './binfmt_wali.js';
 import { mount_at } from './namespace.js';
@@ -173,6 +174,8 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 	proc.flush_signal_handlers();
 	proc.delete_timers();
 	proc.did_exec = true;
+	proc.exit_signal = Signal.CHLD;
+	proc.exit_wait.wake_up();
 
 	await close_on_exec(proc);
 	if (proc.zombie) return;

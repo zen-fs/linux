@@ -785,6 +785,11 @@ export enum WaitOption {
 	Continued = 8,
 	/** Leave the child as it is, so that it can be waited for again */
 	NoWait = 0x1000000,
+	NotOfThreads = 0x20000000,
+	/** Children that don't send `SIGCHLD` when they exit count too */
+	All = 0x40000000,
+	/** Only children that don't send `SIGCHLD` count */
+	Clones = 0x80000000,
 }
 
 /** Which children `waitid` waits for, i.e. `P_*` */
