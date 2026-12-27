@@ -88,7 +88,11 @@ export class ProcessMemory extends WebAssemblyMemory implements GuestMemory {
 			const length = this.map[address].size;
 			return { address, length, file: file.ref(), offset, writable, synced: snapshot };
 		});
-		return { memory, sections: structuredClone(this.map), areas };
+
+		// Copying the whole array would go through every address
+		const sections: Section[] = [];
+		for (const [address, section] of Object.entries(this.map)) sections[Number(address)] = { ...section };
+		return { memory, sections, areas };
 	}
 
 	/**
