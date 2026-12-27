@@ -4,6 +4,7 @@ import { Device } from '../../device.js';
 import type { FileOperations } from '../../fs/devtmpfs.js';
 import * as char_dev from '../../fs/char_dev.js';
 import { Class } from '../base/class.js';
+import { kmsg_ops } from './kmsg.js';
 
 export const memMajor = 1;
 
@@ -57,6 +58,7 @@ const dev_list: Record<number, MemDevice> = {
 	},
 	8: { name: 'random', ops: random_ops, mode: 0o666 },
 	9: { name: 'urandom', ops: random_ops, mode: 0o666 },
+	11: { name: 'kmsg', ops: kmsg_ops, mode: 0o644 },
 };
 
 /** All of these share one major, so opening one picks the real driver using the minor, i.e. `memory_open` */
