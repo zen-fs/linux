@@ -1129,10 +1129,13 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 
 		const { data, name, control, flags: received_flags } = read_received(thread_of(proc).answer);
 		scatter(buffers, data);
-		if (header.name) memory.write(header.name, name.subarray(0, header.namelen));
+		if (header.name) {
+			memory.write(header.name, name.subarray(0, header.namelen));
+			header.namelen = name.byteLength;
+		}
 		if (header.control) memory.write(header.control, control);
 
-		Object.assign(header, { namelen: name.byteLength, controllen: control.byteLength, flags: received_flags });
+		Object.assign(header, { controllen: control.byteLength, flags: received_flags });
 		return received;
 	},
 

@@ -2,7 +2,7 @@
 import { fs } from '@zenfs/core';
 import { O_DIRECTORY, O_RDONLY, O_RDWR } from '@zenfs/core/constants';
 import type { DeviceMapping } from '@zenfs/linux';
-import { execve, Process, Signal, spawn } from '@zenfs/linux';
+import { execve, Process, Signal, spawn, unix } from '@zenfs/linux';
 import { AT_FDCWD, MapFlag, MremapFlag, read_dirents } from '@zenfs/linux/uapi/abi';
 import { Errno, withErrno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
@@ -221,6 +221,22 @@ suite('Syscalls', () => {
 
 		assert.deepEqual(results, [opened, opened + 1, 3, -Errno.EBADF]);
 		assert.equal(decodeUTF8(memory.subarray(scratch + 64, scratch + 67)), 'two');
+	});
+
+	test('receiving without asking who sent it', async () => {
+		await unix.init();
+		const [text, header, vector, received] = [512, 600, 768, 800];
+		const { results, memory } = await run(
+			[
+				{ name: 'SYS_socketpair', args: [1, 2, 0, 700] },
+				{ name: 'SYS_write', args: [opened, text, 5] },
+				{ name: 'SYS_recvmsg', args: [opened + 1, header, 0] },
+			],
+			memory_with({ [text]: 'hello', [header]: '\0\0\0\0\x07\0\0\0\0\x03\0\0\x01', [vector]: '\x20\x03\0\0\x10' })
+		);
+		assert.deepEqual(results, [0, 5, 5]);
+		assert.equal(decodeUTF8(memory.subarray(received, received + 5)), 'hello');
+		assert.equal(new DataView(memory.buffer, memory.byteOffset).getInt32(header + 4, true), 7);
 	});
 
 	test('interrupting', async () => {
