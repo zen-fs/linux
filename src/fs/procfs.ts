@@ -16,6 +16,7 @@ import { memory_usage, uptime } from '../sysinfo.js';
 import * as block_dev from './block_dev.js';
 import { sectorSize } from './block_dev.js';
 import * as char_dev from './char_dev.js';
+import { max_ptys, pty_limits } from './devpts.js';
 import { flags_of } from './fcntl.js';
 import { DeviceHandle } from './file.js';
 import type { FileEvents, KFSContents } from './kernfs.js';
@@ -24,7 +25,7 @@ import { get_anon_bdev } from './super.js';
 import { proc_cgroup_show, proc_cgroupstats_show } from '../cgroup/cgroup.js';
 import type { Mount } from './namespace.js';
 import { mount_namespace_of } from './namespace.js';
-import { file_systems, register_filesystem, single_filesystem } from './filesystems.js';
+import { file_systems, parse_number, register_filesystem, single_filesystem } from './filesystems.js';
 
 /** A file in procfs. Unlike sysfs attributes, most of these are generated wholesale when read. */
 export interface ProcFile {
@@ -347,6 +348,17 @@ function self(): FSContext {
 	return current?.context ?? defaultContext;
 }
 
+/** One of the limits on pseudo-terminals, which can't be more than the file system has room for */
+const pty_limit = (name: 'max' | 'reserve'): ProcFile => ({
+	mode: 0o644,
+	show: () => pty_limits[name] + '\n',
+	store(value) {
+		const limit = parse_number(value.trim(), 10);
+		if (limit > max_ptys) throw withErrno('EINVAL');
+		pty_limits[name] = limit;
+	},
+});
+
 const own_uts = (): typeof init_uts => current?.uts ?? init_uts;
 
 /**
@@ -401,6 +413,11 @@ export const proc_root: ProcRoot = new ProcRoot({
 				show: () => own_uts().domainname + '\n',
 				store: value => set_domainname(own_uts(), value.trim()),
 			},
+			pty: new ProcDir({
+				max: pty_limit('max'),
+				reserve: pty_limit('reserve'),
+				nr: file(() => pty_limits.count + '\n'),
+			}),
 		}),
 	}),
 });

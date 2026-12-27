@@ -53,6 +53,12 @@ export function assert_options({ options }: MountContext, known: readonly string
 	for (const name of options.keys()) if (!known.includes(name)) throw withErrno('EINVAL', `Unknown parameter '${name}'`);
 }
 
+/** Read the value of an option @throws EINVAL when it isn't a number */
+export function parse_number(text: string | undefined, radix: number): number {
+	if (!text || !(radix == 8 ? /^[0-7]+$/ : /^\d+$/).test(text)) throw withErrno('EINVAL');
+	return parseInt(text, radix);
+}
+
 /** A type of file system that is always the same one, i.e. `get_tree_single` */
 export function single_filesystem(name: string, create: () => FileSystem, options: readonly string[] = []): FileSystemType {
 	return {

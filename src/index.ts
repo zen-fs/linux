@@ -67,6 +67,8 @@ export { Cgroup, cgroup_root, CgroupFS, cgroupfs } from './cgroup/cgroup.js';
 
 export * from './fs/configfs.js';
 export * from './fs/debugfs.js';
+export { DevPTS } from './fs/devpts.js';
+export type { DevPTSOptions } from './fs/devpts.js';
 export * from './fs/devtmpfs.js';
 export { DeviceHandle, OpenDeviceFile } from './fs/file.js';
 export * from './fs/filesystems.js';

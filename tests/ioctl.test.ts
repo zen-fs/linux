@@ -86,7 +86,7 @@ suite('ioctl arguments and answers', () => {
 		assert.equal(await syscall(proc, 'ioctl', fd, ioctls.swap, new Uint8Array(3)), -Errno.EINVAL);
 
 		await syscall(proc, 'ioctl', fd, TtyIoctl.SetWinsize, new Uint8Array(new Uint16Array([30, 100, 0, 0]).buffer));
-		assert.deepEqual(seen.splice(0), [{ rows: 30, cols: 100 }]);
+		assert.deepEqual(seen.splice(0), [{ rows: 30, cols: 100, xpixel: 0, ypixel: 0 }]);
 		assert.equal(await syscall(proc, 'ioctl', fd, _IO('T', 99), undefined), -Errno.ENOTTY);
 	});
 

@@ -423,7 +423,7 @@ suite('Web Serial', () => {
 	test('draining and flushing', async () => {
 		const line = await open();
 		port.stuck = Promise.withResolvers();
-		const writing = line.write('x'.repeat(300));
+		const writing = line.write('x'.repeat(5000));
 		await setTimeout(1);
 
 		let drained = false;
@@ -433,7 +433,7 @@ suite('Web Serial', () => {
 		assert.equal(drained, false);
 
 		port.stuck.resolve();
-		assert.deepEqual(await Promise.all([writing, draining]), [300, 0]);
+		assert.deepEqual(await Promise.all([writing, draining]), [5000, 0]);
 		assert.equal(await line.number(TtyIoctl.OutputQueue), 0);
 
 		port.stuck = Promise.withResolvers();
@@ -511,10 +511,10 @@ suite('Web Serial', () => {
 		await setTimeout(1);
 		port.type('rest');
 		await setTimeout(5);
-		assert.equal(await line.number(TtyIoctl.InputQueue), 4096);
+		assert.equal(await line.number(TtyIoctl.InputQueue), 4095);
 
-		assert.equal(((await line.read(4096)) as string).length, 4096);
-		assert.equal(await line.read(), 'rest');
+		assert.equal(((await line.read(4096)) as string).length, 4095);
+		assert.equal(await line.read(), 'arest');
 	});
 
 	test('modem lines', async () => {

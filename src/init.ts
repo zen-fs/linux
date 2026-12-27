@@ -24,6 +24,7 @@ import { web_bluetooth } from './drivers/bluetooth/index.js';
 import { bluetooth } from './net/bluetooth/index.js';
 import { ConfigFS } from './fs/configfs.js';
 import { DebugFS } from './fs/debugfs.js';
+import { DevPTS } from './fs/devpts.js';
 import { DevTmpFS } from './fs/devtmpfs.js';
 import { execve } from './fs/exec.js';
 import { ProcFS } from './fs/procfs.js';
@@ -234,6 +235,7 @@ export async function init(options: InitOptions = {}): Promise<Process> {
 	await configure({
 		mounts: {
 			'/dev': new DevTmpFS(),
+			'/dev/pts': new DevPTS({ mode: 0o620, ptmxmode: 0o666, reserve: true }),
 			'/proc': new ProcFS(),
 			'/sys': new SysFS(),
 			'/sys/kernel/config': new ConfigFS(),

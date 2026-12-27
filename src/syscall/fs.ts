@@ -18,7 +18,7 @@ import {
 	S_IFREG,
 	S_IFSOCK,
 } from '@zenfs/core/constants';
-import { isDirectory, isFIFO, isFile, isSymbolicLink } from '@zenfs/core/internal/inode';
+import { isCharacterDevice, isDirectory, isFIFO, isFile, isSymbolicLink } from '@zenfs/core/internal/inode';
 import { dirname, isAbsolute } from '@zenfs/core/path';
 import type { StatsFs } from '@zenfs/core/node/stats';
 import type { Handle } from '@zenfs/core/vfs/file';
@@ -33,6 +33,7 @@ import {
 	CloseRangeFlag,
 	FallocateFlag,
 	FcntlCommand,
+	Ioctl,
 	O_CLOEXEC,
 	O_PATH,
 	RenameFlag,
@@ -51,7 +52,7 @@ import { Cap, require_capable } from '../capability.js';
 import { decode_dev, encode_dev, fromDev, toDev } from '../device.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../fs/devtmpfs.js';
 import type { OpenDeviceFile } from '../fs/file.js';
-import { fcntl, fcntl_lock, fd_install } from '../fs/fcntl.js';
+import { fcntl, fcntl_lock, fd_install, flags_of } from '../fs/fcntl.js';
 import { flock } from '../fs/locks.js';
 import { DeviceHandle, fget, fget_raw } from '../fs/file.js';
 import { AnsweredError } from '../fs/ioctl.js';
@@ -260,7 +261,7 @@ async function do_read(proc: Process, fd: number, into: Uint8Array, position: nu
 	};
 
 	if (isDirectory(handle.inode)) throw withErrno('EISDIR');
-	if (handle.fs instanceof KernelFS) return give(await read_shown(proc, handle, handle.fs, length, start));
+	if (handle.fs instanceof KernelFS && !isCharacterDevice(handle.inode)) return give(await read_shown(proc, handle, handle.fs, length, start));
 	if (!(handle instanceof DeviceHandle)) return handle.readSync(into, 0, length, start);
 
 	handle.assert_readable();
@@ -310,7 +311,7 @@ async function do_write(proc: Process, handle: Handle, data: Uint8Array, positio
 	if (start !== undefined) assert_seekable(handle);
 
 	// Storing to an attribute can take as long as it wants
-	if (handle.fs instanceof KernelFS) return await store_shown(handle, data, start);
+	if (handle.fs instanceof KernelFS && !isCharacterDevice(handle.inode)) return await store_shown(handle, data, start);
 
 	if (handle instanceof DeviceHandle) {
 		handle.assert_writable();
@@ -403,6 +404,18 @@ define_syscall('dup2', async (proc, oldfd, newfd) => {
 async function run_ioctl(proc: Process, fd: number, request: number, argument: unknown): Promise<unknown> {
 	const handle = fget(proc.context, fd);
 	const file = handle instanceof DeviceHandle ? handle.file : undefined;
+
+	switch (request as Ioctl) {
+		case Ioctl.FIOCLEX:
+		case Ioctl.FIONCLEX:
+			proc.set_close_on_exec(fd, request == (Ioctl.FIOCLEX as number));
+			return 0;
+		case Ioctl.FIONBIO: {
+			const flags = flags_of(handle);
+			return fcntl(proc, fd, FcntlCommand.SetStatusFlags, argument ? flags | O_NONBLOCK : flags & ~O_NONBLOCK);
+		}
+	}
+
 	const op = file?.find_ioctl(request);
 
 	if (file && op) {

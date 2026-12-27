@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { Signal } from '../../signal.js';
+import { utf8_termios } from './termios.js';
 import type { TTY, WinSize } from './tty.js';
 import { TTYDriver } from './tty.js';
 
@@ -35,6 +36,7 @@ export const node_driver = new TTYDriver({
 	major: 0,
 	lines: 1,
 	type: 'console',
+	init_termios: utf8_termios,
 	ops: {
 		write(tty, data) {
 			stdio?.stdout.write(data);

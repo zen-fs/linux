@@ -140,7 +140,7 @@ export abstract class UartPort {
 	/** Take an input error, i.e. `uart_insert_char` with a flag */
 	protected receive_error(error: ReceiveError): void {
 		this.icount[error_counts[error]]++;
-		if (this.takes_input) this.tty!.ldisc.receive_error(error);
+		if (this.takes_input) this.tty!.receive_error(error);
 	}
 
 	/** Raise and lower lines, i.e. `uart_update_mctrl` */
@@ -334,6 +334,7 @@ const uart_ops: TTYOperations = {
 	close: tty => uart_port_of(tty).close(tty),
 	write: (tty, data, nowait) => uart_port_of(tty).write(data, nowait),
 	set_termios: (tty, old, nowait) => uart_port_of(tty).change_termios(tty, old, nowait),
+	write_room: tty => Math.max(0, uart_xmit_size - uart_port_of(tty).chars_in_buffer),
 	chars_in_buffer: tty => uart_port_of(tty).chars_in_buffer,
 	wait_until_sent: (tty, nowait) => uart_port_of(tty).wait_until_sent(nowait),
 	flush_buffer: (tty, nowait) => uart_port_of(tty).flush_buffer(nowait),

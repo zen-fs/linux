@@ -13,6 +13,7 @@ import type { Process } from '../process.js';
 import type { WaitQueue } from '../wait.js';
 import * as block_dev from './block_dev.js';
 import * as char_dev from './char_dev.js';
+import type { FileLocation } from './file.js';
 import { DeviceHandle, OpenDeviceFile, SharedDeviceFile } from './file.js';
 import { notify_entry, notify_removed } from './notify.js';
 import { register_filesystem, single_filesystem } from './filesystems.js';
@@ -34,6 +35,8 @@ export interface DeviceFile<PrivateData = any> {
 	readonly devt: DevT;
 	/** The `O_*` flags of the file. Some can change while it is open, like `O_NONBLOCK`. */
 	readonly flags: number;
+	/** Where the file was opened, which only files of descriptors know */
+	readonly location?: FileLocation;
 	/** Whether this is the file that calls which don't go through a syscall share. Those don't say what they opened it for. */
 	readonly shared: boolean;
 	/** Whatever the driver wants to keep with the file. Set this in `open`. */
@@ -168,6 +171,24 @@ export function release_kernel_files(type: keyof typeof kernel_files, devt: DevT
 	}
 }
 
+/** @throws ENXIO when nothing has claimed the node's device number */
+function operations_of(inode: InodeLike): FileOperations {
+	const devt = fromDev(inode.rdev);
+	const device = isCharacterDevice(inode) ? char_dev.lookup(devt) : block_dev.lookup(devt);
+	if (!device) throw withErrno('ENXIO');
+	return device.ops;
+}
+
+/**
+ * Make a file for a device node, which can be on any file system. The file still has to be opened.
+ * @param path relative to the root of the file system
+ * @throws ENXIO when nothing has claimed the node's device number
+ * @internal
+ */
+export function device_file(path: string, inode: InodeLike, flags: number, location: FileLocation): OpenDeviceFile {
+	return new OpenDeviceFile(operations_of(inode), path, inode, fromDev(inode.rdev), flags, false, location);
+}
+
 /**
  * The devtmpfs nodes are created in, like Linux's `mnt`.
  */
@@ -276,24 +297,6 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 		if (path.lastIndexOf('/') > 0) this._delete_path(dirname(path));
 	}
 
-	/** @throws ENXIO when nothing has claimed the node's device number */
-	protected operations_of(inode: InodeLike): FileOperations {
-		const devt = fromDev(inode.rdev);
-		const device = isCharacterDevice(inode) ? char_dev.lookup(devt) : block_dev.lookup(devt);
-		if (!device) throw withErrno('ENXIO');
-		return device.ops;
-	}
-
-	/**
-	 * Make a file for the node at `path`, if it is a device node. The file still has to be opened.
-	 * @throws ENXIO when nothing has claimed the node's device number
-	 * @internal
-	 */
-	public _open_device(path: string, inode: InodeLike, flags?: number): OpenDeviceFile | undefined {
-		if (!isCharacterDevice(inode) && !isBlockDevice(inode)) return;
-		return new OpenDeviceFile(this.operations_of(inode), path, inode, fromDev(inode.rdev), flags);
-	}
-
 	/**
 	 * The file the kernel has open on the node at `path`, if it is a device node.
 	 * This opens it when it isn't, which can still be going on when this returns. It can also still be releasing.
@@ -308,7 +311,7 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 			return existing;
 		}
 
-		const file = new SharedDeviceFile(this.operations_of(inode), path, inode, fromDev(inode.rdev), () => {
+		const file = new SharedDeviceFile(operations_of(inode), path, inode, fromDev(inode.rdev), () => {
 			if (files.get(inode.rdev) === file) files.delete(inode.rdev);
 		});
 

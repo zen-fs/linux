@@ -6,6 +6,7 @@ import { PlatformDriver } from '../base/platform.js';
 import { Signal } from '../../signal.js';
 import type { DeviceTreeNode } from '../of/device_tree.js';
 import { console_tty, set_console } from './console.js';
+import { utf8_termios } from './termios.js';
 import type { TTY, WinSize } from './tty.js';
 import { TTYDriver } from './tty.js';
 
@@ -28,6 +29,7 @@ export const xterm_driver = new TTYDriver({
 	minor_start: 192,
 	lines: 8,
 	type: 'serial',
+	init_termios: utf8_termios,
 	ops: {
 		write(tty, data) {
 			terminal_of(tty).write(data);

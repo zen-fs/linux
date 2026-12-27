@@ -6,7 +6,7 @@ import { S_IFDIR } from '@zenfs/core/constants';
 import { withErrno } from 'kerium';
 import { memory_usage } from '../sysinfo.js';
 import type { MountContext } from './filesystems.js';
-import { assert_options, register_filesystem } from './filesystems.js';
+import { assert_options, parse_number, register_filesystem } from './filesystems.js';
 
 /** `TMPFS_MAGIC` */
 export const tmpfs_magic = 0x01021994;
@@ -22,11 +22,6 @@ function parse_size(text: string | undefined, total: number): number {
 	if (!digits) throw withErrno('EINVAL');
 	if (unit == '%') return Math.floor((total * Number(digits)) / 100);
 	return Number(digits) * 1024 ** (unit ? 'kmgtpe'.indexOf(unit.toLowerCase()) + 1 : 0);
-}
-
-function parse_number(text: string | undefined, radix: number): number {
-	if (!text || !(radix == 8 ? /^[0-7]+$/ : /^\d+$/).test(text)) throw withErrno('EINVAL');
-	return parseInt(text, radix);
 }
 
 /** A store whose size `remount` can change */

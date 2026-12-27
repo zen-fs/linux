@@ -11,6 +11,7 @@ import {
 	ConfigFS,
 	Device,
 	DeviceDriver,
+	DevPTS,
 	DevTmpFS,
 	dispatch,
 	driver_init,
@@ -34,6 +35,7 @@ export async function boot(): Promise<void> {
 		mounts: {
 			'/': InMemory,
 			'/dev': new DevTmpFS(),
+			'/dev/pts': new DevPTS({ mode: 0o620, ptmxmode: 0o666, reserve: true }),
 			'/proc': new ProcFS(),
 			'/sys': new SysFS(),
 			'/sys/kernel/config': new ConfigFS(),

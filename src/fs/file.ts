@@ -14,6 +14,14 @@ import type { Process } from '../process.js';
 import { finish_nowait } from '../wait.js';
 import type { DeviceFile, DeviceIoctl, FileOperations } from './devtmpfs.js';
 
+/** Where a file was opened, i.e. `f_path` */
+export interface FileLocation {
+	readonly context: FSContext;
+	/** From the root of the context */
+	readonly path: string;
+	readonly mount: Mount;
+}
+
 /**
  * A device file that has been opened, i.e. `struct file`.
  * The synchronous methods fail with EAGAIN while the driver is still opening the file.
@@ -37,7 +45,8 @@ export class OpenDeviceFile implements DeviceFile {
 		public readonly devt: DevT,
 		/** `F_SETFL` changes this */
 		public flags: number = O_RDWR,
-		public readonly shared: boolean = false
+		public readonly shared: boolean = false,
+		public readonly location?: FileLocation
 	) {}
 
 	/** @returns nothing when the file is already open */

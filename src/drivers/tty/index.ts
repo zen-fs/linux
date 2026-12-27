@@ -2,11 +2,13 @@
 import { Module } from '../../module.js';
 import { console_driver, set_console } from './console.js';
 import { attach_stdio, node_driver, probe_stdio } from './node.js';
+import { pty_exit, pty_init } from './pty.js';
 import { xterm_driver, xterm_platform_driver_exit, xterm_platform_driver_init } from './xterm.js';
 
 export * from './console.js';
 export * from './n_tty.js';
 export * from './node.js';
+export { ptm_driver, pts_driver, PseudoTerminal, PtyIoctl } from './pty.js';
 export * from './termios.js';
 export * from './tty.js';
 export * from './xterm.js';
@@ -14,6 +16,7 @@ export * from './xterm.js';
 /** Undo everything `init` set up, in the reverse order */
 function unregister_drivers(): void {
 	xterm_platform_driver_exit();
+	pty_exit();
 	for (const driver of [node_driver, xterm_driver, console_driver]) driver.unregister();
 }
 
@@ -37,6 +40,7 @@ export const tty = new Module({
 
 			xterm_driver.register();
 			node_driver.register();
+			pty_init(tty);
 		} catch (e) {
 			unregister_drivers();
 			throw e;

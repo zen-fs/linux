@@ -2,27 +2,26 @@
 import type { FSContext } from '@zenfs/core';
 import { fs } from '@zenfs/core';
 import { O_DIRECTORY, O_NOFOLLOW, O_RDONLY, O_TRUNC } from '@zenfs/core/constants';
-import { hasAccess, isDirectory, isFIFO, isSocket, isSymbolicLink } from '@zenfs/core/internal/inode';
+import { hasAccess, isBlockDevice, isCharacterDevice, isDirectory, isFIFO, isSocket, isSymbolicLink } from '@zenfs/core/internal/inode';
 import { dirname, resolve } from '@zenfs/core/path';
+import { checkAccess } from '@zenfs/core/vfs/config';
 import { Handle } from '@zenfs/core/vfs/file';
 import { parse, toMode } from '@zenfs/core/vfs/flags';
 import * as vfs from '@zenfs/core/vfs/sync';
 import { cacheOf } from '@zenfs/core/vfs/vcache';
-import { checkAccess } from '@zenfs/core/vfs/config';
-import type { VNode } from '@zenfs/core/vfs/vnode';
 import { O_CLOEXEC, O_PATH } from '@zenfs/linux/uapi/abi';
 import { Flag } from '@zenfs/linux/uapi/mount';
 import { withErrno } from 'kerium';
 import type { FileOperations } from './devtmpfs.js';
-import { DevTmpFS, EPOLLERR, EPOLLIN, EPOLLOUT, EPOLLPRI } from './devtmpfs.js';
+import { device_file, EPOLLERR, EPOLLIN, EPOLLOUT, EPOLLPRI } from './devtmpfs.js';
 import { DeviceHandle, fget_raw, OpenDeviceFile } from './file.js';
+import { finish_close } from './file_table.js';
 import type { FileEvents } from './kernfs.js';
 import { KernelFS } from './kernfs.js';
-import { finish_close } from './file_table.js';
 import { remove_locks } from './locks.js';
 import { MemFdHandle } from './memfd.js';
-import { mount_at } from './namespace.js';
 import { max_links } from './namei.js';
+import { mount_at } from './namespace.js';
 import { nsfs, open_namespace } from './nsfs.js';
 import { open_fifo, reopen_pipe } from './pipe.js';
 
@@ -133,23 +132,23 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
 	try {
 		if (isFIFO(opened.inode)) return open_fifo($, opened);
 		if (isSocket(opened.inode)) throw withErrno('ENXIO');
+
+		if (isCharacterDevice(opened.inode) || isBlockDevice(opened.inode)) {
+			if (mount_at($, opened.path).flags & Flag.NoDevices) throw withErrno('EACCES');
+
+			const { path, internalPath, inode, flag, vnode, mount } = opened;
+			const file = device_file(internalPath, inode, flag, { context: $, path, mount: mount! });
+			const opening = file.open();
+			// This takes over the vnode reference of the handle it replaces
+			return { handle: new DeviceHandle($, path, internalPath, flag, vnode, file, mount), opening };
+		}
+
 		if (opened.fs instanceof KernelFS) {
 			opened.fs.assert_open?.(opened.internalPath, opened.flag);
 			const events = opened.fs.events_of(opened.internalPath);
 			return { handle: events ? open_events($, opened, events) : opened };
 		}
-		if (!(opened.fs instanceof DevTmpFS)) return { handle: opened };
-		if (mount_at($, opened.path).flags & Flag.NoDevices) throw withErrno('EACCES');
-
-		const file = opened.fs._open_device(opened.internalPath, opened.inode, opened.flag);
-		if (!file) return { handle: opened };
-
-		const opening = file.open();
-
-		// This takes over the vnode reference of the handle it replaces
-		const handle = new DeviceHandle($, opened.path, opened.internalPath, opened.flag, opened.vnode, file, opened.mount);
-
-		return { handle, opening };
+		return { handle: opened };
 	} catch (error) {
 		opened.closeSync();
 		throw error;

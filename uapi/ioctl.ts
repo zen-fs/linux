@@ -342,14 +342,23 @@ export function scatter_ioctl(command: number, pointer: number, answer: Uint8Arr
 	else if (answer.byteLength) memory.write(pointer, answer);
 }
 
-const winsize_codec: IoctlCodec<{ rows: number; cols: number }> = {
+const winsize_codec: IoctlCodec<{ rows: number; cols: number; xpixel?: number; ypixel?: number }> = {
 	size: Winsize.size,
 	decode(bytes) {
-		const { row, col } = struct_codec(Winsize).decode(bytes);
-		return { rows: row, cols: col };
+		const { row, col, xpixel, ypixel } = struct_codec(Winsize).decode(bytes);
+		return { rows: row, cols: col, xpixel, ypixel };
 	},
-	encode({ rows, cols }, into) {
-		return struct_codec(Winsize).encode({ row: rows, col: cols }, into);
+	encode({ rows, cols, xpixel = 0, ypixel = 0 }, into) {
+		return struct_codec(Winsize).encode({ row: rows, col: cols, xpixel, ypixel }, into);
+	},
+};
+
+const char_codec: IoctlCodec<string> = {
+	size: 1,
+	decode: bytes => String.fromCharCode(bytes[0]),
+	encode(value, into) {
+		into[0] = value.charCodeAt(0);
+		return 1;
 	},
 };
 
@@ -376,6 +385,17 @@ define_ioctl(Ioctl.TIOCOUTQ, { answer: int32_codec });
 define_ioctl(Ioctl.TIOCGWINSZ, { answer: winsize_codec });
 define_ioctl(Ioctl.TIOCSWINSZ, { argument: winsize_codec });
 define_ioctl(Ioctl.FIONREAD, { answer: int32_codec });
+define_ioctl(Ioctl.FIONBIO, { argument: int32_codec });
+define_ioctl(Ioctl.TCXONC, { argument: 'value' });
+define_ioctl(Ioctl.TIOCSTI, { argument: char_codec });
+define_ioctl(Ioctl.TIOCGEXCL, { answer: int32_codec });
+define_ioctl(Ioctl.TIOCGPTN, { answer: uint32_codec });
+define_ioctl(Ioctl.TIOCSPTLCK, { argument: int32_codec });
+define_ioctl(Ioctl.TIOCGPTLCK, { answer: int32_codec });
+define_ioctl(Ioctl.TIOCPKT, { argument: int32_codec });
+define_ioctl(Ioctl.TIOCGPKT, { answer: int32_codec });
+define_ioctl(Ioctl.TIOCSIG, { argument: 'value' });
+define_ioctl(Ioctl.TIOCGPTPEER, { argument: 'value' });
 define_ioctl(Ioctl.FSGETXATTR, { answer: struct_codec(Fsxattr) });
 define_ioctl(Ioctl.FSSETXATTR, { argument: struct_codec(Fsxattr) });
 define_ioctl(Ioctl.GETFSSYSFSPATH, { answer: sysfs_path_codec });

@@ -175,6 +175,9 @@ export class Process {
 	/** The controlling terminal */
 	public tty: TTY | null;
 
+	/** What was in the foreground of the terminal the session had until that hung up, i.e. `tty_old_pgrp` */
+	public old_foreground?: number;
+
 	/** The path of the program currently loaded */
 	public exe?: string;
 
@@ -583,7 +586,13 @@ export class Process {
 		put_unused(mount_namespace_of(this.context));
 
 		if (this.spawned && this.tty?.foreground === this.pgid) this.tty.foreground = this.parent?.pgid;
-		if (this.sid == this.pid) this.tty?.leave_session(this.sid);
+		if (this.sid == this.pid) {
+			if (this.tty) this.tty.leave_session(this.sid, true);
+			else if (this.old_foreground !== undefined) {
+				kill_pgrp(this.old_foreground, Signal.HUP);
+				kill_pgrp(this.old_foreground, Signal.CONT);
+			}
+		}
 
 		// Whoever waits for the process can count on its files being released, i.e. `exit_files` before `exit_notify`
 		if (released.length) void Promise.all(released).then(() => this.notify_parent());

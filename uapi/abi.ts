@@ -405,11 +405,15 @@ export const enum Ioctl {
 	TCSETSW = 0x5403,
 	TCSETSF = 0x5404,
 	TCSBRK = 0x5409,
+	TCXONC = 0x540a,
 	TCFLSH = 0x540b,
+	TIOCEXCL = 0x540c,
+	TIOCNXCL = 0x540d,
 	TIOCSCTTY = 0x540e,
 	TIOCGPGRP = 0x540f,
 	TIOCSPGRP = 0x5410,
 	TIOCOUTQ = 0x5411,
+	TIOCSTI = 0x5412,
 	TIOCGWINSZ = 0x5413,
 	TIOCSWINSZ = 0x5414,
 	TIOCMGET = 0x5415,
@@ -417,6 +421,8 @@ export const enum Ioctl {
 	TIOCMBIC = 0x5417,
 	TIOCMSET = 0x5418,
 	FIONREAD = 0x541b,
+	TIOCPKT = 0x5420,
+	FIONBIO = 0x5421,
 	TIOCNOTTY = 0x5422,
 	TIOCGSERIAL = 0x541e,
 	TCSBRKP = 0x5425,
@@ -427,8 +433,18 @@ export const enum Ioctl {
 	TCSETS2 = 0x402c542b,
 	TCSETSW2 = 0x402c542c,
 	TCSETSF2 = 0x402c542d,
+	TIOCVHANGUP = 0x5437,
+	TIOCGPTPEER = 0x5441,
+	FIONCLEX = 0x5450,
+	FIOCLEX = 0x5451,
 	TIOCMIWAIT = 0x545c,
 	TIOCGICOUNT = 0x545d,
+	TIOCGPTN = 0x80045430,
+	TIOCSPTLCK = 0x40045431,
+	TIOCSIG = 0x40045436,
+	TIOCGPKT = 0x80045438,
+	TIOCGPTLCK = 0x80045439,
+	TIOCGEXCL = 0x80045440,
 	FSGETXATTR = 0x801c581f,
 	FSSETXATTR = 0x401c5820,
 	GETFSSYSFSPATH = 0x80811501,
@@ -543,18 +559,36 @@ export const iflags = {
 	IGNCR: 0x0080,
 	/** Map CR to NL on input, which is what makes Enter work */
 	ICRNL: 0x0100,
+	/** Map uppercase to lowercase on input, along with `IEXTEN` */
+	IUCLC: 0x0200,
+	/** Stop and start output with the stop and start characters */
+	IXON: 0x0400,
+	/** Start output that was stopped with any character */
+	IXANY: 0x0800,
+	/** Send the stop and start characters to hold off input */
+	IXOFF: 0x1000,
+	/** Ring the bell when there is too much input. Linux always acts as if this is set. */
+	IMAXBEL: 0x2000,
+	/** Input is UTF-8, so erasing takes away whole characters */
+	IUTF8: 0x4000,
 } as const;
 
 /** Output flags, i.e. `c_oflag` */
 export const oflags = {
 	/** Do any output processing at all. Without this the rest are ignored. */
 	OPOST: 0x0001,
+	/** Map lowercase to uppercase on output */
+	OLCUC: 0x0002,
 	/** Map NL to CR-NL on output, which is what a terminal needs to return to column 0 */
 	ONLCR: 0x0004,
 	/** Map CR to NL on output */
 	OCRNL: 0x0008,
-	/** Don't send CR at all */
+	/** Don't send CR at column 0 */
+	ONOCR: 0x0010,
+	/** NL also returns to column 0 */
 	ONLRET: 0x0020,
+	/** Turn tabs into spaces, i.e. `TAB3` */
+	XTABS: 0x1800,
 } as const;
 
 /** Control flags, i.e. `c_cflag` */
@@ -606,10 +640,26 @@ export const lflags = {
 	ECHO: 0x0008,
 	/** Erase erases the character on screen, rather than just in the buffer */
 	ECHOE: 0x0010,
+	/** Echo NL after the character that erases the line */
+	ECHOK: 0x0020,
 	/** Echo NL even when ECHO is off */
 	ECHONL: 0x0040,
+	/** Don't throw anything away when a signal is typed */
+	NOFLSH: 0x0080,
 	/** Background processes that write are stopped */
-	TOSTOP: 0o400,
+	TOSTOP: 0x0100,
+	/** Echo control characters as `^X` */
+	ECHOCTL: 0x0200,
+	/** Echo what is erased between a backslash and a slash */
+	ECHOPRT: 0x0400,
+	/** Erase a line from the screen a character at a time */
+	ECHOKE: 0x0800,
+	FLUSHO: 0x1000,
+	PENDIN: 0x4000,
+	/** Take the characters that aren't in POSIX, which are `VWERASE`, `VREPRINT`, `VLNEXT` and `VEOL2` */
+	IEXTEN: 0x8000,
+	/** The other end of a pseudo-terminal does the line editing */
+	EXTPROC: 0x10000,
 } as const;
 
 /** The special characters, i.e. indices into `c_cc` */
@@ -619,7 +669,20 @@ export const cc = {
 	VERASE: 2,
 	VKILL: 3,
 	VEOF: 4,
+	/** How long a read without `ICANON` waits, in tenths of a second */
+	VTIME: 5,
+	/** How many bytes a read without `ICANON` waits for */
+	VMIN: 6,
+	VSTART: 8,
+	VSTOP: 9,
 	VSUSP: 10,
+	VEOL: 11,
+	VREPRINT: 12,
+	VDISCARD: 13,
+	VWERASE: 14,
+	/** Takes the next character as it is */
+	VLNEXT: 15,
+	VEOL2: 16,
 } as const;
 
 /** What `tcflush` and `TCFLSH` throw away */
@@ -631,6 +694,32 @@ export const tcflush = {
 	/** Both */
 	TCIOFLUSH: 2,
 } as const;
+
+/** What `tcflow` and `TCXONC` do */
+export enum FlowAction {
+	StopOutput = 0,
+	StartOutput = 1,
+	/** Send the stop character */
+	StopInput = 2,
+	/** Send the start character */
+	StartInput = 3,
+}
+
+/** What the first byte of a read from a pseudo-terminal in packet mode has, i.e. `TIOCPKT_*` */
+export enum PacketStatus {
+	/** Data follows */
+	Data = 0,
+	FlushRead = 1,
+	FlushWrite = 2,
+	Stop = 4,
+	Start = 8,
+	/** `VSTOP` and `VSTART` aren't ^S and ^Q */
+	NoStop = 16,
+	/** `VSTOP` and `VSTART` are ^S and ^Q */
+	DoStop = 32,
+	/** The line settings changed */
+	Ioctl = 64,
+}
 
 /** The line settings, in the shape everything on either side of the syscall uses them */
 export interface Termios {
