@@ -4,11 +4,12 @@
  * This works for programs that were built with Binaryen's Asyncify.
  * @see https://github.com/WebAssembly/binaryen/blob/main/src/passes/Asyncify.cpp
  */
-import type { ProgramState, SavedJump, SavedStack } from '@zenfs/linux/uapi/abi';
+import type { LoadedModule, ProgramState, SavedJump, SavedStack } from '@zenfs/linux/uapi/abi';
 import { exported_global, MapFlag, SignalMaskCommand } from '@zenfs/linux/uapi/abi';
 import { trap } from '@zenfs/linux/uapi/base';
 import { Errno } from 'kerium';
 import { struct, types as t } from 'memium';
+import type { LinkedModules } from './linking.js';
 
 /** What Asyncify exports */
 interface Asyncify {
@@ -51,8 +52,6 @@ type Suspension = (stack: SavedStack) => number | bigint;
 
 /** The call stack of a program */
 export class CallStack {
-	protected readonly globals: WebAssembly.Global[];
-
 	/** Where in memory stacks are saved, once there has been one */
 	protected buffer: number = 0;
 
@@ -73,17 +72,25 @@ export class CallStack {
 	protected constructor(
 		protected readonly asyncify: Asyncify,
 		protected readonly memory: WebAssembly.Memory,
-		exports: WebAssembly.Exports
-	) {
-		this.globals = Object.keys(exports)
-			.filter(name => name.startsWith(exported_global))
-			.map(name => exports[name] as WebAssembly.Global);
-	}
+		/** Every variable, the stack pointer first. Loading a library adds to these. */
+		protected readonly globals: readonly WebAssembly.Global[],
+		/** What to load for a copy of the process */
+		protected readonly modules?: LoadedModule[]
+	) {}
 
 	/** @returns nothing for programs that don't support this */
 	public static of(exports: WebAssembly.Exports): CallStack | undefined {
 		if (!('asyncify_start_unwind' in exports)) return;
-		return new CallStack(exports as unknown as Asyncify, exports.memory as WebAssembly.Memory, exports);
+		const globals = Object.keys(exports)
+			.filter(name => name.startsWith(exported_global))
+			.map(name => exports[name] as WebAssembly.Global);
+		return new CallStack(exports as unknown as Asyncify, exports.memory as WebAssembly.Memory, globals);
+	}
+
+	/** Every module has to be built to share the state of Asyncify. @returns nothing when the dynamic linker isn't */
+	public static of_linked({ linker, memory, globals, loaded }: LinkedModules): CallStack | undefined {
+		if (!('asyncify_start_unwind' in linker)) return;
+		return new CallStack(linker as unknown as Asyncify, memory, globals, loaded);
 	}
 
 	/** Call into the program, doing what it asks for when that takes it off of the stack */
@@ -136,7 +143,12 @@ export class CallStack {
 		// The handler was called from outside of the program, which can't be put back on the stack of another process
 		if (this.depth) return -BigInt(Errno.ENOSYS);
 
-		return this.suspend(stack => trap(name, [{ stack, jumps: this.jumps, buffer: this.buffer } satisfies ProgramState, ...args])) ?? 0n;
+		return (
+			this.suspend(stack => {
+				const { jumps, buffer, modules } = this;
+				return trap(name, [{ stack, jumps, buffer, modules } satisfies ProgramState, ...args]);
+			}) ?? 0n
+		);
 	}
 
 	public setjmp(pointer: number, save_mask: number = 0): number {

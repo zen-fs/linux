@@ -1398,8 +1398,10 @@ export interface InitMessage {
 	boot_time: number;
 	/** What the thread runs, which loads the program itself unless there is a `module` */
 	interpreter: string;
-	/** The program, when the kernel is what loaded it */
+	/** The program or its dynamic linker, when the kernel is what loaded it */
 	module?: WebAssembly.Module;
+	/** The program that a dynamic linker has to load */
+	descriptor?: number;
 	/** Where the program is, when it isn't starting from the beginning */
 	state?: ProgramState;
 }
@@ -1429,8 +1431,43 @@ export interface ProgramState {
 	jumps: Map<number, SavedJump>;
 	/** Where in memory stacks are saved */
 	buffer: number;
+	/** What was loaded, for a program that uses shared libraries */
+	modules?: LoadedModule[];
 	/** Only set by the kernel */
 	memory?: SharedArrayBuffer;
+}
+
+/** What a dynamic linker is started with, i.e. the `AT_*` constants */
+export enum Auxiliary {
+	End = 0,
+	Program = 2,
+	PageSize = 6,
+}
+
+/** Where the value of an import comes from */
+export enum ImportSource {
+	Host = 0,
+	/** An export of another instance */
+	Instance = 1,
+	/** A global that can't change */
+	Constant = 2,
+	/** A global that can */
+	Variable = 3,
+}
+
+/** What a dynamic linker wants a module to get for an import */
+export class ImportValue extends struct('import_value', {
+	source: t.uint32.$type<ImportSource>(),
+	/** Which export it is, or the value of the global */
+	value: t.uint32,
+	instance: t.uint32,
+}) {}
+
+/** A module and what it was instantiated with, which is enough to do that again */
+export interface LoadedModule {
+	module: WebAssembly.Module;
+	/** An `ImportValue` for each import */
+	values: Uint8Array;
 }
 
 /** A syscall on its way to the kernel */

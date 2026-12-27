@@ -8,9 +8,10 @@ import { enter_kernel, ready, returned, set_signal_delivery, trap } from '@zenfs
 import { send } from '@zenfs/linux/uapi/port';
 import { Errno } from 'kerium';
 import { wasmPageSize } from 'memium/memory';
+import { LinkedModules } from './linking.js';
 import { CallStack } from './stack.js';
 
-const { module, state, boot_time } = await ready;
+const { module, state, boot_time, descriptor } = await ready;
 
 let memory: WebAssembly.Memory;
 
@@ -130,12 +131,37 @@ function deliver(table: WebAssembly.Table): boolean {
 	}
 }
 
-try {
-	const imports: WebAssembly.Imports = {};
-	for (const { module: from, name } of WebAssembly.Module.imports(module!))
-		(imports[from] ??= {})[name] = local[name] ?? suspending[name] ?? forward(name);
+const import_of = (name: string): WebAssembly.ImportValue => local[name] ?? suspending[name] ?? forward(name);
 
-	const { exports } = await WebAssembly.instantiate(module!, imports);
+/** @returns what starts the program */
+function load_linked(linker: WebAssembly.Module): () => void {
+	const linked = new LinkedModules(
+		linker,
+		name => (name == '__dl_load' ? load : import_of(name)),
+		state && { memory: state.memory!, modules: state.modules! }
+	);
+	({ memory } = linked);
+	stack = CallStack.of_linked(linked);
+
+	function load(...args: Parameters<LinkedModules['load']>): number {
+		try {
+			return linked.load(...args);
+		} catch (error) {
+			return error instanceof RangeError ? -Errno.ENOMEM : -Errno.ENOEXEC;
+		}
+	}
+
+	send({ $: 'memory', memory });
+	set_signal_delivery(() => deliver(linked.table));
+	return () => linked.start(descriptor);
+}
+
+/** @returns what starts the program */
+async function load_static(module: WebAssembly.Module): Promise<() => void> {
+	const imports: WebAssembly.Imports = {};
+	for (const { module: from, name } of WebAssembly.Module.imports(module)) (imports[from] ??= {})[name] = import_of(name);
+
+	const { exports } = await WebAssembly.instantiate(module, imports);
 	memory = exports.memory as WebAssembly.Memory;
 	stack = CallStack.of(exports);
 
@@ -149,7 +175,13 @@ try {
 	const table = exports[exported_table] as WebAssembly.Table | undefined;
 	if (table) set_signal_delivery(() => deliver(table));
 
-	const start = exports._start as () => void;
+	return exports._start as () => void;
+}
+
+try {
+	const is_linked = WebAssembly.Module.imports(module!).some(({ kind }) => kind == 'memory');
+	const start = is_linked ? load_linked(module!) : await load_static(module!);
+
 	if (state) stack!.restore(state);
 	if (stack) stack.run(start);
 	else start();

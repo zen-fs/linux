@@ -4,12 +4,13 @@
  * @see https://github.com/Wasm-Thin-Kernel-Interfaces/WALI
  */
 import { fs, type FSContext } from '@zenfs/core';
+import { X_OK } from '@zenfs/core/constants';
 import { withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import { decodeASCII, encodeUTF8 } from 'utilium';
 import { memory_of, wasm32_syscalls } from '../arch/wasm32/syscalls.js';
 import { wasm_entry } from '../arch/wasm32/entry.js';
-import { export_state } from '../arch/wasm32/module.js';
+import { export_state, interpreter_of } from '../arch/wasm32/module.js';
 import type { Process } from '../process.js';
 import type { SyscallTable } from '../syscall/table.js';
 import type { ThreadImage } from '../thread.js';
@@ -65,17 +66,41 @@ const host: Record<string, (proc: Process, ...args: number[]) => number | void> 
 
 const wali_syscalls: SyscallTable = new Map([...wasm32_syscalls, ...Object.entries(host)]);
 
+async function compile(path: string, program: Uint8Array): Promise<WebAssembly.Module> {
+	try {
+		return await WebAssembly.compile(export_state(program));
+	} catch (error) {
+		throw withErrno('ENOEXEC', `${path}: ${String(error)}`);
+	}
+}
+
+/** Whether a module is given its memory, instead of coming with it */
+function is_linker(module: WebAssembly.Module): boolean {
+	return (
+		WebAssembly.Module.imports(module).some(({ kind }) => kind == 'memory') &&
+		WebAssembly.Module.exports(module).some(({ kind, name }) => kind == 'function' && name == '_start')
+	);
+}
+
 export const binfmt_wali = {
 	name: 'wali',
 	matches({ buf }: BinPrm): boolean {
 		return decodeASCII(buf.subarray(0, 4)) === '\0asm';
 	},
 	async load({ proc, filename }: BinPrm): Promise<ThreadImage> {
-		const data = fs.readFileSync.call<FSContext, [string], Uint8Array>(proc.context, filename);
+		const program = fs.readFileSync.call<FSContext, [string], Uint8Array>(proc.context, filename);
+		const linker = interpreter_of(program);
 
-		const module = await WebAssembly.compile(export_state(data)).catch(error => {
-			throw withErrno('ENOEXEC', `${filename}: ${String(error)}`);
-		});
+		if (linker) {
+			const interpreter = fs.realpathSync.call(proc.context, linker) as string;
+			fs.accessSync.call(proc.context, interpreter, X_OK);
+			const module = await compile(interpreter, fs.readFileSync.call<FSContext, [string], Uint8Array>(proc.context, interpreter));
+			if (!is_linker(module)) throw withErrno('ELIBBAD', `${interpreter} is not a dynamic linker`);
+			return { script: wasm_entry, exe: filename, interpreter, module, syscalls: wali_syscalls, needs_descriptor: true };
+		}
+
+		const module = await compile(filename, program);
+		if (is_linker(module)) return { script: wasm_entry, exe: filename, interpreter: filename, module, syscalls: wali_syscalls };
 
 		const unknown = WebAssembly.Module.imports(module).find(({ module, kind }) => module != 'wali' || kind != 'function');
 		if (unknown)

@@ -5,9 +5,10 @@
  */
 import { exported_global, exported_table } from '@zenfs/linux/uapi/abi';
 import { withErrno } from 'kerium';
-import { encodeUTF8 } from 'utilium';
+import { decodeUTF8, encodeUTF8 } from 'utilium';
 
 enum SectionId {
+	Custom = 0,
 	Import = 2,
 	Table = 4,
 	Global = 6,
@@ -48,6 +49,10 @@ class Reader {
 			value += (byte & 0x7f) * scale;
 			if (byte < 128) return value;
 		}
+	}
+
+	public get rest(): Uint8Array {
+		return this.bytes.subarray(this.offset);
 	}
 
 	public take(length: number): Uint8Array {
@@ -198,5 +203,47 @@ export function export_state(program: Uint8Array): Uint8Array<ArrayBuffer> {
 		}
 	}
 
+	// Modules that a dynamic linker makes don't always have exports
+	return program.slice();
+}
+
+/** Where the dynamic linker of a program is, like `PT_INTERP` */
+export function interpreter_of(program: Uint8Array): string | undefined {
+	const reader = new Reader(program, 8);
+	while (!reader.done) {
+		const id: SectionId = reader.byte();
+		const section = new Reader(reader.take(reader.integer()));
+		if (id == SectionId.Custom && decodeUTF8(section.take(section.integer())) == 'interp') return decodeUTF8(section.rest);
+	}
+}
+
+/** How much room a module needs, in bytes for memory and in functions for the table */
+export interface ModuleLayout {
+	memory_size: number;
+	memory_alignment: number;
+	table_size: number;
+	table_alignment: number;
+}
+
+/** The part of `dylink.0` with a {@link ModuleLayout} */
+const memory_info = 1;
+
+/** @throws ENOEXEC when the module isn't made to be anywhere in memory */
+export function layout_of(module: WebAssembly.Module): ModuleLayout {
+	const [contents] = WebAssembly.Module.customSections(module, 'dylink.0');
+	if (!contents) throw withErrno('ENOEXEC');
+
+	const reader = new Reader(new Uint8Array(contents));
+	while (!reader.done) {
+		const id = reader.byte();
+		const part = new Reader(reader.take(reader.integer()));
+		if (id != memory_info) continue;
+		return {
+			memory_size: part.integer(),
+			memory_alignment: 2 ** part.integer(),
+			table_size: part.integer(),
+			table_alignment: 2 ** part.integer(),
+		};
+	}
 	throw withErrno('ENOEXEC');
 }

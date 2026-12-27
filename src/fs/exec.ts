@@ -180,6 +180,7 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 	await close_on_exec(proc);
 	if (proc.zombie) return;
 
+	if (image.needs_descriptor) image.descriptor = fs.openSync.call($, prm.filename, O_RDONLY);
 	proc.thread = new Thread(proc);
 
 	await proc.thread.start(image);

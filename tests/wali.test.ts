@@ -376,6 +376,27 @@ suite('Processes', () => {
 		assert.deepEqual([contents.length, contents[50], contents[60], contents[4095]], [6000, 103, 104, 98]);
 	});
 
+	test('shared libraries', async () => {
+		fs.mkdirSync('/lib', { recursive: true });
+		fs.writeFileSync('/lib/linker', await read_program('linker'), { mode: 0o755 });
+
+		const { proc, output } = await start_program(await read_program('library'));
+		assert.equal(await proc.exited, 41);
+		assert.deepEqual(decodeUTF8(new Uint8Array(output)).trim().split('\n'), [
+			...['invalid -8', 'wrong count -8', 'loaded 2'],
+			...['child 83', 'returned 41', 'shared 42', 'returned 41', 'shared 42'],
+		]);
+
+		const alone = await start_program(await read_program('linker'));
+		assert.equal(await alone.proc.exited, 1);
+		assert.equal(decodeUTF8(new Uint8Array(alone.output)), 'no program -1\n');
+	});
+
+	test('a missing dynamic linker', async () => {
+		fs.rmSync('/lib/linker', { force: true });
+		await assert.rejects(start_program(await read_program('library')), { code: 'ENOENT' });
+	});
+
 	test('fork in a program without Asyncify', async () => {
 		const { results } = await run([{ name: 'SYS_fork', args: [] }]);
 		assert.deepEqual(results, [-Errno.ENOSYS]);

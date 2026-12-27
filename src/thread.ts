@@ -32,6 +32,10 @@ export interface ThreadImage {
 	interpreter: string;
 	/** The program, for a script that doesn't load it */
 	module?: WebAssembly.Module;
+	/** Whether the program still has to be opened, since the `module` is a dynamic linker that loads it */
+	needs_descriptor?: boolean;
+	/** Where it is open */
+	descriptor?: number;
 	/** The syscalls that the program can make, when they aren't the usual ones */
 	syscalls?: SyscallTable;
 	/** What to continue from, for a program that is a copy of another process */
@@ -197,7 +201,7 @@ export class Thread {
 	 */
 	public async start(image: ThreadImage): Promise<void> {
 		const { areas, ...rest } = image;
-		const { script, exe, interpreter, module, state, sections } = rest;
+		const { script, exe, interpreter, module, descriptor, state, sections } = rest;
 		this.image = rest;
 		this.copied_areas = areas;
 		const host = (this.host = await create_thread(script));
@@ -230,6 +234,7 @@ export class Thread {
 			boot_time: performance.timeOrigin + boot_time,
 			interpreter,
 			module,
+			descriptor,
 			state,
 		});
 	}
