@@ -973,6 +973,25 @@ export enum AtFlag {
 	EmptyPath = 0x1000,
 }
 
+/** Flags of `name_to_handle_at`, along with `AtFlag.Follow` and `AtFlag.EmptyPath` */
+export enum HandleFlag {
+	/** Give the 64-bit id of the mount */
+	UniqueMountId = 1,
+	/** The file has to be found by its path when the handle is opened */
+	Connectable = 2,
+	/** The handle is only for telling files apart */
+	Identifier = 0x200,
+}
+
+/** `struct file_handle`, without the bytes after it */
+export class FileHandle extends struct('file_handle', { handle_bytes: t.uint32, handle_type: t.int32 }) {}
+
+/** The most bytes a handle can have, i.e. `MAX_HANDLE_SZ` */
+export const max_handle_size = 128;
+
+/** A descriptor that stands for the file system of pidfds, i.e. `FD_PIDFS_ROOT` */
+export const FD_PIDFS_ROOT = -10002;
+
 /** Flags of `renameat2` */
 export enum RenameFlag {
 	NoReplace = 1,

@@ -263,6 +263,11 @@ export function mount_at($: FSContext, path: string): Mount {
 	return mount_namespace_of($).mount_of(join($.root, path));
 }
 
+/** The mount that an open file or something else that core found is on, if it is still mounted in the namespace */
+export function mount_shown_as($: FSContext, shown: CoreMount): Mount | undefined {
+	return mount_namespace_of($).mounts.find(mount => mount.shown.has(shown));
+}
+
 /** The mounts that hear about what is mounted inside of one, with the ones that others hear from first, i.e. `propagation_next` */
 function receivers_of(mount: Mount): Mount[] {
 	if (!mount.group) return [];

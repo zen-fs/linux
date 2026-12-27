@@ -37,6 +37,10 @@ class PidFS extends StoreFS<InMemoryStore> {
 	public inode_of(proc: Process): InodeLike {
 		return this.inodes.getOrInsertComputed(proc, () => new Inode({ ino: this.next++, mode: S_IFREG | 0o700, nlink: 1 }));
 	}
+
+	public process_at(ino: bigint): Process | undefined {
+		return processes.values().find(proc => this.inode_of(proc).ino == ino);
+	}
 }
 
 export const pidfs = new PidFS();

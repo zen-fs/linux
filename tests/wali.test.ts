@@ -3,7 +3,7 @@ import { fs } from '@zenfs/core';
 import { O_DIRECTORY, O_RDONLY, O_RDWR } from '@zenfs/core/constants';
 import type { DeviceMapping } from '@zenfs/linux';
 import { execve, Process, Signal, spawn } from '@zenfs/linux';
-import { MapFlag, MremapFlag, read_dirents } from '@zenfs/linux/uapi/abi';
+import { AT_FDCWD, MapFlag, MremapFlag, read_dirents } from '@zenfs/linux/uapi/abi';
 import { Errno, withErrno } from 'kerium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
@@ -207,6 +207,54 @@ suite('Syscalls', () => {
 		const [seconds, nanoseconds] = new BigInt64Array(memory.buffer, scratch, 2);
 		const time = Number(seconds) * 1000 + Number(nanoseconds) / 1e6;
 		assert.ok(time >= start && time <= Date.now());
+	});
+});
+
+suite('File handles', () => {
+	const [small, large, mount] = [600, 640, 800];
+
+	/** Name a file, and then open it with what that gives */
+	async function reopen(path: string, directory: string): Promise<{ results: number[]; memory: Uint8Array }> {
+		const data = memory_with({ [scratch]: path, [scratch + 100]: directory });
+		new DataView(data.buffer).setUint32(large, 128, true);
+		return await run(
+			[
+				{ name: 'SYS_name_to_handle_at', args: [AT_FDCWD, scratch, small, mount, 0] },
+				{ name: 'SYS_name_to_handle_at', args: [AT_FDCWD, scratch, large, mount, 0] },
+				{ name: 'SYS_open', args: [scratch + 100, O_RDONLY, 0] },
+				{ name: 'SYS_open_by_handle_at', args: [opened, large, O_RDONLY] },
+				{ name: 'SYS_open_by_handle_at', args: [opened, small, O_RDONLY] },
+				{ name: 'SYS_read', args: [opened + 1, scratch + 200, 5] },
+			],
+			data
+		);
+	}
+
+	test('find a file again', async () => {
+		fs.mkdirSync('/handles');
+		fs.writeFileSync('/handles/file', 'hello');
+		const { results, memory } = await reopen('/handles/file', '/');
+		assert.deepEqual(results, [-Errno.EOVERFLOW, 0, opened, opened + 1, -Errno.ESTALE, 5]);
+		assert.equal(decodeUTF8(memory.slice(scratch + 200, scratch + 205)), 'hello');
+
+		const view = new DataView(memory.buffer);
+		assert.deepEqual([view.getUint32(small, true), view.getUint32(small + 4, true)], [12, 0xff]);
+		assert.deepEqual([view.getUint32(large, true), view.getUint32(large + 4, true)], [12, 1]);
+	});
+
+	test('find a cgroup by its number', async () => {
+		const proc = make_process();
+		await syscall(proc, 'mkdir', '/groups', 0o755);
+		await syscall(proc, 'mount', '', '/groups', 'cgroup2', 0, '');
+		await syscall(proc, 'mkdir', '/groups/named', 0o755);
+		const { results, memory } = await reopen('/groups/named', '/groups');
+		assert.deepEqual(results.slice(0, 4), [-Errno.EOVERFLOW, 0, opened, opened + 1]);
+		assert.equal(new DataView(memory.buffer).getBigUint64(large + 8, true), fs.statSync('/groups/named', { bigint: true }).ino);
+	});
+
+	test('are not there for files that are made up', async () => {
+		const { results } = await reopen('/proc/version', '/proc');
+		assert.deepEqual(results.slice(0, 2), [-Errno.ENOTSUP, -Errno.ENOTSUP]);
 	});
 });
 

@@ -159,6 +159,11 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 		return inode;
 	}
 
+	/** Where the file with an inode number is, if anything has looked at it before */
+	public path_of(ino: bigint): string | undefined {
+		for (const [path, inode] of this._inodes) if (inode.ino == ino && this.lookup(path)) return path;
+	}
+
 	/** Forget the inode for `path`, and for everything that was under it */
 	protected _forget(path: string): void {
 		for (const known of this._inodes.keys()) if (known == path || known.startsWith(path + '/')) this._inodes.delete(known);

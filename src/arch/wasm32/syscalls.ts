@@ -11,6 +11,9 @@ import { isAbsolute } from '@zenfs/core/path';
 import type { ProgramState, Syscalls } from '@zenfs/linux/uapi/abi';
 import {
 	AtFlag,
+	FileHandle,
+	HandleFlag,
+	max_handle_size,
 	capabilityVersion,
 	CapData,
 	CapHeader,
@@ -51,6 +54,7 @@ import { pidfd_send_signal } from '../../fs/pidfs.js';
 import { timerfd_gettime, timerfd_settime } from '../../fs/timerfd.js';
 import type { ProcessMemory } from '../../mm/nommu.js';
 import { execve } from '../../fs/exec.js';
+import { handle_target, name_to_handle, open_by_handle } from '../../fs/fhandle.js';
 import type { CloneOptions } from '../../fork.js';
 import { clone } from '../../fork.js';
 import type { Process } from '../../process.js';
@@ -910,6 +914,8 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	},
 	/** What programs from before WALI had `newfstatat` import */
 	SYS_fstatat: (proc, dirfd, path, pointer, flags) => handlers.SYS_newfstatat(proc, dirfd, path, pointer, flags),
+	SYS_name_to_handle_at: name_to_handle_at,
+	SYS_open_by_handle_at: open_by_handle_at,
 	SYS_statx: (proc, dirfd, path, flags, _mask, pointer) => do_statx(proc, dirfd, path, flags, pointer),
 	SYS_statfs: (proc, path, pointer) => fill(proc, pointer, 'statfs', path_of(proc, path)),
 	SYS_fstatfs: (proc, fd, pointer) => fill(proc, pointer, 'fstatfs', fd),
@@ -1255,6 +1261,38 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		return random.byteLength;
 	},
 };
+
+function name_to_handle_at(proc: Process, dirfd: number, path: number, pointer: number, mount_id: number, flags: number): number {
+	const { UniqueMountId, Connectable, Identifier } = HandleFlag;
+	if (flags & ~(AtFlag.Follow | AtFlag.EmptyPath | UniqueMountId | Connectable | Identifier)) throw withErrno('EINVAL');
+	if (flags & Connectable && flags & (Identifier | AtFlag.EmptyPath)) throw withErrno('EINVAL');
+
+	const { context } = proc;
+	const target = is_descriptor(proc, dirfd, path, flags)
+		? fget_raw(context, dirfd)
+		: handle_target(context, path_or_empty(proc, dirfd, path, flags), !!(flags & AtFlag.Follow));
+
+	const memory = memory_of(proc);
+	const header = memory.struct(FileHandle, pointer);
+	const room = header.handle_bytes;
+	if (room > max_handle_size) throw withErrno('EINVAL');
+
+	const handle = name_to_handle(context, target, room, flags);
+	Object.assign(header, { handle_bytes: handle.size, handle_type: handle.type });
+	memory.write(pointer + FileHandle.size, handle.bytes);
+	const id = flags & UniqueMountId ? new BigUint64Array([BigInt(handle.mount_id)]) : new Int32Array([handle.mount_id]);
+	memory.write(mount_id, new Uint8Array(id.buffer));
+	if (handle.size > room) throw withErrno('EOVERFLOW');
+	return 0;
+}
+
+async function open_by_handle_at(proc: Process, mount_fd: number, pointer: number, flags: number): Promise<number> {
+	const memory = memory_of(proc);
+	const { handle_bytes, handle_type: type } = memory.struct(FileHandle, pointer);
+	if (handle_bytes > max_handle_size) throw withErrno('EINVAL');
+	const bytes = memory.read(pointer + FileHandle.size, handle_bytes);
+	return Number(await open_by_handle(proc, mount_fd, { type, bytes }, flags, (path, flags) => ksys(proc, 'open', path, flags, 0)));
+}
 
 interface CloneTargets {
 	/** Where the parent wants the id of the child */
