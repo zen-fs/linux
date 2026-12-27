@@ -1031,6 +1031,24 @@ export enum FallocateFlag {
 	PunchHole = 2,
 }
 
+/** What `ioprio_set` is about, i.e. `IOPRIO_WHO_*` */
+export enum IoPriorityTarget {
+	Process = 1,
+	Group = 2,
+	User = 3,
+}
+
+/** How a process gets to use disks, i.e. `IOPRIO_CLASS_*` */
+export enum IoPriorityClass {
+	None = 0,
+	Realtime = 1,
+	BestEffort = 2,
+	Idle = 3,
+}
+
+/** How far the class is shifted in an I/O priority, which has a level from 0 to 7 below it */
+export const io_priority_class_shift = 13;
+
 /** What `setpriority` is about */
 export enum PriorityTarget {
 	Process = 0,

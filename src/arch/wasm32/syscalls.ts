@@ -67,7 +67,7 @@ import type { Process } from '../../process.js';
 import { info_from, kill, processes, setpgid, setsid } from '../../process.js';
 import type { Limit } from '../../rlimit.js';
 import { do_prlimit } from '../../rlimit.js';
-import { getpriority, setpriority } from '../../sched.js';
+import { getpriority, ioprio_get, ioprio_set, setpriority } from '../../sched.js';
 import type { PendingSignal, SignalDisposition, SignalSet } from '../../signal.js';
 import { SIG_DFL, Signal, signal_of, sigset_of } from '../../signal.js';
 import { chown_file, ksys_getdents, ksys_read, utimes_file } from '../../syscall/fs.js';
@@ -1230,6 +1230,8 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_sched_getaffinity: getaffinity,
 	SYS_getpriority: getpriority,
 	SYS_setpriority: setpriority,
+	SYS_ioprio_get: ioprio_get,
+	SYS_ioprio_set: ioprio_set,
 	SYS_getrlimit: (proc, resource, pointer) => prlimit(proc, 0, resource, 0, pointer),
 	SYS_setrlimit: (proc, resource, pointer) => prlimit(proc, 0, resource, pointer, 0),
 	SYS_prlimit64: prlimit,

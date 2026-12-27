@@ -5,8 +5,8 @@ import type { Process } from '@zenfs/linux';
 import { Cap, cap_bit, cap_set, cap_task_prctl, capabilities_on_exec } from '@zenfs/linux/capability';
 import { setgroups, setresuid, setreuid, setuid } from '@zenfs/linux/cred';
 import { do_prlimit } from '@zenfs/linux/rlimit';
-import { getpriority, setpriority } from '@zenfs/linux/sched';
-import { AmbientOperation, PriorityTarget, ProcessControl, ResourceLimit, SecureBit } from '@zenfs/linux/uapi/abi';
+import { getpriority, ioprio_get, ioprio_set, setpriority } from '@zenfs/linux/sched';
+import { AmbientOperation, IoPriorityTarget, PriorityTarget, ProcessControl, ResourceLimit, SecureBit } from '@zenfs/linux/uapi/abi';
 import assert from 'node:assert/strict';
 import { before, suite, test } from 'node:test';
 import { boot, make_process } from './common.ts';
@@ -184,5 +184,28 @@ suite('Priorities', () => {
 		assert.throws(() => setpriority(proc, PriorityTarget.Process, 0, 4), { code: 'EACCES' });
 		assert.throws(() => setpriority(proc, PriorityTarget.Process, make_process().pid, 6), { code: 'EPERM' });
 		assert.throws(() => getpriority(proc, PriorityTarget.Process, 1 << 30), { code: 'ESRCH' });
+	});
+});
+
+suite('I/O priority', () => {
+	const { Process: one, Group } = IoPriorityTarget;
+	const best_effort = 2 << 13;
+
+	test('is inherited, and depends on nice without one', () => {
+		const proc = make_process();
+		assert.equal(ioprio_get(proc, one, 0), 0);
+		setpriority(proc, PriorityTarget.Process, 0, 19);
+		assert.equal(ioprio_get(proc, Group, 0), best_effort | 7);
+		ioprio_set(proc, one, 0, best_effort | 3);
+		assert.equal(ioprio_get(make_process({ parent: proc }), one, 0), best_effort | 3);
+	});
+
+	test('is checked', () => {
+		const proc = make_user();
+		assert.throws(() => ioprio_set(proc, one, 0, 1 << 13), { code: 'EPERM' });
+		assert.throws(() => ioprio_set(proc, one, 0, 1), { code: 'EINVAL' });
+		assert.throws(() => ioprio_set(proc, one, 0, 7 << 13), { code: 'EINVAL' });
+		assert.throws(() => ioprio_set(proc, 4 as IoPriorityTarget, 0, 0), { code: 'EINVAL' });
+		assert.throws(() => ioprio_set(proc, one, 99999, 0), { code: 'ESRCH' });
 	});
 });

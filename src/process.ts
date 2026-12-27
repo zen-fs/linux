@@ -241,6 +241,9 @@ export class Process {
 	/** How much of the CPU the process leaves to others, from -20 to 19 */
 	public nice: number;
 
+	/** An `IoPriorityClass` and a level, or 0 when it depends on `nice`. Nothing uses this yet. */
+	public io_priority: number;
+
 	/** What the process may use of everything, by `RLIMIT_*` */
 	public readonly limits: Limits;
 
@@ -283,6 +286,7 @@ export class Process {
 		this.env = init.env ?? {};
 		this.comm = init.parent?.comm ?? comm_of(this.argv[0] ?? '');
 		this.nice = init.parent?.nice ?? 0;
+		this.io_priority = init.parent?.io_priority ?? 0;
 		this.oom_score_adj = init.parent?.oom_score_adj ?? 0;
 		this.limits = init.parent ? { ...init.parent.limits } : initial_limits();
 		this.no_new_privileges = init.parent?.no_new_privileges ?? false;
