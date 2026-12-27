@@ -57,7 +57,7 @@
 	},
 	"peerDependencies": {
 		"@types/node": "^26.0.0",
-		"@zenfs/core": "^3.0.0",
+		"@zenfs/core": "^3.1.0",
 		"kerium": "^1.4.0",
 		"memium": "^1.2.0",
 		"utilium": "^3.0.0"
