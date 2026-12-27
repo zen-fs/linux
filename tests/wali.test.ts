@@ -446,6 +446,25 @@ suite('Memory', () => {
 		assert.deepEqual([...memory.subarray(scratch + 64, scratch + 68)], [2, 2, 0, 0]);
 	});
 
+	test('sharing a later part of a file', async () => {
+		const contents = new Uint8Array(3 * page).map((_, i) => i / page + 1);
+		fs.writeFileSync('/shared_part', contents);
+
+		const { results } = await run(
+			[
+				{ name: 'SYS_open', args: [scratch, O_RDWR, 0] },
+				map(2 * page, MapFlag.Shared, opened, page),
+				{ name: 'SYS_open', args: [scratch + 32, 0o102, 0o644] },
+				{ name: 'SYS_write', args: [opened + 1, wasm_page + page - 1, 2] },
+				{ name: 'SYS_pread64', args: [opened, wasm_page, 4, 0n] },
+			],
+			memory_with({ [scratch]: '/shared_part', [scratch + 32]: '/written_part' })
+		);
+		assert.deepEqual(results, [opened, wasm_page, opened + 1, 2, 4]);
+		assert.deepEqual([...fs.readFileSync('/written_part')], [2, 3]);
+		assert.deepEqual([...fs.readFileSync('/shared_part').subarray(page, page + 5)], [1, 1, 1, 1, 2]);
+	});
+
 	test('devices', async () => {
 		const areas: DeviceMapping[] = [];
 		let closed = 0;

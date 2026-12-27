@@ -67,13 +67,35 @@ export class SharedArea {
 		const { vnode } = file;
 		flush_mappings(vnode);
 		if (synced) {
-			// The process could change this since it was copied
+			// The process could change this since it was copied, and still can
 			this.synced = synced;
 			this.flush();
-		} else if (writable) this.synced = new Uint8Array(memory.byteLength);
+			this.catch_up(synced);
+		} else {
+			if (writable) this.synced = new Uint8Array(memory.byteLength);
+			this.refresh(offset, offset + memory.byteLength);
+		}
 
 		mappings.getOrInsertComputed(vnode, () => new Set()).add(this);
-		this.refresh(0, memory.byteLength);
+	}
+
+	/** Get only what changed in the file, since the process could be changing the rest */
+	protected catch_up(synced: Uint8Array): void {
+		const contents = this.contents(this.offset, this.offset + this.memory.byteLength);
+		for (const start of changed_blocks(contents, synced, 0, contents.byteLength)) {
+			const block = contents.subarray(start, start + block_size);
+			const previous = synced.slice(start, start + block_size);
+			for (const [from, to] of changes(block, previous)) this.receive(block.subarray(from, to), this.offset + start + from);
+		}
+	}
+
+	/** What is in a part of the file, which is zeros after its end */
+	protected contents(from: number, to: number): Uint8Array {
+		const { vnode } = this.file;
+		const data = new Uint8Array(to - from);
+		const available = Math.min(to, vnode.inode.size);
+		if (available > from) vnode.readSync(data.subarray(0, available - from), from, available);
+		return data;
 	}
 
 	/** A copy of what the mapping was when it was last synced, for a copy of the process */
@@ -133,17 +155,11 @@ export class SharedArea {
 		this.synced?.set(part, start + skipped);
 	}
 
-	/** Get what is in a part of the file, which is zeros after its end */
+	/** Replace a part of the mapping with what is in the file */
 	public refresh(start: number, end: number): void {
 		const from = Math.max(start, this.offset);
 		const to = Math.min(end, this.offset + this.memory.byteLength);
-		if (from >= to) return;
-
-		const { vnode } = this.file;
-		const data = new Uint8Array(to - from);
-		const available = Math.min(to, vnode.inode.size);
-		if (available > from) vnode.readSync(data.subarray(0, available - from), from, available);
-		this.receive(data, from);
+		if (from < to) this.receive(this.contents(from, to), from);
 	}
 
 	/** Unmap this, i.e. `vm_ops->close` */
