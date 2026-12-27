@@ -6,6 +6,7 @@ export * from './kobject.js';
 export * from './module.js';
 export * from './power.js';
 export * from './process.js';
+export * from './reboot.js';
 export * from './resources.js';
 export * from './signal.js';
 export * from './thread.js';

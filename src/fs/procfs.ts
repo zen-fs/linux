@@ -16,6 +16,7 @@ import { current, processes } from '../process.js';
 import { ptrace_may_access } from '../ptrace.js';
 import type { SignalSet } from '../signal.js';
 import { sigset_of } from '../signal.js';
+import { ctrl_alt_del_restarts, set_ctrl_alt_del } from '../reboot.js';
 import { domainname_events, hostname_events, init_uts, set_domainname, set_hostname } from '../uts.js';
 import { namespace_types } from '../nsproxy.js';
 import { namespace_handle, namespace_name } from './nsfs.js';
@@ -480,6 +481,15 @@ export const proc_root: ProcRoot = new ProcRoot({
 				events: domainname_events,
 				show: () => own_uts().domainname + '\n',
 				store: value => set_domainname(own_uts(), value.trim()),
+			},
+			'ctrl-alt-del': {
+				mode: 0o644,
+				show: () => +ctrl_alt_del_restarts + '\n',
+				store: value => {
+					const restarts = parseInt(value);
+					if (Number.isNaN(restarts)) throw withErrno('EINVAL');
+					set_ctrl_alt_del(!!restarts);
+				},
 			},
 			pty: new ProcDir({
 				max: limit_file(() => pty_limits, 'max', max_ptys),

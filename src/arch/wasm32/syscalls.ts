@@ -36,6 +36,7 @@ import {
 	WaitInfo,
 } from '@zenfs/linux/uapi/abi';
 import { EpollEvent, EpollOp, TimerFlag } from '@zenfs/linux/uapi/event';
+import { Command as RebootCommand } from '@zenfs/linux/uapi/reboot';
 import type { GuestMemory } from '@zenfs/linux/uapi/ioctl';
 import { gather_ioctl, scatter_ioctl } from '@zenfs/linux/uapi/ioctl';
 import { clone_args_sizes, CloneArgs, CloneFlag, exit_signal_mask, ExtendedCloneFlag } from '@zenfs/linux/uapi/sched';
@@ -1353,6 +1354,15 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_setns: (proc, fd, flags) => ksys(proc, 'setns', fd, flags),
 	SYS_sethostname: (proc, pointer, length) => ksys(proc, 'sethostname', decodeUTF8(memory_of(proc).read(pointer, length))),
 	SYS_setdomainname: (proc, pointer, length) => ksys(proc, 'setdomainname', decodeUTF8(memory_of(proc).read(pointer, length))),
+	SYS_reboot: (proc, magic1, magic2, command, argument) =>
+		ksys(
+			proc,
+			'reboot',
+			magic1 >>> 0,
+			magic2,
+			command >>> 0,
+			command >>> 0 == (RebootCommand.RestartWith as number) ? string_of(proc, argument).slice(0, 255) : undefined
+		),
 	SYS_getrandom(proc, pointer, length) {
 		// Browsers don't fill shared memory, or more than this at once
 		const random = crypto.getRandomValues(new Uint8Array(Math.min(length, 65536)));

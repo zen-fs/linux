@@ -3,6 +3,7 @@
 import type { CapFields, WaitTarget } from './abi.js';
 import { CapData, UtsName, WaitInfo } from './abi.js';
 import { copyOut, init, syscall } from './base.js';
+import { magic1, magic2 } from './reboot.js';
 
 export { off_signal, on_signal, ready, type SignalHandler } from './base.js';
 
@@ -116,6 +117,11 @@ export function sethostname(name: string): void {
 
 export function setdomainname(name: string): void {
 	syscall('setdomainname', name);
+}
+
+/** Stop or restart the system @param command a `Command` of `./reboot.js` @param argument what to restart with */
+export function reboot(command: number, argument?: string): void {
+	syscall('reboot', magic1, magic2[0], command, argument);
 }
 
 export function capget(pid: number = 0): CapData {

@@ -2,6 +2,7 @@
 /** The process and signal syscalls */
 import { O_NONBLOCK } from '@zenfs/core/constants';
 import { CapData, UtsName, WaitInfo, WaitOption, WaitTarget } from '@zenfs/linux/uapi/abi';
+import * as reboot from '@zenfs/linux/uapi/reboot';
 import { ChildCode } from '@zenfs/linux/uapi/signal';
 import { withErrno } from 'kerium';
 import { Cap, cap_set, require_capable } from '../capability.js';
@@ -12,6 +13,7 @@ import { pidfd_getfd, pidfd_open, pidfd_process, pidfd_send_signal } from '../fs
 import { setns, unshare } from '../nsproxy.js';
 import type { ChildEvent, Process } from '../process.js';
 import { kill, processes, wait_clone_options } from '../process.js';
+import { do_reboot } from '../reboot.js';
 import { Signal, signal_of } from '../signal.js';
 import { set_domainname, set_hostname } from '../uts.js';
 import { give_setting } from './event.js';
@@ -131,6 +133,12 @@ define_syscall('sethostname', (proc, name) => {
 define_syscall('setdomainname', (proc, name) => {
 	require_capable(proc, Cap.SYS_ADMIN);
 	set_domainname(proc.uts, name);
+});
+
+define_syscall('reboot', (proc, magic1, magic2, command, argument) => {
+	require_capable(proc, Cap.SYS_BOOT);
+	if (magic1 != reboot.magic1 || !reboot.magic2.includes(magic2)) throw withErrno('EINVAL');
+	do_reboot(command, argument);
 });
 
 define_syscall('unshare', unshare);

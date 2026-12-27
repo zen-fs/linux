@@ -1378,6 +1378,8 @@ export interface Syscalls {
 	/** @param flags some of `CloneFlag`, or 0 for whichever kind of namespace `fd` is */
 	setns(fd: number, flags: number): number;
 	setdomainname(name: string): number;
+	/** @param command a `Command` of `./reboot.js` @param argument what to restart with */
+	reboot(magic1: number, magic2: number, command: number, argument?: string): number;
 
 	/** Leaves `capDataCount` `struct __user_cap_data_struct` in the region */
 	capget(pid: number): number;
