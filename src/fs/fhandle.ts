@@ -11,7 +11,7 @@ import { Cap, require_capable } from '../capability.js';
 import { CgroupFS } from '../cgroup/cgroup.js';
 import type { Process } from '../process.js';
 import { fget_raw } from './file.js';
-import { mount_namespace_of, mount_shown_as } from './namespace.js';
+import { mount_namespace_of, mount_of_handle, mount_shown_as } from './namespace.js';
 import { linked_handle } from './open.js';
 import { pidfd_create, pidfs } from './pidfs.js';
 
@@ -123,7 +123,7 @@ export function name_to_handle(
 	let { type, bytes } = (operations ?? { encode: encode_identifier }).encode(inode);
 	if (connectable) type |= TypeFlag.Connectable | (isDirectory(inode) ? TypeFlag.Directory : 0);
 
-	const mount_id = (mount && mount_shown_as($, mount)?.id) ?? 0;
+	const mount_id = mount_of_handle({ mount })?.id ?? 0;
 	const { byteLength } = bytes;
 	if (byteLength > size) [type, bytes] = [HandleType.Invalid, new Uint8Array()];
 	return { type, bytes, size: byteLength, mount_id };

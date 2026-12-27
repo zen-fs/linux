@@ -21,7 +21,7 @@ import { KernelFS } from './kernfs.js';
 import { remove_locks } from './locks.js';
 import { MemFdHandle } from './memfd.js';
 import { max_links } from './namei.js';
-import { mount_at } from './namespace.js';
+import { DetachedHandle, foreign_location, lookup_from, mount_at } from './namespace.js';
 import { nsfs, open_namespace } from './nsfs.js';
 import { open_fifo, reopen_pipe } from './pipe.js';
 
@@ -124,6 +124,8 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
 		if (isSymbolicLink(linked.inode)) throw withErrno('ELOOP');
 		if (linked.fs === nsfs) return { handle: open_namespace($, linked, parse(options.flag ?? O_RDONLY)) };
 		if (linked instanceof MemFdHandle) return { handle: reopen_memfd($, linked, parse(options.flag ?? O_RDONLY)) };
+		const location = foreign_location($, linked);
+		if (location) return lookup_from($, location, () => open_file($, location.path, options));
 		path = linked.path;
 	}
 
@@ -167,5 +169,5 @@ export async function close_file($: FSContext, fd: number): Promise<void> {
 	} finally {
 		finish_close(handle);
 	}
-	if (handle instanceof DeviceHandle) await handle.released;
+	if (handle instanceof DeviceHandle || handle instanceof DetachedHandle) await handle.released;
 }

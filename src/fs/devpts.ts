@@ -11,7 +11,7 @@ import { toDev } from '../device.js';
 import type { TTY } from '../drivers/tty/tty.js';
 import { current, processes } from '../process.js';
 import type { MountContext } from './filesystems.js';
-import { assert_options, parse_number, register_filesystem } from './filesystems.js';
+import { is_flag, is_number, is_octal, parse_number, register_filesystem } from './filesystems.js';
 import type { KFSDir, KFSFile, KFSLink } from './kernfs.js';
 import { KernelFS } from './kernfs.js';
 import { mount_namespace_of } from './namespace.js';
@@ -174,7 +174,6 @@ export class DevPTS extends KernelFS<KFSDir<PtsNode>, PtsNode, KFSLink> {
 }
 
 function read_options(context: MountContext): DevPTSOptions {
-	assert_options(context, ['gid', 'max', 'mode', 'newinstance', 'ptmxmode', 'uid']);
 	const { options, proc } = context;
 	const number = (name: string, radix: number): number | undefined => (options.has(name) ? parse_number(options.get(name), radix) : undefined);
 
@@ -197,6 +196,7 @@ const octal = (mode: number): string => mode.toString(8).padStart(3, '0');
 
 register_filesystem({
 	name: 'devpts',
+	parameters: { gid: is_number, max: is_number, mode: is_octal, newinstance: is_flag, ptmxmode: is_octal, uid: is_number },
 	mount: context => new DevPTS(read_options(context)),
 	show_options(fs: FileSystem) {
 		if (!(fs instanceof DevPTS)) return '';

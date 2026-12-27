@@ -969,8 +969,22 @@ export enum AtFlag {
 	RemoveDirectory = 0x200,
 	/** `linkat` follows a symbolic link */
 	Follow = 0x400,
+	NoAutomount = 0x800,
 	/** With an empty path, the descriptor is what is meant instead of something in it */
 	EmptyPath = 0x1000,
+	/** Along with the mounts inside of it */
+	Recursive = 0x8000,
+}
+
+/** How `mount_setattr` changes a mount, i.e. `struct mount_attr` */
+export interface MountAttributeChange {
+	/** Some of `Attribute` in `./mount.js` */
+	set: number;
+	clear: number;
+	/** One of the propagation flags of `Flag` in `./mount.js`, or 0 */
+	propagation: number;
+	/** The user namespace that says which owners to show */
+	user_namespace: number;
 }
 
 /** Flags of `name_to_handle_at`, along with `AtFlag.Follow` and `AtFlag.EmptyPath` */
@@ -1142,6 +1156,28 @@ export interface Syscalls {
 	/** @param flags some of `UnmountFlag` in `./mount.js` */
 	umount(path: string, flags: number): number;
 	pivot_root(new_root: string, put_old: string): number;
+	/** Start setting up a file system @param flags some of `OpenFlag` in `./mount.js` */
+	fsopen(type: string, flags: number): number;
+	/**
+	 * @param command one of `ConfigCommand` in `./mount.js`
+	 * @param extra the length of a binary value, the directory of a path, or the descriptor that is the value
+	 */
+	fsconfig(fd: number, command: number, name: string | undefined, value: string | Uint8Array | undefined, extra: number): number;
+	/**
+	 * Mount a file system without putting it anywhere
+	 * @param flags some of `CreateFlag` in `./mount.js`
+	 * @param attributes some of `Attribute` in `./mount.js`
+	 */
+	fsmount(fd: number, flags: number, attributes: number): number;
+	/** Start changing a file system that is mounted @param flags some of `PickFlag` in `./mount.js` */
+	fspick(dirfd: number, path: string, flags: number): number;
+	/** @param flags some of `OpenTreeFlag` in `./mount.js` and `AtFlag`, and `O_CLOEXEC` */
+	open_tree(dirfd: number, path: string, flags: number): number;
+	open_tree_attr(dirfd: number, path: string, flags: number, attributes?: MountAttributeChange): number;
+	/** @param flags some of `MoveMountFlag` in `./mount.js` */
+	move_mount(from_dirfd: number, from: string, to_dirfd: number, to: string, flags: number): number;
+	/** @param flags some of `AtFlag` */
+	mount_setattr(dirfd: number, path: string, flags: number, attributes: MountAttributeChange): number;
 	/** Write everything that is cached to every file system */
 	sync(): number;
 	syncfs(fd: number): number;

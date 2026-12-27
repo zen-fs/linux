@@ -60,6 +60,29 @@ suite('Running', () => {
 		assert.equal(decodeUTF8(memory.subarray(scratch + 200, scratch + 200 + results[10])), 'HOME=/root\nTERM=dumb\n');
 	});
 
+	test('a mount can be used before it is anywhere', async () => {
+		fs.mkdirSync('/mounted');
+		const { results } = await run(
+			[
+				{ name: 'SYS_fsopen', args: [512, 0] },
+				{ name: 'SYS_fsconfig', args: [opened, 1, 520, 528, 0] },
+				{ name: 'SYS_fsconfig', args: [opened, 6, 0, 0, 0] },
+				{ name: 'SYS_fsmount', args: [opened, 0, 0] },
+				{ name: 'SYS_mkdirat', args: [opened + 1, 536, 0o755] },
+				{ name: 'SYS_renameat', args: [opened + 1, 536, opened + 1, 544] },
+				{ name: 'SYS_renameat', args: [opened + 1, 544, AT_FDCWD, 536] },
+				{ name: 'SYS_move_mount', args: [opened + 1, 0, AT_FDCWD, 552, 4] },
+				{ name: 'SYS_mkdirat', args: [opened + 1, 536, 0o755] },
+				{ name: 'SYS_mount_setattr', args: [opened + 1, 600, 0x1000, 608, 32] },
+				{ name: 'SYS_mount_setattr', args: [opened + 1, 600, 0x1000, 608, 24] },
+				{ name: 'SYS_mkdirat', args: [opened + 1, 512, 0o755] },
+			],
+			memory_with({ 512: 'tmpfs', 520: 'size', 528: '64k', 536: 'first', 544: 'second', 552: '/mounted', 608: '\x01' })
+		);
+		assert.deepEqual(results, [opened, 0, 0, opened + 1, 0, 0, -Errno.EXDEV, 0, 0, 0, -Errno.EINVAL, -Errno.EROFS]);
+		assert.deepEqual(fs.readdirSync('/mounted').sort(), ['first', 'second']);
+	});
+
 	test('exit codes', async () => {
 		const { proc } = await start_program(assemble([{ name: 'SYS_exit_group', args: [7] }], new Uint8Array(), 0));
 		assert.equal(await proc.exited, 7);

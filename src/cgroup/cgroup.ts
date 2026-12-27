@@ -9,7 +9,7 @@ import { Mask } from '@zenfs/linux/uapi/inotify';
 import { withErrno } from 'kerium';
 import { fget_raw } from '../fs/file.js';
 import type { MountContext } from '../fs/filesystems.js';
-import { assert_options, register_filesystem } from '../fs/filesystems.js';
+import { is_flag, register_filesystem } from '../fs/filesystems.js';
 import type { KFSContents, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { FileEvents, KernelFS } from '../fs/kernfs.js';
 import { notify_both } from '../fs/notify.js';
@@ -472,7 +472,6 @@ export let mount_options: ReadonlySet<string> = new Set();
 let is_visible = false;
 
 function apply_options(context: MountContext): void {
-	assert_options(context, known_options);
 	if (context.proc.cgroup_namespace === init_cgroup_namespace) mount_options = new Set(context.options.keys());
 }
 
@@ -556,6 +555,7 @@ export const cgroupfs = new CgroupFS(cgroup_root);
 
 register_filesystem({
 	name: 'cgroup2',
+	parameters: Object.fromEntries(known_options.map(name => [name, is_flag])),
 	mount(context) {
 		apply_options(context);
 		is_visible = true;

@@ -31,7 +31,7 @@ import { get_anon_bdev } from './super.js';
 import { proc_cgroup_show, proc_cgroupstats_show } from '../cgroup/cgroup.js';
 import type { Mount } from './namespace.js';
 import { mount_namespace_of } from './namespace.js';
-import { file_systems, parse_number, register_filesystem, single_filesystem } from './filesystems.js';
+import { file_systems, is_number, is_text, parse_number, register_filesystem, single_filesystem } from './filesystems.js';
 
 /** A file in procfs. Unlike sysfs attributes, most of these are generated wholesale when read. */
 export interface ProcFile {
@@ -122,7 +122,7 @@ function show_options({ fs, flags }: Mount): { sync: string; mount: string; file
 
 /** The mounts that a process can get to, with where they are for it */
 function visible_mounts(ctx: FSContext): { mount: Mount; path: string }[] {
-	const { mounts } = mount_namespace_of(ctx);
+	const mounts = mount_namespace_of(ctx).mounts.toSorted((first, second) => first.id - second.id);
 	if (ctx.root == '/') return mounts.map(mount => ({ mount, path: mount.path }));
 	return mounts
 		.filter(({ path }) => path == ctx.root || path.startsWith(ctx.root + '/'))
@@ -515,4 +515,4 @@ export class ProcFS extends KernelFS<ProcDir, ProcFile, ProcLink> {
 	}
 }
 
-register_filesystem(single_filesystem('proc', () => new ProcFS(), ['hidepid', 'gid', 'subset']));
+register_filesystem(single_filesystem('proc', () => new ProcFS(), { hidepid: is_text, gid: is_number, subset: is_text }));

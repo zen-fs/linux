@@ -14,10 +14,19 @@ export interface MountContext {
 	readonly mounted: readonly FileSystem[];
 }
 
+/** Whether a parameter can have a value, which is `undefined` when it doesn't have one, i.e. `fs_param_type` */
+export type ParameterCheck = (value: string | undefined) => boolean;
+
+export const is_flag: ParameterCheck = value => value === undefined;
+export const is_text: ParameterCheck = value => !!value;
+export const is_number: ParameterCheck = value => /^\d+$/.test(value ?? '');
+export const is_octal: ParameterCheck = value => /^[0-7]+$/.test(value ?? '');
+
 /** A kind of file system that programs can mount, i.e. `struct file_system_type` */
 export interface FileSystemType {
 	readonly name: string;
-	/** @throws EINVAL for options it doesn't have */
+	/** The options that it has */
+	readonly parameters: Readonly<Record<string, ParameterCheck>>;
 	mount(context: MountContext): FileSystem | Promise<FileSystem>;
 	/** The path on the file system that a process mounts, if that isn't the root of it */
 	root?(proc: Process): string;
@@ -36,23 +45,6 @@ export function register_filesystem(type: FileSystemType): void {
 	file_systems.set(type.name, type);
 }
 
-/** Split up what comes after `-o` */
-export function parse_options(data: string): Map<string, string | undefined> {
-	const options = new Map<string, string | undefined>();
-	for (const option of data.split(',')) {
-		if (!option) continue;
-		const at = option.indexOf('=');
-		if (at < 0) options.set(option, undefined);
-		else options.set(option.slice(0, at), option.slice(at + 1));
-	}
-	return options;
-}
-
-/** @throws EINVAL for options that aren't one of `known` */
-export function assert_options({ options }: MountContext, known: readonly string[]): void {
-	for (const name of options.keys()) if (!known.includes(name)) throw withErrno('EINVAL', `Unknown parameter '${name}'`);
-}
-
 /** Read the value of an option @throws EINVAL when it isn't a number */
 export function parse_number(text: string | undefined, radix: number): number {
 	if (!text || !(radix == 8 ? /^[0-7]+$/ : /^\d+$/).test(text)) throw withErrno('EINVAL');
@@ -60,12 +52,6 @@ export function parse_number(text: string | undefined, radix: number): number {
 }
 
 /** A type of file system that is always the same one, i.e. `get_tree_single` */
-export function single_filesystem(name: string, create: () => FileSystem, options: readonly string[] = []): FileSystemType {
-	return {
-		name,
-		mount(context) {
-			assert_options(context, options);
-			return context.mounted.find(fs => fs.name == name) ?? create();
-		},
-	};
+export function single_filesystem(name: string, create: () => FileSystem, parameters: FileSystemType['parameters'] = {}): FileSystemType {
+	return { name, parameters, mount: ({ mounted }) => mounted.find(fs => fs.name == name) ?? create() };
 }

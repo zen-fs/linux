@@ -5,23 +5,22 @@ import { InMemoryStore, StoreFS } from '@zenfs/core';
 import { S_IFDIR } from '@zenfs/core/constants';
 import { withErrno } from 'kerium';
 import { memory_usage } from '../sysinfo.js';
-import type { MountContext } from './filesystems.js';
-import { assert_options, parse_number, register_filesystem } from './filesystems.js';
+import type { MountContext, ParameterCheck } from './filesystems.js';
+import { is_flag, is_number, is_octal, is_text, parse_number, register_filesystem } from './filesystems.js';
 
 /** `TMPFS_MAGIC` */
 export const tmpfs_magic = 0x01021994;
 
 const page_size = 4096;
 
-/** The options that make no difference here */
-const ignored_options = ['nr_inodes', 'huge', 'mpol', 'inode32', 'inode64', 'noswap', 'quota', 'usrquota', 'grpquota'];
+const is_count: ParameterCheck = value => /^\d+[kmgtpe]?$/i.test(value ?? '');
 
 /** Read a size like `64k`, i.e. `memparse` */
-function parse_size(text: string | undefined, total: number): number {
-	const [, digits, unit] = /^(\d+)([kmgtpe%]?)$/i.exec(text ?? '') ?? [];
-	if (!digits) throw withErrno('EINVAL');
-	if (unit == '%') return Math.floor((total * Number(digits)) / 100);
-	return Number(digits) * 1024 ** (unit ? 'kmgtpe'.indexOf(unit.toLowerCase()) + 1 : 0);
+function parse_size(text: string, total: number): number {
+	const unit = text.replace(/^\d+/, '');
+	const digits = parseInt(text);
+	if (unit == '%') return Math.floor((total * digits) / 100);
+	return digits * 1024 ** (unit ? 'kmgtpe'.indexOf(unit.toLowerCase()) + 1 : 0);
 }
 
 /** A store whose size `remount` can change */
@@ -41,20 +40,33 @@ const stores = new WeakMap<FileSystem, TmpStore>();
 /** @returns the size in bytes, where 0 is as much as there is */
 function read_size({ options }: MountContext): number | undefined {
 	const { total } = memory_usage();
-	const size = options.has('nr_blocks')
-		? parse_size(options.get('nr_blocks'), total) * page_size
-		: options.has('size')
-			? parse_size(options.get('size'), total)
-			: undefined;
-	return size === undefined ? undefined : Math.ceil(size / page_size) * page_size || Infinity;
+	const blocks = options.get('nr_blocks');
+	const text = options.get('size');
+	if (!blocks && !text) return;
+	const size = blocks ? parse_size(blocks, total) * page_size : parse_size(text!, total);
+	return Math.ceil(size / page_size) * page_size || Infinity;
 }
-
-const known_options = ['size', 'nr_blocks', 'mode', 'uid', 'gid', ...ignored_options];
 
 register_filesystem({
 	name: 'tmpfs',
+	parameters: {
+		size: value => /^\d+[kmgtpe%]?$/i.test(value ?? ''),
+		nr_blocks: is_count,
+		mode: is_octal,
+		uid: is_number,
+		gid: is_number,
+		// These make no difference here
+		nr_inodes: is_count,
+		huge: is_text,
+		mpol: is_text,
+		inode32: is_flag,
+		inode64: is_flag,
+		noswap: is_flag,
+		quota: is_flag,
+		usrquota: is_flag,
+		grpquota: is_flag,
+	},
 	mount(context) {
-		assert_options(context, known_options);
 		const { options, proc } = context;
 		const { euid, egid } = proc.context.credentials;
 		const size = read_size(context);
@@ -79,7 +91,6 @@ register_filesystem({
 	},
 	show_options: fs => stores.get(fs)?.shown ?? '',
 	remount(fs, context) {
-		assert_options(context, known_options);
 		const store = stores.get(fs);
 		const size = read_size(context);
 		if (!store || size === undefined) return;

@@ -8,7 +8,8 @@
 import { O_APPEND } from '@zenfs/core/constants';
 import { isFIFO, isFile, isSymbolicLink } from '@zenfs/core/internal/inode';
 import { isAbsolute } from '@zenfs/core/path';
-import type { ProgramState, Syscalls } from '@zenfs/linux/uapi/abi';
+import type { Handle } from '@zenfs/core/vfs/file';
+import type { MountAttributeChange, ProgramState, Syscalls } from '@zenfs/linux/uapi/abi';
 import {
 	AtFlag,
 	FileHandle,
@@ -38,6 +39,7 @@ import type { GuestMemory } from '@zenfs/linux/uapi/ioctl';
 import { gather_ioctl, scatter_ioctl } from '@zenfs/linux/uapi/ioctl';
 import { clone_args_sizes, CloneArgs, CloneFlag, exit_signal_mask, ExtendedCloneFlag } from '@zenfs/linux/uapi/sched';
 import type { ChildCode } from '@zenfs/linux/uapi/signal';
+import { ConfigCommand, MountAttributes } from '@zenfs/linux/uapi/mount';
 import { SignalCode } from '@zenfs/linux/uapi/signal';
 import { read_received, Timeval } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
@@ -50,6 +52,8 @@ import { epoll_wait } from '../../fs/eventpoll.js';
 import { fget, fget_raw } from '../../fs/file.js';
 import { AnsweredError } from '../../fs/ioctl.js';
 import { KernelFS } from '../../fs/kernfs.js';
+import type { MountNamespace } from '../../fs/namespace.js';
+import { foreign_location, lookup_at } from '../../fs/namespace.js';
 import { pidfd_send_signal } from '../../fs/pidfs.js';
 import { timerfd_gettime, timerfd_settime } from '../../fs/timerfd.js';
 import type { ProcessMemory } from '../../mm/nommu.js';
@@ -244,11 +248,40 @@ function path_of(proc: Process, pointer: number): string {
 	return path;
 }
 
-/** A path relative to an open directory, i.e. what `user_path_at` finds */
-function path_at(proc: Process, dirfd: number, pointer: number): string {
-	const path = path_of(proc, pointer);
-	if (dirfd == AT_FDCWD || isAbsolute(path)) return path;
-	return `${fget_raw(proc.context, dirfd).path}/${path}`;
+/** The open directory that a path starts from, if there is one */
+function directory_of(proc: Process, dirfd: number, path: string): Handle | undefined {
+	return dirfd == AT_FDCWD || isAbsolute(path) ? undefined : fget_raw(proc.context, dirfd);
+}
+
+/**
+ * Do something with a path relative to an open directory, i.e. what `user_path_at` finds
+ * @param flags with `AtFlag.EmptyPath`, an empty path is the directory
+ */
+function at<T>(proc: Process, dirfd: number, pointer: number, use: (path: string) => T, flags: number = 0): T {
+	const path = pointer || !(flags & AtFlag.EmptyPath) ? string_of(proc, pointer) : '';
+	if (!path && !(flags & AtFlag.EmptyPath)) throw withErrno('ENOENT');
+	const directory = directory_of(proc, dirfd, path);
+	return directory ? lookup_at(proc.context, directory, path, use) : use(path || '.');
+}
+
+/** Like {@link at}, for something that needs two paths on the same mount */
+function at_both<T>(
+	proc: Process,
+	[from_fd, from, flags]: [dirfd: number, pointer: number, flags: number],
+	[to_fd, to]: [dirfd: number, pointer: number],
+	use: (from: string, to: string) => T
+): T {
+	const namespace_of = (dirfd: number, pointer: number): MountNamespace | undefined => {
+		const directory = directory_of(proc, dirfd, pointer ? string_of(proc, pointer) : '');
+		return directory && foreign_location(proc.context, directory)?.namespace;
+	};
+	if (namespace_of(from_fd, from) !== namespace_of(to_fd, to)) throw withErrno('EXDEV');
+	return at(proc, from_fd, from, from => at(proc, to_fd, to, to => use(from, to)), flags);
+}
+
+/** Do something with the path of an open file */
+function at_file<T>(proc: Process, fd: number, use: (path: string) => T): T {
+	return lookup_at(proc.context, fget(proc.context, fd), '', use);
 }
 
 /** Whether a syscall is about the descriptor itself, i.e. what an empty path with `AT_EMPTY_PATH` means */
@@ -256,15 +289,9 @@ function is_descriptor(proc: Process, dirfd: number, pointer: number, flags: num
 	return !!(flags & AtFlag.EmptyPath) && dirfd != AT_FDCWD && (!pointer || !string_of(proc, pointer));
 }
 
-/** Like {@link path_at}, for a syscall with flags that an empty path can be the directory for */
-function path_or_empty(proc: Process, dirfd: number, pointer: number, flags: number): string {
-	if (flags & AtFlag.EmptyPath && (!pointer || !string_of(proc, pointer))) return dirfd == AT_FDCWD ? '.' : fget_raw(proc.context, dirfd).path;
-	return path_at(proc, dirfd, pointer);
-}
-
 function do_fstatat(proc: Process, dirfd: number, path: number, flags: number): ReturnType<SyscallHandler<never>> {
 	if (is_descriptor(proc, dirfd, path, flags)) return ksys(proc, 'fstat', dirfd);
-	return ksys(proc, flags & AtFlag.NoFollow ? 'lstat' : 'stat', path_or_empty(proc, dirfd, path, flags));
+	return at(proc, dirfd, path, path => ksys(proc, flags & AtFlag.NoFollow ? 'lstat' : 'stat', path), flags);
 }
 
 async function do_statx(proc: Process, dirfd: number, path: number, flags: number, pointer: number): Promise<number> {
@@ -295,7 +322,7 @@ function do_utimes(proc: Process, dirfd: number, path: number, times: (number | 
 		return 0;
 	}
 	if (!path && dirfd != AT_FDCWD) return ksys(proc, 'futimes', dirfd, atime, mtime);
-	return ksys(proc, 'utimes', path_or_empty(proc, dirfd, path, flags), atime, mtime, !!(flags & AtFlag.NoFollow));
+	return at(proc, dirfd, path, path => ksys(proc, 'utimes', path, atime, mtime, !!(flags & AtFlag.NoFollow)), flags);
 }
 
 /** The two times that `utimensat` is given */
@@ -319,7 +346,7 @@ function read_timevals(memory: ProcessMemory, pointer: number): number[] {
 }
 
 function do_rename(proc: Process, from_fd: number, from: number, to_fd: number, to: number, flags: number = 0): ReturnType<SyscallHandler<never>> {
-	return ksys(proc, 'rename', path_at(proc, from_fd, from), path_at(proc, to_fd, to), flags);
+	return at_both(proc, [from_fd, from, 0], [to_fd, to], (from, to) => ksys(proc, 'rename', from, to, flags));
 }
 
 /** Where a copy starts, which is what the file is at unless there is a pointer to an offset */
@@ -768,7 +795,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 
 	// Files
 	SYS_open: (proc, path, flags, mode) => ksys(proc, 'open', path_of(proc, path), flags, mode),
-	SYS_openat: (proc, dirfd, path, flags, mode) => ksys(proc, 'open', path_at(proc, dirfd, path), flags, mode),
+	SYS_openat: (proc, dirfd, path, flags, mode) => at(proc, dirfd, path, path => ksys(proc, 'open', path, flags, mode)),
 	SYS_openat2(proc, dirfd, path, pointer, size) {
 		const memory = memory_of(proc);
 		if (size < OpenHow.size) throw withErrno('EINVAL');
@@ -842,6 +869,21 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	},
 	SYS_umount2: (proc, path, flags) => ksys(proc, 'umount', path_of(proc, path), flags),
 	SYS_pivot_root: (proc, new_root, put_old) => ksys(proc, 'pivot_root', path_of(proc, new_root), path_of(proc, put_old)),
+	SYS_fsopen: (proc, type, flags) => ksys(proc, 'fsopen', string_of(proc, type), flags),
+	SYS_fsconfig: fsconfig,
+	SYS_fsmount: (proc, fd, flags, attributes) => ksys(proc, 'fsmount', fd, flags, attributes >>> 0),
+	SYS_fspick: (proc, dirfd, path, flags) => ksys(proc, 'fspick', dirfd, string_of(proc, path), flags),
+	SYS_open_tree: (proc, dirfd, path, flags) => ksys(proc, 'open_tree', dirfd, string_of(proc, path), flags >>> 0),
+	SYS_open_tree_attr(proc, dirfd, path, flags, pointer, size) {
+		if (!pointer && size) throw withErrno('EINVAL');
+		return ksys(proc, 'open_tree_attr', dirfd, string_of(proc, path), flags >>> 0, pointer ? read_attributes(proc, pointer, size) : undefined);
+	},
+	SYS_move_mount(proc, from_fd, from, to_fd, to, flags) {
+		const text = (pointer: number): string => (pointer ? string_of(proc, pointer) : '');
+		return ksys(proc, 'move_mount', from_fd, text(from), to_fd, text(to), flags);
+	},
+	SYS_mount_setattr: (proc, dirfd, path, flags, pointer, size) =>
+		ksys(proc, 'mount_setattr', dirfd, string_of(proc, path), flags, read_attributes(proc, pointer, size)),
 	SYS_flock: (proc, fd, operation) => ksys(proc, 'flock', fd, operation),
 	async SYS_ioctl(proc, fd, request, pointer) {
 		const memory = memory_of(proc);
@@ -920,11 +962,11 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_statfs: (proc, path, pointer) => fill(proc, pointer, 'statfs', path_of(proc, path)),
 	SYS_fstatfs: (proc, fd, pointer) => fill(proc, pointer, 'fstatfs', fd),
 	SYS_access: (proc, path, mode) => ksys(proc, 'access', path_of(proc, path), mode),
-	SYS_faccessat: (proc, dirfd, path, mode) => ksys(proc, 'access', path_at(proc, dirfd, path), mode),
-	SYS_faccessat2: (proc, dirfd, path, mode, flags) => ksys(proc, 'access', path_or_empty(proc, dirfd, path, flags), mode),
+	SYS_faccessat: (proc, dirfd, path, mode) => at(proc, dirfd, path, path => ksys(proc, 'access', path, mode)),
+	SYS_faccessat2: (proc, dirfd, path, mode, flags) => at(proc, dirfd, path, path => ksys(proc, 'access', path, mode), flags),
 	SYS_chmod: (proc, path, mode) => ksys(proc, 'chmod', path_of(proc, path), mode),
 	SYS_fchmod: (proc, fd, mode) => ksys(proc, 'fchmod', fd, mode),
-	SYS_fchmodat: (proc, dirfd, path, mode) => ksys(proc, 'chmod', path_at(proc, dirfd, path), mode),
+	SYS_fchmodat: (proc, dirfd, path, mode) => at(proc, dirfd, path, path => ksys(proc, 'chmod', path, mode)),
 	SYS_chown: (proc, path, uid, gid) => ksys(proc, 'chown', path_of(proc, path), uid, gid),
 	SYS_fchown: (proc, fd, uid, gid) => ksys(proc, 'fchown', fd, uid, gid),
 	SYS_lchown: (proc, path, uid, gid) => ksys(proc, 'chown', path_of(proc, path), uid, gid, true),
@@ -933,7 +975,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 			chown_file(fget_raw(proc.context, dirfd), uid, gid);
 			return 0;
 		}
-		return ksys(proc, 'chown', path_or_empty(proc, dirfd, path, flags), uid, gid, !!(flags & AtFlag.NoFollow));
+		return at(proc, dirfd, path, path => ksys(proc, 'chown', path, uid, gid, !!(flags & AtFlag.NoFollow)), flags);
 	},
 	SYS_umask: (proc, mask) => ksys(proc, 'umask', mask),
 	SYS_utimensat: (proc, dirfd, path, times, flags) => do_utimes(proc, dirfd, path, read_times(memory_of(proc), times), flags),
@@ -951,33 +993,33 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_listxattr: (proc, path, pointer, size) => fill_xattr(proc, pointer, size, 'listxattr', path_of(proc, path), false),
 	SYS_llistxattr: (proc, path, pointer, size) => fill_xattr(proc, pointer, size, 'listxattr', path_of(proc, path), true),
 	SYS_fgetxattr: (proc, fd, name, pointer, size) =>
-		fill_xattr(proc, pointer, size, 'getxattr', fget(proc.context, fd).path, string_of(proc, name), false),
+		at_file(proc, fd, path => fill_xattr(proc, pointer, size, 'getxattr', path, string_of(proc, name), false)),
 	SYS_fsetxattr: (proc, fd, name, pointer, size) =>
-		ksys(proc, 'setxattr', fget(proc.context, fd).path, string_of(proc, name), memory_of(proc).read(pointer, size), false),
-	SYS_fremovexattr: (proc, fd, name) => ksys(proc, 'removexattr', fget(proc.context, fd).path, string_of(proc, name), false),
-	SYS_flistxattr: (proc, fd, pointer, size) => fill_xattr(proc, pointer, size, 'listxattr', fget(proc.context, fd).path, false),
+		at_file(proc, fd, path => ksys(proc, 'setxattr', path, string_of(proc, name), memory_of(proc).read(pointer, size), false)),
+	SYS_fremovexattr: (proc, fd, name) => at_file(proc, fd, path => ksys(proc, 'removexattr', path, string_of(proc, name), false)),
+	SYS_flistxattr: (proc, fd, pointer, size) => at_file(proc, fd, path => fill_xattr(proc, pointer, size, 'listxattr', path, false)),
 
 	// Directories and names
 	SYS_getdents64: (proc, fd, pointer, size) => ksys_getdents(proc, fd, memory_of(proc).range(pointer, size)),
 	SYS_mkdir: (proc, path, mode) => ksys(proc, 'mkdir', path_of(proc, path), mode),
-	SYS_mkdirat: (proc, dirfd, path, mode) => ksys(proc, 'mkdir', path_at(proc, dirfd, path), mode),
+	SYS_mkdirat: (proc, dirfd, path, mode) => at(proc, dirfd, path, path => ksys(proc, 'mkdir', path, mode)),
 	SYS_mknod: (proc, path, mode, dev) => ksys(proc, 'mknod', path_of(proc, path), mode, dev),
-	SYS_mknodat: (proc, dirfd, path, mode, dev) => ksys(proc, 'mknod', path_at(proc, dirfd, path), mode, dev),
+	SYS_mknodat: (proc, dirfd, path, mode, dev) => at(proc, dirfd, path, path => ksys(proc, 'mknod', path, mode, dev)),
 	SYS_rmdir: (proc, path) => ksys(proc, 'rmdir', path_of(proc, path)),
 	SYS_unlink: (proc, path) => ksys(proc, 'unlink', path_of(proc, path)),
-	SYS_unlinkat: (proc, dirfd, path, flags) => ksys(proc, flags & AtFlag.RemoveDirectory ? 'rmdir' : 'unlink', path_at(proc, dirfd, path)),
+	SYS_unlinkat: (proc, dirfd, path, flags) => at(proc, dirfd, path, path => ksys(proc, flags & AtFlag.RemoveDirectory ? 'rmdir' : 'unlink', path)),
 	SYS_rename: (proc, from, to) => ksys(proc, 'rename', path_of(proc, from), path_of(proc, to)),
 	SYS_renameat: do_rename,
 	SYS_renameat2: do_rename,
 	SYS_link: (proc, target, path) => ksys(proc, 'link', path_of(proc, target), path_of(proc, path)),
 	SYS_linkat: (proc, target_fd, target, dirfd, path, flags) =>
-		ksys(proc, 'link', path_or_empty(proc, target_fd, target, flags), path_at(proc, dirfd, path), !!(flags & AtFlag.Follow)),
+		at_both(proc, [target_fd, target, flags], [dirfd, path], (target, path) => ksys(proc, 'link', target, path, !!(flags & AtFlag.Follow))),
 	SYS_symlink: (proc, target, path) => ksys(proc, 'symlink', path_of(proc, target), path_of(proc, path)),
-	SYS_symlinkat: (proc, target, dirfd, path) => ksys(proc, 'symlink', path_of(proc, target), path_at(proc, dirfd, path)),
+	SYS_symlinkat: (proc, target, dirfd, path) => at(proc, dirfd, path, path => ksys(proc, 'symlink', path_of(proc, target), path)),
 	SYS_readlink: (proc, path, pointer, size) => fill_part(proc, pointer, size, 'readlink', path_of(proc, path)),
 	SYS_readlinkat(proc, dirfd, path, pointer, size) {
 		if (is_descriptor(proc, dirfd, path, AtFlag.EmptyPath) && !isSymbolicLink(fget_raw(proc.context, dirfd).inode)) throw withErrno('ENOENT');
-		return fill_part(proc, pointer, size, 'readlink', path_or_empty(proc, dirfd, path, AtFlag.EmptyPath));
+		return at(proc, dirfd, path, path => fill_part(proc, pointer, size, 'readlink', path), AtFlag.EmptyPath);
 	},
 	SYS_chdir: (proc, path) => ksys(proc, 'chdir', path_of(proc, path)),
 	SYS_fchdir: (proc, fd) => ksys(proc, 'fchdir', fd),
@@ -1262,6 +1304,36 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	},
 };
 
+/** How long the name and the text of a parameter can be in bytes, with the 0 at the end */
+const parameter_size = 256;
+
+function fsconfig(proc: Process, fd: number, command: ConfigCommand, name: number, value: number, extra: number): ReturnType<SyscallHandler<never>> {
+	const text = (pointer: number): string => {
+		const found = string_of(proc, pointer);
+		if (encodeUTF8(found).byteLength >= parameter_size) throw withErrno('EINVAL');
+		return found;
+	};
+	const read_value = (): string | Uint8Array =>
+		command == ConfigCommand.SetBinary
+			? memory_of(proc).read(value, Math.max(0, Math.min(extra, 1024 * 1024)))
+			: command == ConfigCommand.SetString
+				? text(value)
+				: string_of(proc, value);
+	return ksys(proc, 'fsconfig', fd, command, name ? text(name) : undefined, value ? read_value() : undefined, extra);
+}
+
+/** i.e. `copy_struct_from_user` for `struct mount_attr` */
+function read_attributes(proc: Process, pointer: number, size: number): MountAttributeChange {
+	if (size > 4096) throw withErrno('E2BIG');
+	if (size < MountAttributes.size) throw withErrno('EINVAL');
+	const memory = memory_of(proc);
+	if (memory.read(pointer + MountAttributes.size, size - MountAttributes.size).some(Boolean)) throw withErrno('E2BIG');
+	const { attr_set, attr_clr, propagation, userns_fd } = memory.struct(MountAttributes, pointer);
+	// Every flag there is fits in 32 bits
+	if ((attr_set | attr_clr | propagation) >> 31n) throw withErrno('EINVAL');
+	return { set: Number(attr_set), clear: Number(attr_clr), propagation: Number(propagation), user_namespace: Number(userns_fd) };
+}
+
 function name_to_handle_at(proc: Process, dirfd: number, path: number, pointer: number, mount_id: number, flags: number): number {
 	const { UniqueMountId, Connectable, Identifier } = HandleFlag;
 	if (flags & ~(AtFlag.Follow | AtFlag.EmptyPath | UniqueMountId | Connectable | Identifier)) throw withErrno('EINVAL');
@@ -1270,7 +1342,7 @@ function name_to_handle_at(proc: Process, dirfd: number, path: number, pointer: 
 	const { context } = proc;
 	const target = is_descriptor(proc, dirfd, path, flags)
 		? fget_raw(context, dirfd)
-		: handle_target(context, path_or_empty(proc, dirfd, path, flags), !!(flags & AtFlag.Follow));
+		: at(proc, dirfd, path, path => handle_target(context, path, !!(flags & AtFlag.Follow)), flags);
 
 	const memory = memory_of(proc);
 	const header = memory.struct(FileHandle, pointer);

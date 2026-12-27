@@ -16,7 +16,7 @@ import * as char_dev from './char_dev.js';
 import type { FileLocation } from './file.js';
 import { DeviceHandle, OpenDeviceFile, SharedDeviceFile } from './file.js';
 import { notify_entry, notify_removed } from './notify.js';
-import { register_filesystem, single_filesystem } from './filesystems.js';
+import { is_octal, is_text, register_filesystem, single_filesystem } from './filesystems.js';
 
 /**
  * An open file a device driver is operating on, i.e. `struct file`.
@@ -376,4 +376,4 @@ export class DevTmpFS extends StoreFS<InMemoryStore> {
 	}
 }
 
-register_filesystem(single_filesystem('devtmpfs', () => new DevTmpFS(), ['mode', 'size', 'nr_inodes']));
+register_filesystem(single_filesystem('devtmpfs', () => new DevTmpFS(), { mode: is_octal, size: is_text, nr_inodes: is_text }));

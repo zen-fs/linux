@@ -3,7 +3,7 @@ import { withErrno } from 'kerium';
 import { kernel_kobj, sysfs_create_mount_point } from '../kobject.js';
 import { parse_bool, parse_number } from '../param.js';
 import { KernelFS, type KFSContents, type KFSDir } from './kernfs.js';
-import { register_filesystem, single_filesystem } from './filesystems.js';
+import { is_number, is_octal, register_filesystem, single_filesystem } from './filesystems.js';
 
 /** `/sys/kernel/debug`, the empty directory this is mounted over */
 sysfs_create_mount_point(kernel_kobj, 'debug');
@@ -310,4 +310,4 @@ export class DebugFS extends KernelFS<DebugDir, DebugFile, DebugLink> {
 	}
 }
 
-register_filesystem(single_filesystem('debugfs', () => new DebugFS(), ['mode', 'uid', 'gid']));
+register_filesystem(single_filesystem('debugfs', () => new DebugFS(), { mode: is_octal, uid: is_number, gid: is_number }));

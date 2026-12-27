@@ -58,7 +58,19 @@ import { DeviceHandle, fget, fget_raw } from '../fs/file.js';
 import { AnsweredError } from '../fs/ioctl.js';
 import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
-import { do_mount, do_umount, pivot_root } from '../fs/namespace.js';
+import { fsconfig, fsopen, fspick } from '../fs/fs_context.js';
+import {
+	do_mount,
+	do_umount,
+	foreign_location,
+	fsmount,
+	lookup_at,
+	mount_setattr,
+	move_mount,
+	open_tree,
+	open_tree_attr,
+	pivot_root,
+} from '../fs/namespace.js';
 import { creating, moving, notify_both, notify_entry, notify_file, notify_inode, notify_path, removing } from '../fs/notify.js';
 import { memfd_create } from '../fs/memfd.js';
 import { resolve_scoped } from '../fs/namei.js';
@@ -102,7 +114,8 @@ async function do_open(proc: Process, path: string, flags: number, mode: number)
 	const allowDirectory = !(flags & (O_WRONLY | O_RDWR | O_CREAT));
 
 	if (flags & (O_NOFOLLOW | O_DIRECTORY) && !path.endsWith('/')) {
-		const { stats } = vfs.resolve(proc.context, path, !!(flags & O_NOFOLLOW));
+		const linked = flags & O_NOFOLLOW ? undefined : linked_handle(proc.context, path);
+		const stats = linked?.inode ?? vfs.resolve(proc.context, path, !!(flags & O_NOFOLLOW)).stats;
 		if (stats && flags & O_DIRECTORY && !isDirectory(stats)) throw withErrno('ENOTDIR');
 		if (stats && isSymbolicLink(stats)) throw withErrno('ELOOP');
 	}
@@ -141,10 +154,12 @@ define_syscall('openat2', (proc, dirfd, path, flags, mode, resolve) => {
 	if (flags & O_PATH && flags & ~path_flags) throw withErrno('EINVAL');
 
 	const ignored = dirfd == AT_FDCWD || (isAbsolute(path) && !(resolve & InRoot));
-	const base = ignored ? '.' : fget_raw(proc.context, dirfd).path;
 	const follow = !(flags & O_NOFOLLOW) && (flags & (O_CREAT | O_EXCL)) != (O_CREAT | O_EXCL);
-	const found = resolve_scoped(proc.context, base, path, resolve, follow || path.endsWith('/'));
-	return do_open(proc, path.endsWith('/') ? found + '/' : found, flags, mode);
+	const open_from = (base: string): Promise<number> => {
+		const found = resolve_scoped(proc.context, base, path, resolve, follow || path.endsWith('/'));
+		return do_open(proc, path.endsWith('/') ? found + '/' : found, flags, mode);
+	};
+	return ignored ? open_from('.') : lookup_at(proc.context, fget_raw(proc.context, dirfd), '', open_from);
 });
 
 define_syscall('close_range', async (proc, first, last, flags) => {
@@ -554,7 +569,7 @@ define_syscall('fstatfs', (proc, fd) => give_statfs(proc, _statfs(fget_raw(proc.
 /** Lay out the entries of a directory that haven't been read yet @returns how many bytes they took */
 export function ksys_getdents(proc: Process, fd: number, into: Uint8Array): number {
 	const handle = fget(proc.context, fd);
-	const entries = vfs.readdir.call(proc.context, handle.path);
+	const entries = lookup_at(proc.context, handle, '', path => vfs.readdir.call(proc.context, path));
 	const { length, position } = write_dirents(into, entries, handle.position);
 	if (!length && position < entries.length) throw withErrno('EINVAL');
 	handle.position = position;
@@ -688,6 +703,14 @@ define_syscall('fallocate', (proc, fd, mode, offset, length) => {
 define_syscall('mount', do_mount);
 define_syscall('umount', do_umount);
 define_syscall('pivot_root', pivot_root);
+define_syscall('fsopen', fsopen);
+define_syscall('fsconfig', fsconfig);
+define_syscall('fsmount', fsmount);
+define_syscall('fspick', fspick);
+define_syscall('open_tree', open_tree);
+define_syscall('open_tree_attr', open_tree_attr);
+define_syscall('move_mount', move_mount);
+define_syscall('mount_setattr', mount_setattr);
 
 define_syscall('sync', async proc => {
 	await Promise.allSettled([...proc.context.mounts.values()].map(flush));
@@ -719,9 +742,11 @@ define_syscall('listxattr', (proc, path) => thread_of(proc).put(encodeUTF8(xattr
 
 define_syscall('chdir', (proc, path) => proc.chdir(path));
 define_syscall('fchdir', (proc, fd) => {
-	const { inode, path } = fget_raw(proc.context, fd);
-	if (!isDirectory(inode)) throw withErrno('ENOTDIR');
-	proc.chdir(path);
+	const handle = fget_raw(proc.context, fd);
+	if (!isDirectory(handle.inode)) throw withErrno('ENOTDIR');
+	// Paths can only start in a mount namespace
+	if (foreign_location(proc.context, handle)?.namespace.origin) throw withErrno('ENOTSUP');
+	proc.chdir(handle.path);
 });
 
 define_syscall('chroot', (proc, path) => {
