@@ -146,7 +146,7 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
 		}
 
 		if (opened.fs instanceof KernelFS) {
-			opened.fs.assert_open?.(opened.internalPath, opened.flag);
+			opened.fs.assert_open(opened.internalPath, opened.flag);
 			const events = opened.fs.events_of(opened.internalPath);
 			return { handle: events ? open_events($, opened, events) : opened };
 		}

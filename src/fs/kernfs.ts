@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { CreationOptions, InodeLike } from '@zenfs/core';
 import { FileSystem, Inode, InodeFlags, Sync } from '@zenfs/core';
-import { S_IFDIR, S_IFLNK, S_IFREG } from '@zenfs/core/constants';
+import { O_RDWR, O_WRONLY, S_IFDIR, S_IFLNK, S_IFREG } from '@zenfs/core/constants';
 import type { Handle } from '@zenfs/core/vfs/file';
 import { withErrno } from 'kerium';
 import { _throw, decodeUTF8, encodeUTF8 } from 'utilium';
@@ -112,8 +112,17 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 		return this.is_link(node) ? node.handle : undefined;
 	}
 
-	/** Check whether a file can be opened in some way, beyond what its permissions say */
-	public assert_open?(path: string, flags: number): void;
+	/** Whether nobody can open a file in a way that its mode has for no one, not even root, i.e. `KERNFS_ROOT_EXTRA_OPEN_PERM_CHECK` */
+	protected readonly extra_open_check: boolean = false;
+
+	/** @throws EACCES when `extra_open_check` doesn't allow it */
+	public assert_open(path: string, flags: number): void {
+		if (!this.extra_open_check) return;
+		const { mode } = this._lookup(path);
+		const readable = !(flags & O_WRONLY);
+		const writable = !!(flags & (O_WRONLY | O_RDWR));
+		if ((readable && !(mode & 0o444)) || (writable && !(mode & 0o222))) throw withErrno('EACCES');
+	}
 
 	/** What the file at `path` can be polled for */
 	public events_of(path: string): FileEvents | undefined {
@@ -191,8 +200,10 @@ export abstract class KernelFS<Dir extends KFSDir<File, Link>, File extends KFSF
 		}
 	}
 
+	/** This does nothing for files that are open but gone, which can still be read */
 	public touchSync(path: string, metadata: Partial<InodeLike>): void {
-		this._getInode(path, this._lookup(path)).update(metadata);
+		const node = this.lookup(path);
+		if (node) this._getInode(path, node).update(metadata);
 	}
 
 	public readdirSync(path: string): string[] {

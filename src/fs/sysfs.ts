@@ -9,6 +9,8 @@ export class SysFS extends KernelFS<KObject, Attribute, KLink> {
 		super(0x62656572, 'sysfs');
 	}
 
+	protected override readonly extra_open_check = true;
+
 	protected lookup = sysfs_lookup;
 
 	protected is_dir(entry: KEntry): entry is KObject {

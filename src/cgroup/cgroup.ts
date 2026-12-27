@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** Groups of processes, i.e. version 2 of control groups. @see `<linux>/kernel/cgroup/cgroup.c` */
 import type { CreationOptions, Inode, InodeLike } from '@zenfs/core';
-import { O_RDWR, O_WRONLY, W_OK } from '@zenfs/core/constants';
+import { W_OK } from '@zenfs/core/constants';
 import { hasAccess } from '@zenfs/core/internal/inode';
 import { basename, dirname } from '@zenfs/core/path';
 import { cacheOf } from '@zenfs/core/vfs/vcache';
@@ -482,13 +482,7 @@ export class CgroupFS extends KernelFS<CgroupDir, KFSFile, KFSLink> {
 		root.id = this._getInode('/', new CgroupDir(root, 0o555)).ino;
 	}
 
-	/** i.e. `KERNFS_ROOT_EXTRA_OPEN_PERM_CHECK` */
-	public override assert_open(path: string, flags: number): void {
-		const { mode } = this._lookup(path);
-		const readable = !(flags & O_WRONLY);
-		const writable = !!(flags & (O_WRONLY | O_RDWR));
-		if ((readable && !(mode & 0o444)) || (writable && !(mode & 0o222))) throw withErrno('EACCES');
-	}
+	protected override readonly extra_open_check = true;
 
 	protected lookup(path: string): CgroupDir | KFSFile | undefined {
 		let node: CgroupDir | KFSFile | undefined = new CgroupDir(this.root, 0o555);

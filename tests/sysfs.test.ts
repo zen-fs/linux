@@ -19,6 +19,15 @@ suite('Attributes', () => {
 		assert.equal(fs.readFileSync('/sys/class/mem/null/dev', 'utf8'), '1:3\n');
 	});
 
+	test('can only be opened for what they do', async () => {
+		const kobject = new KObject('one_way');
+		kobject.create_attribute('read', () => '');
+		kobject.create_attribute('write', undefined, () => {});
+		const proc = make_process();
+		assert.equal(await syscall(proc, 'open', '/sys/one_way/read', O_WRONLY, 0), -Errno.EACCES);
+		assert.equal(await syscall(proc, 'open', '/sys/one_way/write', O_RDONLY, 0), -Errno.EACCES);
+	});
+
 	test('asynchronous show', async () => {
 		let shown = 0;
 		const kobject = new KObject('slow');
