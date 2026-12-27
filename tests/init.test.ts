@@ -25,6 +25,7 @@ test('init waits for devices to be probed', async () => {
 	const proc = await init({ quiet: true });
 	assert.equal(bound_to, driver);
 	assert.equal(proc.exe, '/bin/init');
+	assert.deepEqual(fs.readdirSync('/sys/fs'), ['cgroup']);
 	assert.match(fs.readFileSync('/proc/devices', 'utf8'), /^254 console$/m);
 	proc.exit();
 });

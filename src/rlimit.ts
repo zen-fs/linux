@@ -13,6 +13,16 @@ export interface Limit {
 
 export type Limits = Record<ResourceLimit, Limit>;
 
+/** What `nr_open` can be changed to, i.e. `sysctl_nr_open_min` and `sysctl_nr_open_max` */
+export const min_nr_open = 64;
+export const max_nr_open = 0x3fffffc0;
+
+/** `/proc/sys/fs` */
+export const file_limits = {
+	/** The most that `ResourceLimit.OpenFiles` can be raised to */
+	nr_open: 1024 * 1024,
+};
+
 const unlimited: Limit = { soft: Infinity, hard: Infinity };
 const process_limit: Limit = { soft: 4096, hard: 4096 };
 const locked_memory: Limit = { soft: 8 * 1024 * 1024, hard: 8 * 1024 * 1024 };
@@ -48,6 +58,7 @@ export function do_prlimit(proc: Process, target: Process, resource: ResourceLim
 	if (!limit) return previous;
 
 	if (limit.soft > limit.hard) throw withErrno('EINVAL');
+	if (resource == ResourceLimit.OpenFiles && limit.hard > file_limits.nr_open) throw withErrno('EPERM');
 	if (limit.hard > previous.hard) require_capable(proc, Cap.SYS_RESOURCE);
 	target.limits[resource] = limit;
 	return previous;

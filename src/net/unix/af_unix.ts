@@ -22,8 +22,11 @@ import { SHUTDOWN_MASK, ShutdownFlag, Sock } from '../core/sock.js';
 import type { ProtoOps, ReceivedMessage } from '../socket.js';
 import { Socket } from '../socket.js';
 
-/** How many datagrams can wait at a socket, i.e. `sysctl_max_dgram_qlen` */
-const max_datagrams = 10;
+/** `/proc/sys/net/unix` */
+export const unix_limits = {
+	/** How many datagrams can wait at a new socket */
+	max_dgram_qlen: 10,
+};
 
 /** The size of an address without a path, i.e. `offsetof(struct sockaddr_un, sun_path)` */
 const family_size = 2;
@@ -57,7 +60,7 @@ export class UnixSock extends Sock {
 	/** What has to be accepted. The other ends are connected already. */
 	public pending: UnixSock[] = [];
 
-	public backlog: number = max_datagrams;
+	public backlog: number = unix_limits.max_dgram_qlen;
 
 	/** Woken when the socket has room for more, i.e. `peer_wait` */
 	public readonly peer_wait = new WaitQueue();

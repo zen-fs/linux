@@ -5,11 +5,12 @@ import { O_CLOEXEC, ResourceLimit } from '@zenfs/linux/uapi/abi';
 import type { Handle } from '@zenfs/core/vfs/file';
 import { Flag } from '@zenfs/linux/uapi/mount';
 import { withErrno } from 'kerium';
-import { cap_last, initial_capabilities } from '../capability.js';
+import { Cap, cap_last, capable, initial_capabilities } from '../capability.js';
 import { initConfig } from '../init.js';
 import { modules } from '../module.js';
 import { encode_dev } from '../device.js';
 import { pageSize } from '../mm/nommu.js';
+import { kstrtoint } from '../kstrtox.js';
 import type { Process } from '../process.js';
 import { current, processes } from '../process.js';
 import { ptrace_may_access } from '../ptrace.js';
@@ -20,6 +21,8 @@ import { namespace_types } from '../nsproxy.js';
 import { namespace_handle, namespace_name } from './nsfs.js';
 import { memory_usage, uptime } from '../sysinfo.js';
 import * as block_dev from './block_dev.js';
+import { unix_limits } from '../net/unix/af_unix.js';
+import { file_limits, max_nr_open, min_nr_open } from '../rlimit.js';
 import { sectorSize } from './block_dev.js';
 import * as char_dev from './char_dev.js';
 import { max_ptys, pty_limits } from './devpts.js';
@@ -299,6 +302,13 @@ function show_status(ctx: FSContext): string {
 	);
 }
 
+function set_oom_score_adj(proc: Process | undefined, value: number): void {
+	if (!proc) throw withErrno('ESRCH');
+	if (value < -1000 || value > 1000) throw withErrno('EINVAL');
+	if (current && value < proc.oom_score_adj && !capable(current, Cap.SYS_RESOURCE)) throw withErrno('EACCES');
+	proc.oom_score_adj = value;
+}
+
 /** `/proc/<pid>`, generated for a context rather than stored */
 class ContextDir extends ProcDir {
 	public constructor(ctx: FSContext) {
@@ -319,8 +329,13 @@ class ContextDir extends ProcDir {
 				const process = proc();
 				return process ? proc_cgroup_show(process) : '';
 			}),
+			oom_score_adj: {
+				mode: 0o644,
+				show: () => (proc()?.oom_score_adj ?? 0) + '\n',
+				store: value => set_oom_score_adj(proc(), kstrtoint(value)),
+			},
 			comm: file(() => (proc()?.comm || 'context') + '\n'),
-			cmdline: file(() => proc()?.argv.join('\0') ?? ''),
+			cmdline: file(() => (proc()?.argv ?? []).map(argument => argument + '\0').join('')),
 			environ: file(() =>
 				Object.entries(proc()?.env ?? {})
 					.map(([key, value]) => `${key}=${value}\0`)
@@ -396,16 +411,21 @@ function self(): FSContext {
 	return current?.context ?? defaultContext;
 }
 
-/** One of the limits on pseudo-terminals, which can't be more than the file system has room for */
-const pty_limit = (name: 'max' | 'reserve'): ProcFile => ({
-	mode: 0o644,
-	show: () => pty_limits[name] + '\n',
-	store(value) {
-		const limit = parse_number(value.trim(), 10);
-		if (limit > max_ptys) throw withErrno('EINVAL');
-		pty_limits[name] = limit;
-	},
-});
+/** A number that can be changed, i.e. `proc_dointvec_minmax` */
+function limit_file<const Name extends string>(limits: () => Record<Name, number>, name: Name, maximum: number, minimum: number = 0): ProcFile {
+	return {
+		mode: 0o644,
+		show: () => limits()[name] + '\n',
+		store(value) {
+			const limit = parse_number(value.trim(), 10);
+			if (limit < minimum || limit > maximum) throw withErrno('EINVAL');
+			limits()[name] = limit;
+		},
+	};
+}
+
+/** `/proc/sys/kernel/random/boot_id` */
+const boot_id = crypto.randomUUID();
 
 const own_uts = (): typeof init_uts => current?.uts ?? init_uts;
 
@@ -462,9 +482,21 @@ export const proc_root: ProcRoot = new ProcRoot({
 				store: value => set_domainname(own_uts(), value.trim()),
 			},
 			pty: new ProcDir({
-				max: pty_limit('max'),
-				reserve: pty_limit('reserve'),
+				max: limit_file(() => pty_limits, 'max', max_ptys),
+				reserve: limit_file(() => pty_limits, 'reserve', max_ptys),
 				nr: file(() => pty_limits.count + '\n'),
+			}),
+			random: new ProcDir({
+				boot_id: file(() => boot_id + '\n'),
+				uuid: file(() => crypto.randomUUID() + '\n'),
+			}),
+		}),
+		fs: new ProcDir({
+			nr_open: limit_file(() => file_limits, 'nr_open', max_nr_open, min_nr_open),
+		}),
+		net: new ProcDir({
+			unix: new ProcDir({
+				max_dgram_qlen: limit_file(() => unix_limits, 'max_dgram_qlen', 0x7fffffff),
 			}),
 		}),
 	}),

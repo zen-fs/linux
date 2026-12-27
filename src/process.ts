@@ -247,6 +247,9 @@ export class Process {
 	/** Some of `SecureBit` and the locks for them */
 	public secure_bits: number;
 
+	/** How much sooner the process should be ended than others when there is no memory left, from -1000 to 1000. Nothing uses this yet. */
+	public oom_score_adj: number;
+
 	/** Whether programs can't give the process more privileges */
 	public no_new_privileges: boolean;
 
@@ -280,6 +283,7 @@ export class Process {
 		this.env = init.env ?? {};
 		this.comm = init.parent?.comm ?? comm_of(this.argv[0] ?? '');
 		this.nice = init.parent?.nice ?? 0;
+		this.oom_score_adj = init.parent?.oom_score_adj ?? 0;
 		this.limits = init.parent ? { ...init.parent.limits } : initial_limits();
 		this.no_new_privileges = init.parent?.no_new_privileges ?? false;
 		this.secure_bits = init.parent?.secure_bits ?? 0;

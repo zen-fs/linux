@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { CredentialsInit } from '@zenfs/core';
+import { fs } from '@zenfs/core';
 import type { Process } from '@zenfs/linux';
 import { Cap, cap_bit, cap_set, cap_task_prctl, capabilities_on_exec } from '@zenfs/linux/capability';
 import { setgroups, setresuid, setreuid, setuid } from '@zenfs/linux/cred';
@@ -133,6 +134,24 @@ suite('Capabilities', () => {
 });
 
 suite('Limits', () => {
+	test('there is a limit to how many files can be allowed', () => {
+		const proc = make_process();
+		fs.writeFileSync('/proc/sys/fs/nr_open', '2048\n');
+		assert.throws(() => do_prlimit(proc, proc, ResourceLimit.OpenFiles, { soft: 1, hard: 2049 }), { code: 'EPERM' });
+		do_prlimit(proc, proc, ResourceLimit.OpenFiles, { soft: 1, hard: 2048 });
+		assert.throws(() => fs.writeFileSync('/proc/sys/fs/nr_open', '63'), { code: 'EINVAL' });
+		fs.writeFileSync('/proc/sys/fs/nr_open', '1048576');
+	});
+
+	test('oom_score_adj is inherited and checked', () => {
+		const proc = make_process();
+		const path = `/proc/${proc.pid}/oom_score_adj`;
+		fs.writeFileSync(path, '-250\n');
+		assert.equal(make_process({ parent: proc }).oom_score_adj, -250);
+		assert.throws(() => fs.writeFileSync(path, '1001'), { code: 'EINVAL' });
+		assert.equal(fs.readFileSync(path, 'utf8'), '-250\n');
+	});
+
 	test('are inherited by value', () => {
 		const parent = make_process();
 		do_prlimit(parent, parent, ResourceLimit.OpenFiles, { soft: 10, hard: 20 });
