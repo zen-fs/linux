@@ -10,6 +10,8 @@ import type { KFSContents } from './fs/kernfs.js';
  */
 let root: KObject | undefined;
 
+const uuid_pattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 /**
  * Unlike Linux, we don't use ksets, ktypes, or attribute groups.
  */
@@ -101,19 +103,20 @@ export class KObject {
 	}
 
 	/**
-	 * Send a uevent described by `text`, an action optionally followed by `KEY=VALUE` pairs.
+	 * Send a uevent described by `text`, an action optionally followed by a UUID and `KEY=VALUE` pairs.
 	 * This is what writing to a `uevent` attribute does.
 	 */
 	send_uevent(text: string): void {
-		const [action, ...vars] = text.trim().split(/\s+/) as [UEventAction, ...string[]];
+		const [action, uuid, ...vars] = text.replace(/[\n\0]$/, '').split(' ') as [UEventAction, ...string[]];
 
 		if (!uevent_actions.includes(action)) throw withErrno('EINVAL');
+		if (uuid !== undefined && !uuid_pattern.test(uuid)) throw withErrno('EINVAL');
 
-		const env: UEventEnv = {};
+		const env: UEventEnv = { SYNTH_UUID: uuid ?? '0' };
 		for (const pair of vars) {
-			const i = pair.indexOf('=');
-			if (i < 1) throw withErrno('EINVAL');
-			env[pair.slice(0, i)] = pair.slice(i + 1);
+			const match = /^([a-z0-9]+)=([a-z0-9]+)$/i.exec(pair);
+			if (!match) throw withErrno('EINVAL');
+			env['SYNTH_ARG_' + match[1]] = match[2];
 		}
 
 		this.notify_uevent(action, env);

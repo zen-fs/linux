@@ -173,4 +173,27 @@ suite('uevents', () => {
 		assert.equal(fs.readFileSync('/sys/devices/parent0/uevent', 'utf8'), 'DRIVER=parental\nBUS_SAYS=parent0\n');
 		assert.equal(fs.readFileSync('/sys/devices/parent0/child0/uevent', 'utf8'), '');
 	});
+
+	test('can be sent by programs', () => {
+		const device = new Device({ name: 'synthetic0' });
+		device.register();
+		const events: UEvent[] = [];
+		uevent_listeners.add(event => void events.push(event));
+		const send = (text: string) => fs.writeFileSync('/sys/devices/synthetic0/uevent', text);
+		const uuid = 'fe4d7c9d-b8c6-4a70-9ef1-3d8a58d18eed';
+
+		send('add\n');
+		assert.equal(events.at(-1)!.env.SYNTH_UUID, '0');
+		send(`change ${uuid} A=1 B=abc`);
+		assert.deepEqual(events.at(-1)!.env, {
+			ACTION: 'change',
+			DEVPATH: '/devices/synthetic0',
+			SYNTH_UUID: uuid,
+			SYNTH_ARG_A: '1',
+			SYNTH_ARG_B: 'abc',
+		});
+
+		for (const text of ['', 'explode', 'add A=1', `add ${uuid} A`, `add ${uuid} A=`, `add ${uuid}  A=1`, `add ${uuid} A=a-b`])
+			assert.throws(() => send(text), { code: 'EINVAL' }, text);
+	});
 });
