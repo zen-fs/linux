@@ -233,4 +233,32 @@ suite('Terminals', () => {
 		assert.equal(tty.foreground, leader.pid);
 		assert.equal(leader.killed_by, undefined);
 	});
+
+	test('/proc/<pid>/stat', async () => {
+		const parent = make_process();
+		const child = make_process({ parent, argv: ['/bin/some (program)'] });
+		const stat = (): string[] => {
+			const text = fs.readFileSync(`/proc/${child.pid}/stat`, 'utf8');
+			const end = text.lastIndexOf(')');
+			return [
+				text.slice(0, end + 1),
+				...text
+					.slice(end + 2)
+					.trim()
+					.split(' '),
+			];
+		};
+		child.comm = 'some (program)';
+		assert.equal(stat().length, 51);
+		assert.deepEqual(stat().slice(0, 5), [`${child.pid} (some (program))`, 'R', String(parent.pid), String(child.pgid), String(child.sid)]);
+
+		const start = Number(stat()[20]);
+		assert.ok(start > 0 && start <= Number(fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0]) * 100 + 1);
+
+		child.kill('SIGSTOP');
+		assert.equal(stat()[1], 'T');
+		child.kill('SIGCONT');
+		await syscall(child, 'exit', 3);
+		assert.deepEqual([stat()[1], stat().at(-1)], ['Z', String(3 << 8)]);
+	});
 });

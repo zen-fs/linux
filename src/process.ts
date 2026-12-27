@@ -26,6 +26,7 @@ import { initial_limits } from './rlimit.js';
 import type { PendingSignal, SignalDisposition, SignalHandler, SignalInfo, SignalLike, SignalSet } from './signal.js';
 import { default_action, SIG_DFL, SIG_IGN, sig_in_set, sig_kernel_only, Signal, signal_name, signal_of, sigset_of } from './signal.js';
 import type { ProcessMemory } from './mm/nommu.js';
+import { uptime } from './sysinfo.js';
 import type { Thread } from './thread.js';
 import type { ClockTimer, TimerSetting } from './timer.js';
 import { IntervalTimer } from './timer.js';
@@ -179,6 +180,9 @@ export class Process {
 
 	/** What was in the foreground of the terminal the session had until that hung up, i.e. `tty_old_pgrp` */
 	public old_foreground?: number;
+
+	/** How long the kernel had been running when the process was made, in seconds */
+	public readonly start_time: number = uptime();
 
 	/** The path of the program currently loaded */
 	public exe?: string;
@@ -381,7 +385,12 @@ export class Process {
 
 	/** The signals that arrived while they were blocked */
 	public get held(): SignalSet {
-		return sigset_of(...this.pending.map(({ signal }) => signal)) & this.blocked;
+		return this.raised & this.blocked;
+	}
+
+	/** The signals that nothing has handled yet, whether they are blocked or not */
+	public get raised(): SignalSet {
+		return sigset_of(...this.pending.map(({ signal }) => signal));
 	}
 
 	/** Let the thread know whether it has any signals to handle, i.e. `recalc_sigpending` */

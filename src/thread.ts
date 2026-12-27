@@ -150,6 +150,9 @@ export class Thread {
 	/** Resolves with the exit code once the thread is gone */
 	public readonly exited: Promise<number> = this._exited.promise;
 
+	/** Whether the kernel is working on something that the program is waiting for */
+	public in_syscall: boolean = false;
+
 	/** Whether there are signals for the thread to handle before the next time it returns from a syscall, i.e. `TIF_SIGPENDING` */
 	public get signal_pending(): boolean {
 		return !!Atomics.load(this.control.signal_pending, 0);
@@ -256,7 +259,9 @@ export class Thread {
 		this.control.length = 0;
 		const interrupts = this._interrupts;
 
+		this.in_syscall = sync;
 		let value = interruptible && this.signal_pending ? -ERESTARTSYS : await dispatch(proc, name, args, this.image?.syscalls);
+		this.in_syscall = false;
 		if (value == -Errno.EINTR && sync && this._interrupts != interrupts) value = -ERESTARTSYS;
 
 		await proc.hold();

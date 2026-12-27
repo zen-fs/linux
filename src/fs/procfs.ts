@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { FSContext } from '@zenfs/core';
 import { boundContexts, defaultContext } from '@zenfs/core';
-import { O_CLOEXEC } from '@zenfs/linux/uapi/abi';
+import { O_CLOEXEC, ResourceLimit } from '@zenfs/linux/uapi/abi';
 import type { Handle } from '@zenfs/core/vfs/file';
 import { Flag } from '@zenfs/linux/uapi/mount';
 import { withErrno } from 'kerium';
 import { cap_last, initial_capabilities } from '../capability.js';
 import { initConfig } from '../init.js';
 import { modules } from '../module.js';
+import { encode_dev } from '../device.js';
+import { pageSize } from '../mm/nommu.js';
+import type { Process } from '../process.js';
 import { current, processes } from '../process.js';
+import { ptrace_may_access } from '../ptrace.js';
+import type { SignalSet } from '../signal.js';
+import { sigset_of } from '../signal.js';
 import { domainname_events, hostname_events, init_uts, set_domainname, set_hostname } from '../uts.js';
 import { namespace_types } from '../nsproxy.js';
 import { namespace_handle, namespace_name } from './nsfs.js';
@@ -218,6 +224,52 @@ class FdInfoDir extends ProcDir {
 	}
 }
 
+/** What a process is doing, i.e. `get_task_state` */
+function state_of(proc: Process | undefined): string {
+	if (proc?.zombie) return 'Z (zombie)';
+	if (proc?.stopped) return 'T (stopped)';
+	return proc !== current && proc?.thread?.in_syscall ? 'S (sleeping)' : 'R (running)';
+}
+
+/** `USER_HZ` */
+const ticks_per_second = 100;
+
+enum ProcessFlag {
+	Exiting = 0x4,
+	/** Hasn't run a program of its own since it was forked */
+	ForkNoExec = 0x40,
+}
+
+/** `/proc/<pid>/stat`. The CPU time and page faults of processes aren't counted. */
+function show_stat(ctx: FSContext): string {
+	const proc = processes.get(ctx.id);
+	const state = state_of(proc);
+	const signals = (set: SignalSet): bigint => (set >> 1n) & 0x7fffffffn;
+	const memory = proc?.mm?.byteLength ?? 0;
+	const { soft: resident_limit } = proc?.limits[ResourceLimit.ResidentSet] ?? { soft: Infinity };
+	const flags = (proc?.zombie ? ProcessFlag.Exiting : 0) | (proc?.did_exec ? 0 : ProcessFlag.ForkNoExec);
+	const permitted = !!proc && (!current || ptrace_may_access(current, proc));
+	const nice = proc?.nice ?? 0;
+	const has_memory = Number(!!memory);
+
+	const fields = [
+		...[ctx.id, `(${proc?.comm || 'context'})`, state[0], ctx.parent?.id ?? 0, proc?.pgid ?? 0, proc?.sid ?? 0],
+		...[proc?.tty ? encode_dev(proc.tty.dev_t) : 0, proc?.tty ? (proc.tty.foreground ?? 0) : -1, flags],
+		// Page faults, then time in ticks
+		...[0, 0, 0, 0, 0, 0, 0, 0],
+		...[20 + nice, nice, 1, 0, Math.floor((proc?.start_time ?? 0) * ticks_per_second)],
+		...[memory, memory / pageSize, resident_limit == Infinity ? 0xffffffffffffffffn : resident_limit],
+		// Where the code and the stack are, which is 1 for what isn't told
+		...[has_memory, has_memory, 0, 0, 0],
+		...[proc?.raised ?? 0n, proc?.blocked ?? 0n, sigset_of(...(proc?.ignored ?? [])), sigset_of(...(proc?.caught ?? []))].map(signals),
+		...[Number(state[0] != 'R'), 0, 0, proc?.exit_signal ?? 0],
+		// The CPU, scheduling policy, time as a guest and the parts of the memory
+		...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+		permitted && proc.zombie ? proc.wait_status : 0,
+	];
+	return fields.join(' ') + '\n';
+}
+
 /**
  * `/proc/<pid>/status`.
  * Fields that don't mean anything for a context are still emitted, so the format is the one tools expect.
@@ -226,12 +278,11 @@ function show_status(ctx: FSContext): string {
 	const { uid, gid, euid, egid, suid, sgid, groups } = ctx.credentials;
 	const proc = processes.get(ctx.id);
 	const caps = proc?.caps ?? initial_capabilities();
-	const state = proc?.zombie ? 'Z (zombie)' : proc?.stopped ? 'T (stopped)' : 'R (running)';
 	const set = (value: bigint) => value.toString(16).padStart(16, '0');
 
 	return (
 		`Name:\t${proc?.comm || 'context'}\n` +
-		`State:\t${state}\n` +
+		`State:\t${state_of(proc)}\n` +
 		`Tgid:\t${ctx.id}\n` +
 		`Pid:\t${ctx.id}\n` +
 		`PPid:\t${ctx.parent?.id ?? 0}\n` +
@@ -264,6 +315,7 @@ class ContextDir extends ProcDir {
 			fd: new FdDir(ctx),
 			fdinfo: new FdInfoDir(ctx),
 			ns: new NamespaceDir(ctx),
+			stat: file(() => show_stat(ctx)),
 			status: file(() => show_status(ctx)),
 			mounts: { ...file(() => show_mounts(ctx)), events: mount_namespace_of(ctx).events },
 			mountinfo: { ...file(() => show_mountinfo(ctx)), events: mount_namespace_of(ctx).events },
