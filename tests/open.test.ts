@@ -170,7 +170,9 @@ suite('memfd_create', () => {
 		assert.equal(await syscall(proc, 'memfd_create', 'x'.repeat(250), 0), -Errno.EINVAL);
 		assert.equal(await syscall(proc, 'memfd_create', '', 0x100), -Errno.EINVAL);
 		assert.equal(await syscall(proc, 'memfd_create', '', MemfdFlag.Exec | MemfdFlag.NoExecSeal), -Errno.EINVAL);
-		const file = await syscall(proc, 'open', '/tree/file', O_RDWR, 0);
-		assert.equal(await syscall(proc, 'fcntl', file, GetSeals, 0), -Errno.EINVAL);
+		const temporary = await syscall(proc, 'open', '/tree/file', O_RDWR, 0);
+		assert.equal(await syscall(proc, 'fcntl', temporary, GetSeals, 0), FileSeal.Seal);
+		const other = await syscall(proc, 'open', '/proc/uptime', O_RDONLY, 0);
+		assert.equal(await syscall(proc, 'fcntl', other, GetSeals, 0), -Errno.EINVAL);
 	});
 });

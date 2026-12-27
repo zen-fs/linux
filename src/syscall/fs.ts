@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { FileSystem, FSContext, InodeLike } from '@zenfs/core';
+import type { FileSystem, FSContext, InodeLike, Mount } from '@zenfs/core';
 import { fs } from '@zenfs/core';
 import {
 	O_CREAT,
@@ -19,7 +19,7 @@ import {
 	S_IFSOCK,
 } from '@zenfs/core/constants';
 import { isDirectory, isFIFO, isFile, isSymbolicLink } from '@zenfs/core/internal/inode';
-import { isAbsolute } from '@zenfs/core/path';
+import { dirname, isAbsolute } from '@zenfs/core/path';
 import type { StatsFs } from '@zenfs/core/node/stats';
 import type { Handle } from '@zenfs/core/vfs/file';
 import { _statfs, chroot, flush } from '@zenfs/core/vfs/shared';
@@ -572,14 +572,24 @@ define_syscall('mknod', (proc, path, mode, dev) => {
 	if (is_device) handle.inode.rdev = toDev(decode_dev(dev));
 });
 
+/** The mount that the directory which something is in is on */
+const parent_mount = (proc: Process, path: string): Mount =>
+	vfs.resolve(proc.context, dirname(vfs.resolveParentReferences(proc.context, path))).mount;
+
 define_syscall('rename', (proc, from, to, flags = 0) => {
 	if (flags & ~RenameFlag.NoReplace) throw withErrno('EINVAL');
 	if (flags && vfs.resolve(proc.context, to, true).stats) throw withErrno('EEXIST');
+	if (parent_mount(proc, from) !== parent_mount(proc, to)) throw withErrno('EXDEV');
+	for (const path of [from, to]) {
+		const { path: internal, mount } = vfs.resolve(proc.context, path, true);
+		if (internal == mount.prefix) throw withErrno('EBUSY');
+	}
 	moving(proc.context, from, to, () => vfs.rename.call(proc.context, from, to));
 });
 
 define_syscall('link', (proc, target, path, follow) => {
-	const { fs, stats, fullPath } = vfs.resolve(proc.context, target, !follow);
+	const { fs, stats, fullPath, mount } = vfs.resolve(proc.context, target, !follow);
+	if (parent_mount(proc, path) !== mount) throw withErrno('EXDEV');
 	creating(proc.context, path, () => {
 		vfs.link.call(proc.context, follow ? fullPath : target, path);
 		notify_inode(fs, stats!, Mask.Attributes);

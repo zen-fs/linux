@@ -3,20 +3,24 @@ import type { FSContext } from '@zenfs/core';
 import { bindContext, boundContexts, defaultContext, fs } from '@zenfs/core';
 import { O_RDWR } from '@zenfs/core/constants';
 import { dupFD, toFD } from '@zenfs/core/vfs/file.js';
+import type { UtsNameFields } from '@zenfs/linux/uapi/abi';
 import { comm_size, SignalActionFlag, WaitOption } from '@zenfs/linux/uapi/abi';
 import { ChildCode, SignalCode } from '@zenfs/linux/uapi/signal';
 import { UV, withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import type { Capabilities } from './capability.js';
 import type { Cgroup } from './cgroup/cgroup.js';
-import { cgroup_root } from './cgroup/cgroup.js';
+import { cgroup_root, init_cgroup_namespace } from './cgroup/cgroup.js';
+import type { CgroupNamespace } from './cgroup/namespace.js';
 import { copy_capabilities, initial_capabilities } from './capability.js';
 import { console_tty } from './console.js';
 import type { TTY } from './drivers/tty/tty.js';
 import { DeviceHandle } from './fs/file.js';
 import { finish_close } from './fs/file_table.js';
 import { remove_locks } from './fs/locks.js';
+import { mount_namespace_of } from './fs/namespace.js';
 import { open_file } from './fs/open.js';
+import { put_unused } from './nsproxy.js';
 import type { Limits } from './rlimit.js';
 import { initial_limits } from './rlimit.js';
 import type { PendingSignal, SignalDisposition, SignalHandler, SignalInfo, SignalLike, SignalSet } from './signal.js';
@@ -25,6 +29,7 @@ import type { ProcessMemory } from './mm/nommu.js';
 import type { Thread } from './thread.js';
 import type { ClockTimer, TimerSetting } from './timer.js';
 import { IntervalTimer } from './timer.js';
+import { init_uts } from './uts.js';
 import { wait_event, wait_event_any, WaitQueue } from './wait.js';
 
 export interface ProcessInit {
@@ -191,6 +196,12 @@ export class Process {
 	/** The cgroup that the process is in. `Cgroup.attach` changes this. */
 	public cgroup: Cgroup;
 
+	/** What the process sees of the cgroups */
+	public cgroup_namespace: CgroupNamespace;
+
+	/** The names of the system for the process, i.e. its UTS namespace */
+	public uts: UtsNameFields;
+
 	/** Whether the process is held up because it is stopped or its cgroup is frozen */
 	public frozen: boolean = false;
 
@@ -243,6 +254,8 @@ export class Process {
 	public constructor(init: ProcessInit = {}) {
 		this.cgroup = init.parent?.cgroup ?? cgroup_root;
 		this.cgroup.can_fork();
+		this.cgroup_namespace = init.parent?.cgroup_namespace ?? init_cgroup_namespace;
+		this.uts = init.parent?.uts ?? init_uts;
 		this.parent = init.parent;
 
 		const parent = init.parent?.context ?? defaultContext;
@@ -566,6 +579,8 @@ export class Process {
 			finish_close(handle);
 			if (handle instanceof DeviceHandle && handle.released) released.push(handle.released);
 		}
+
+		put_unused(mount_namespace_of(this.context));
 
 		if (this.spawned && this.tty?.foreground === this.pgid) this.tty.foreground = this.parent?.pgid;
 		if (this.sid == this.pid) this.tty?.leave_session(this.sid);

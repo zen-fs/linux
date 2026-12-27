@@ -76,3 +76,4 @@ export * from './fs/procfs.js';
 export * from './fs/sysfs.js';
 
 export * from './init.js';
+export { setns, unshare } from './nsproxy.js';

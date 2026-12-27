@@ -1241,6 +1241,8 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	// The system
 	SYS_sysinfo: sysinfo,
 	SYS_uname: (proc, pointer) => fill(proc, pointer, 'uname'),
+	SYS_unshare: (proc, flags) => ksys(proc, 'unshare', flags),
+	SYS_setns: (proc, fd, flags) => ksys(proc, 'setns', fd, flags),
 	SYS_sethostname: (proc, pointer, length) => ksys(proc, 'sethostname', decodeUTF8(memory_of(proc).read(pointer, length))),
 	SYS_setdomainname: (proc, pointer, length) => ksys(proc, 'setdomainname', decodeUTF8(memory_of(proc).read(pointer, length))),
 	SYS_getrandom(proc, pointer, length) {

@@ -1140,6 +1140,10 @@ export interface Syscalls {
 	// The system
 	uname(): number;
 	sethostname(name: string): number;
+	/** @param flags some of `CloneFlag` */
+	unshare(flags: number): number;
+	/** @param flags some of `CloneFlag`, or 0 for whichever kind of namespace `fd` is */
+	setns(fd: number, flags: number): number;
 	setdomainname(name: string): number;
 
 	/** Leaves `capDataCount` `struct __user_cap_data_struct` in the region */

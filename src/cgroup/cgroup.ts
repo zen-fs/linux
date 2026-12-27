@@ -15,6 +15,7 @@ import { notify_both } from '../fs/notify.js';
 import { fs_kobj, kernel_kobj, KObject, sysfs_create_mount_point } from '../kobject.js';
 import { kstrtoint } from '../kstrtox.js';
 import type { Process } from '../process.js';
+import { CgroupNamespace } from './namespace.js';
 import { current, processes } from '../process.js';
 import { pids } from './pids.js';
 
@@ -287,6 +288,8 @@ export class Cgroup {
 /** The cgroup that a process is in unless it is moved, i.e. `cgrp_dfl_root` */
 export const cgroup_root = new Cgroup('');
 
+export const init_cgroup_namespace: CgroupNamespace = new CgroupNamespace(cgroup_root);
+
 /** Move the process that was written to a file, i.e. `__cgroup_procs_write` */
 function write_procs(target: Cgroup, value: string, whole_process: boolean): void {
 	const pid = kstrtoint(value.trim());
@@ -297,6 +300,8 @@ function write_procs(target: Cgroup, value: string, whole_process: boolean): voi
 	const common = target.ancestors().find(ancestor => proc.cgroup.has_ancestor(ancestor))!;
 	const inode = cacheOf(cgroupfs).statSync((common.parent ? common.path : '') + '/cgroup.procs');
 	if (current && !hasAccess(current.context, inode, W_OK)) throw withErrno('EACCES');
+	const boundary = delegated_namespace()?.root;
+	if (boundary && !(proc.cgroup.has_ancestor(boundary) && target.has_ancestor(boundary))) throw withErrno('ENOENT');
 	// The threads of a process can't be in different cgroups
 	if (!whole_process && proc.cgroup !== target) throw withErrno('ENOTSUP');
 	target.attach(proc);
@@ -371,14 +376,25 @@ const base_files: Record<string, CgroupFile> = {
 	'cpu.stat.local': { show: () => '' },
 };
 
-function make_file(cgroup: Cgroup, name: string, { not_on_root, notifies, show, store }: CgroupFile): KFSFile | undefined {
+/** The namespace of the process that is running, if it is a boundary that others were given a cgroup up to, i.e. `CGRP_ROOT_NS_DELEGATE` */
+function delegated_namespace(): CgroupNamespace | undefined {
+	const namespace = current?.cgroup_namespace;
+	return mount_options.has('nsdelegate') && namespace !== init_cgroup_namespace ? namespace : undefined;
+}
+
+function make_file(cgroup: Cgroup, name: string, { not_on_root, delegatable, notifies, show, store }: CgroupFile): KFSFile | undefined {
 	if (not_on_root && !cgroup.parent) return;
 	return {
 		mode: (show ? 0o444 : 0) | (store ? 0o200 : 0),
 		size: 0,
 		events: notifies ? cgroup.events_of(name) : undefined,
 		show: show && (() => show(cgroup)),
-		store: store && (value => store(cgroup, value)),
+		store:
+			store &&
+			(value => {
+				if (!delegatable && delegated_namespace()?.root === cgroup) throw withErrno('EPERM');
+				store(cgroup, value);
+			}),
 	};
 }
 
@@ -413,6 +429,13 @@ class CgroupDir {
 	}
 }
 
+function find_cgroup(path: string): Cgroup {
+	return path
+		.split('/')
+		.filter(Boolean)
+		.reduce((cgroup, name) => cgroup.children.get(name) ?? cgroup, cgroup_root);
+}
+
 /** `cgroup2_fs_parameters` */
 const known_options = ['nsdelegate', 'favordynmods', 'memory_localevents', 'memory_recursiveprot', 'memory_hugetlb_accounting', 'pids_localevents'];
 
@@ -424,7 +447,7 @@ let is_visible = false;
 
 function apply_options(context: MountContext): void {
 	assert_options(context, known_options);
-	mount_options = new Set(context.options.keys());
+	if (context.proc.cgroup_namespace === init_cgroup_namespace) mount_options = new Set(context.options.keys());
 }
 
 /** @see https://docs.kernel.org/admin-guide/cgroup-v2.html */
@@ -504,6 +527,8 @@ register_filesystem({
 		is_visible = true;
 		return cgroupfs;
 	},
+	root: ({ cgroup_namespace }) => cgroup_namespace.root.path,
+	show_path: (prefix, proc) => (proc?.cgroup_namespace ?? init_cgroup_namespace).path_of(find_cgroup(prefix)),
 	remount: (_, context) => apply_options(context),
 	show_options: () =>
 		known_options
@@ -514,7 +539,8 @@ register_filesystem({
 
 /** `/proc/<pid>/cgroup` */
 export function proc_cgroup_show({ cgroup }: Process): string {
-	return is_visible ? `0::${cgroup.path}${cgroup.removed ? ' (deleted)' : ''}\n` : '';
+	const namespace = current?.cgroup_namespace ?? init_cgroup_namespace;
+	return is_visible ? `0::${namespace.path_of(cgroup)}${cgroup.removed ? ' (deleted)' : ''}\n` : '';
 }
 
 /** `/proc/cgroups` */

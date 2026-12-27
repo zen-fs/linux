@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { FSContext, InodeLike } from '@zenfs/core';
+import type { FSContext, Mount, InodeLike } from '@zenfs/core';
 import { InodeFlags } from '@zenfs/core';
 import { O_RDWR, O_WRONLY } from '@zenfs/core/constants';
 import type { IoctlContext } from '@zenfs/core/internal/ioctl';
@@ -250,9 +250,10 @@ export class DeviceHandle extends Handle {
 		internalPath: string,
 		flag: number,
 		vnode: VNode,
-		public readonly file: OpenDeviceFile
+		public readonly file: OpenDeviceFile,
+		mount?: Mount
 	) {
-		super(context, path, internalPath, flag, vnode);
+		super(context, path, internalPath, flag, vnode, mount);
 	}
 
 	protected override disposeSync(force?: boolean): void {

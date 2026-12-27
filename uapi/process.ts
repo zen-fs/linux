@@ -100,6 +100,16 @@ export function uname(): UtsName {
 	return copyOut(UtsName);
 }
 
+/** Get namespaces of its own @param flags some of `CloneFlag` */
+export function unshare(flags: number): void {
+	syscall('unshare', flags);
+}
+
+/** Move to a namespace that is open, or to those of a process @param flags some of `CloneFlag`, or 0 for whichever kind of namespace `fd` is */
+export function setns(fd: number, flags: number = 0): void {
+	syscall('setns', fd, flags);
+}
+
 export function sethostname(name: string): void {
 	syscall('sethostname', name);
 }

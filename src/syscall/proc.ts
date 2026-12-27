@@ -9,10 +9,11 @@ import { execve, spawn } from '../fs/exec.js';
 import { flags_of } from '../fs/fcntl.js';
 import { fget } from '../fs/file.js';
 import { pidfd_getfd, pidfd_open, pidfd_process, pidfd_send_signal } from '../fs/pidfs.js';
+import { setns, unshare } from '../nsproxy.js';
 import type { ChildEvent, Process } from '../process.js';
 import { kill, processes, wait_clone_options } from '../process.js';
 import { Signal, signal_of } from '../signal.js';
-import { init_uts, set_domainname, set_hostname } from '../uts.js';
+import { set_domainname, set_hostname } from '../uts.js';
 import { give_setting } from './event.js';
 import { define_syscall, thread_of } from './table.js';
 
@@ -117,20 +118,23 @@ define_syscall('uname', proc => {
 	const { region } = thread_of(proc);
 	region.fill(0, 0, UtsName.size);
 
-	Object.assign(new UtsName(region.buffer, region.byteOffset), init_uts);
+	Object.assign(new UtsName(region.buffer, region.byteOffset), proc.uts);
 
 	return thread_of(proc).filled(UtsName.size);
 });
 
 define_syscall('sethostname', (proc, name) => {
 	require_capable(proc, Cap.SYS_ADMIN);
-	set_hostname(name);
+	set_hostname(proc.uts, name);
 });
 
 define_syscall('setdomainname', (proc, name) => {
 	require_capable(proc, Cap.SYS_ADMIN);
-	set_domainname(name);
+	set_domainname(proc.uts, name);
 });
+
+define_syscall('unshare', unshare);
+define_syscall('setns', setns);
 
 /** Whose capabilities a `capget` or `capset` means. Linux takes 0 for the caller. */
 function target_of(proc: Process, pid: number): Process {

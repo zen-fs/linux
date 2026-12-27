@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** @see `<linux>/fs/namei.c` */
-import type { FileSystem, FSContext } from '@zenfs/core';
+import type { FSContext, Mount } from '@zenfs/core';
 import { isDirectory, isSymbolicLink } from '@zenfs/core/internal/inode';
 import { dirname, isAbsolute, join } from '@zenfs/core/path';
 import * as vfs from '@zenfs/core/vfs/sync';
@@ -31,9 +31,9 @@ export function resolve_scoped($: FSContext, base: string, path: string, flags: 
 		real = in_root ? scope : '/';
 	};
 
-	const start = vfs.resolve($, isAbsolute(path) && !in_root ? '/' : real).fs.uuid;
-	const assert_same_mount = ({ uuid }: FileSystem): void => {
-		if (flags & ResolveFlag.NoCrossDevice && uuid != start) throw withErrno('EXDEV');
+	const start = vfs.resolve($, isAbsolute(path) && !in_root ? '/' : real).mount;
+	const assert_same_mount = (mount: Mount): void => {
+		if (flags & ResolveFlag.NoCrossDevice && mount !== start) throw withErrno('EXDEV');
 	};
 
 	if (isAbsolute(path)) jump_to_root();
@@ -47,17 +47,17 @@ export function resolve_scoped($: FSContext, base: string, path: string, flags: 
 			if (real == scope && beneath) throw withErrno('EXDEV');
 			if (real == scope && in_root) continue;
 			real = dirname(real);
-			assert_same_mount(vfs.resolve($, real).fs);
+			assert_same_mount(vfs.resolve($, real).mount);
 			continue;
 		}
 
 		const next = join(real, name);
-		const { fs, path: internal, stats } = vfs.resolve($, next, true);
+		const { fs, path: internal, stats, mount } = vfs.resolve($, next, true);
 		if (!stats) {
 			if (pending.some(Boolean)) throw withErrno('ENOENT');
 			return next;
 		}
-		assert_same_mount(fs);
+		assert_same_mount(mount);
 
 		if (!isSymbolicLink(stats)) {
 			if (pending.length && !isDirectory(stats)) throw withErrno('ENOTDIR');

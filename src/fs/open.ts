@@ -23,6 +23,7 @@ import { remove_locks } from './locks.js';
 import { MemFdHandle } from './memfd.js';
 import { mount_at } from './namespace.js';
 import { max_links } from './namei.js';
+import { nsfs, open_namespace } from './nsfs.js';
 import { open_fifo, reopen_pipe } from './pipe.js';
 
 export interface OpenedFile {
@@ -70,11 +71,14 @@ export function open_path($: FSContext, path: string, flags: number): Handle {
 		stats,
 		fullPath,
 		path: internal,
-	} = linked ? { fs: linked.fs, stats: linked.inode, fullPath: linked.path, path: linked.internalPath } : vfs.resolve($, path, !follow);
+		mount,
+	} = linked
+		? { fs: linked.fs, stats: linked.inode, fullPath: linked.path, path: linked.internalPath, mount: linked.mount }
+		: vfs.resolve($, path, !follow);
 
 	if (!stats) throw withErrno('ENOENT');
 	if ((flags & O_DIRECTORY || path.endsWith('/')) && !isDirectory(stats)) throw withErrno('ENOTDIR');
-	return new Handle($, fullPath, internal, flags & path_flags & ~O_CLOEXEC, cacheOf(fs).ref(internal, stats));
+	return new Handle($, fullPath, internal, flags & path_flags & ~O_CLOEXEC, cacheOf(fs).ref(internal, stats), mount);
 }
 
 interface SeenEvents {
@@ -99,7 +103,7 @@ function open_events($: FSContext, opened: Handle, events: FileEvents): Handle {
 	file.private_data = { events, seen: events.count };
 	void file.open();
 	// This takes over the vnode reference of the handle it replaces
-	return new DeviceHandle($, opened.path, opened.internalPath, opened.flag, opened.vnode, file);
+	return new DeviceHandle($, opened.path, opened.internalPath, opened.flag, opened.vnode, file, opened.mount);
 }
 
 /** Remember that what a file shows now was read */
@@ -119,6 +123,7 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
 		if (isFIFO(linked.inode)) return { handle: reopen_pipe($, linked, parse(options.flag ?? O_RDONLY)) };
 		if (isSocket(linked.inode)) throw withErrno('ENXIO');
 		if (isSymbolicLink(linked.inode)) throw withErrno('ELOOP');
+		if (linked.fs === nsfs) return { handle: open_namespace($, linked, parse(options.flag ?? O_RDONLY)) };
 		if (linked instanceof MemFdHandle) return { handle: reopen_memfd($, linked, parse(options.flag ?? O_RDONLY)) };
 		path = linked.path;
 	}
@@ -142,7 +147,7 @@ export function open_file($: FSContext, path: string, options: Parameters<typeof
 		const opening = file.open();
 
 		// This takes over the vnode reference of the handle it replaces
-		const handle = new DeviceHandle($, opened.path, opened.internalPath, opened.flag, opened.vnode, file);
+		const handle = new DeviceHandle($, opened.path, opened.internalPath, opened.flag, opened.vnode, file, opened.mount);
 
 		return { handle, opening };
 	} catch (error) {

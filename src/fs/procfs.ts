@@ -9,7 +9,9 @@ import { cap_last, initial_capabilities } from '../capability.js';
 import { initConfig } from '../init.js';
 import { modules } from '../module.js';
 import { current, processes } from '../process.js';
-import { init_uts, set_domainname, set_hostname } from '../uts.js';
+import { domainname_events, hostname_events, init_uts, set_domainname, set_hostname } from '../uts.js';
+import { namespace_types } from '../nsproxy.js';
+import { namespace_handle, namespace_name } from './nsfs.js';
 import { memory_usage, uptime } from '../sysinfo.js';
 import * as block_dev from './block_dev.js';
 import { sectorSize } from './block_dev.js';
@@ -125,7 +127,7 @@ function show_mounts(ctx: FSContext): string {
 	return visible_mounts(ctx)
 		.map(({ mount, path }) => {
 			const options = show_options(mount);
-			const access = mount.read_only ? 'ro' : 'rw';
+			const access = mount.read_only || mount.fs.attributes.has('no_write') ? 'ro' : 'rw';
 			return `${mangle(mount.source)} ${mangle(path)} ${mount.fs.name} ${access}${options.sync}${options.mount}${options.filesystem} 0 0\n`;
 		})
 		.join('');
@@ -136,12 +138,14 @@ function show_mountinfo(ctx: FSContext): string {
 	const namespace = mount_namespace_of(ctx);
 	return visible_mounts(ctx)
 		.map(({ mount, path }) => {
-			const { id, fs, source, group, unbindable } = mount;
+			const { id, fs, source, group, master, unbindable, prefix } = mount;
 			const options = show_options(mount);
 			const access = mount.read_only ? 'ro' : 'rw';
-			const tags = (group ? ` shared:${group}` : '') + (unbindable ? ' unbindable' : '');
-			const place = `${id} ${namespace.parent_of(mount)?.id ?? 0} 0:${get_anon_bdev(fs)} / ${mangle(path)}`;
-			return `${place} ${access}${options.mount}${tags} - ${fs.name} ${mangle(source)} ${access}${options.sync}${options.filesystem}\n`;
+			const root = file_systems.get(fs.name)?.show_path?.(prefix, current) ?? prefix;
+			const tags = (group ? ` shared:${group}` : '') + (master ? ` master:${master}` : '') + (unbindable ? ' unbindable' : '');
+			const place = `${id} ${namespace.parent_of(mount)?.id ?? 0} 0:${get_anon_bdev(fs)} ${mangle(root)} ${mangle(path)}`;
+			const super_access = fs.attributes.has('no_write') ? 'ro' : 'rw';
+			return `${place} ${access}${options.mount}${tags} - ${fs.name} ${mangle(source)} ${super_access}${options.sync}${options.filesystem}\n`;
 		})
 		.join('');
 }
@@ -168,6 +172,25 @@ class FdDir extends ProcDir {
 
 	public keys(): Iterable<string> {
 		return [...this.ctx.descriptors.keys()].map(String);
+	}
+}
+
+/** `/proc/<pid>/ns`, the namespaces that a process is in */
+class NamespaceDir extends ProcDir {
+	public constructor(protected readonly ctx: FSContext) {
+		super();
+	}
+
+	public lookup(name: string): ProcEntry | undefined {
+		const type = namespace_types.find(type => type.name == name);
+		const proc = processes.get(this.ctx.id);
+		if (!type || !proc) return;
+		const namespace = type.get(proc);
+		return new ProcLink(() => namespace_name(type, namespace), namespace_handle(this.ctx, type, namespace));
+	}
+
+	public keys(): Iterable<string> {
+		return namespace_types.map(({ name }) => name);
 	}
 }
 
@@ -239,6 +262,7 @@ class ContextDir extends ProcDir {
 			exe: new ProcLink(() => proc()?.exe ?? ''),
 			fd: new FdDir(ctx),
 			fdinfo: new FdInfoDir(ctx),
+			ns: new NamespaceDir(ctx),
 			status: file(() => show_status(ctx)),
 			mounts: { ...file(() => show_mounts(ctx)), events: mount_namespace_of(ctx).events },
 			mountinfo: { ...file(() => show_mountinfo(ctx)), events: mount_namespace_of(ctx).events },
@@ -323,6 +347,8 @@ function self(): FSContext {
 	return current?.context ?? defaultContext;
 }
 
+const own_uts = (): typeof init_uts => current?.uts ?? init_uts;
+
 /**
  * `/proc`.
  *
@@ -363,8 +389,18 @@ export const proc_root: ProcRoot = new ProcRoot({
 			ostype: file(() => init_uts.sysname + '\n'),
 			osrelease: file(() => init_uts.release + '\n'),
 			version: file(() => init_uts.version + '\n'),
-			hostname: { mode: 0o644, show: () => init_uts.nodename + '\n', store: value => set_hostname(value.trim()) },
-			domainname: { mode: 0o644, show: () => init_uts.domainname + '\n', store: value => set_domainname(value.trim()) },
+			hostname: {
+				mode: 0o644,
+				events: hostname_events,
+				show: () => own_uts().nodename + '\n',
+				store: value => set_hostname(own_uts(), value.trim()),
+			},
+			domainname: {
+				mode: 0o644,
+				events: domainname_events,
+				show: () => own_uts().domainname + '\n',
+				store: value => set_domainname(own_uts(), value.trim()),
+			},
 		}),
 	}),
 });

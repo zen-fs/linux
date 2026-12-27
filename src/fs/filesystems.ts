@@ -19,6 +19,10 @@ export interface FileSystemType {
 	readonly name: string;
 	/** @throws EINVAL for options it doesn't have */
 	mount(context: MountContext): FileSystem | Promise<FileSystem>;
+	/** The path on the file system that a process mounts, if that isn't the root of it */
+	root?(proc: Process): string;
+	/** How the path on the file system of what is mounted looks to a process, i.e. `show_path` */
+	show_path?(prefix: string, proc: Process | undefined): string;
 	/** What it was mounted with, for the ones that aren't the default, starting with a comma */
 	show_options?(fs: FileSystem): string;
 	/** Change the options of one that is mounted already */

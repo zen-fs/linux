@@ -5,6 +5,7 @@ import type { Process } from '@zenfs/linux';
 import { EPOLLERR, EPOLLIN, EPOLLPRI, mount_namespace_of } from '@zenfs/linux';
 import { all_events, InitFlag, Mask, read_events } from '@zenfs/linux/uapi/inotify';
 import { Flag, UnmountFlag } from '@zenfs/linux/uapi/mount';
+import { CloneFlag } from '@zenfs/linux/uapi/sched';
 import { decodeUTF8 } from 'utilium';
 import { Errno } from 'kerium';
 import assert from 'node:assert/strict';
@@ -107,6 +108,31 @@ suite('Mounting', () => {
 		assert.deepEqual(await mounts(), []);
 	});
 
+	test('part of a file system can be mounted, and only read there', async () => {
+		await mount('/a');
+		await syscall(proc, 'mkdir', directory + '/a/inner', 0o755);
+		await syscall(proc, 'close', await create('/a/inner/file'));
+		assert.equal(await mount('/b', Flag.Bind, '', directory + '/a/inner'), 0);
+		assert.equal(await mount('/file', Flag.Bind, '', directory + '/a/inner/file'), 0);
+		assert.deepEqual(fs.readdirSync(directory + '/b'), ['file']);
+		const mountinfo = fs.readFileSync('/proc/self/mountinfo', 'utf8');
+		assert.match(mountinfo, new RegExp(` /inner/file ${directory}/file rw`));
+
+		const fd = await syscall(proc, 'open', directory + '/b/file', O_WRONLY, 0);
+		const read_only = Flag.Remount | Flag.Bind | Flag.ReadOnly;
+		assert.equal(await mount('/b', read_only), -Errno.EBUSY);
+		await syscall(proc, 'close', fd);
+		assert.equal(await mount('/b', read_only), 0);
+		assert.equal(await create('/b/other'), -Errno.EROFS);
+		await syscall(proc, 'close', await create('/a/inner/other'));
+		assert.deepEqual(fs.readdirSync(directory + '/b'), ['file', 'other']);
+		assert.match(fs.readFileSync('/proc/self/mountinfo', 'utf8'), new RegExp(` /inner ${directory}/b ro - tmpfs none rw`));
+
+		assert.equal(await syscall(proc, 'rename', directory + '/a/inner/file', directory + '/b/moved'), -Errno.EXDEV);
+		assert.equal(await syscall(proc, 'rmdir', directory + '/b'), -Errno.EBUSY);
+		for (const path of ['/b', '/file', '/a']) assert.equal(await umount(path), 0);
+	});
+
 	test('a file system that is written to does not become read-only', async () => {
 		await mount('/a');
 		const fd = await create('/a/file');
@@ -163,11 +189,49 @@ suite('Noticing mounts', () => {
 	});
 });
 
+suite('Propagation', () => {
+	beforeEach(async () => {
+		await mount('/a');
+		await syscall(proc, 'mkdir', directory + '/a/inner', 0o755);
+		await mount('/a', Flag.Shared);
+		await mount('/b', Flag.Bind, '', directory + '/a');
+	});
+
+	test('peers have the same mounts', async () => {
+		await mount('/a/inner', 0, '', 'inner');
+		assert.deepEqual((await mounts()).slice(2), ['inner /a/inner tmpfs rw 0 0', 'inner /b/inner tmpfs rw 0 0']);
+		assert.equal(await umount('/b/inner'), 0);
+		assert.equal((await mounts()).length, 2);
+	});
+
+	test('a slave only hears from others', async () => {
+		await mount('/b', Flag.Slave);
+		await mount('/b/inner', 0, '', 'slave');
+		assert.deepEqual((await mounts()).slice(2), ['slave /b/inner tmpfs rw 0 0']);
+		await umount('/b/inner');
+		await mount('/a/inner', 0, '', 'master');
+		assert.deepEqual((await mounts()).slice(2), ['master /a/inner tmpfs rw 0 0', 'master /b/inner tmpfs rw 0 0']);
+	});
+
+	test('a private mount is left alone', async () => {
+		await mount('/b', Flag.Private);
+		await mount('/a/inner');
+		assert.equal((await mounts()).length, 3);
+	});
+
+	test('mounts reach other namespaces', async () => {
+		const inside = make_process({ parent: proc });
+		assert.equal(await syscall(inside, 'unshare', CloneFlag.NewMounts), 0);
+		await mount('/a/inner', 0, '', 'outside');
+		assert.equal((await mounts(inside)).filter(line => line.startsWith('outside')).length, 2);
+	});
+});
+
 suite('Contexts with a mount table of their own', () => {
 	let inside: Process;
 
 	beforeEach(() => {
-		inside = make_process({ context: bindContext({ mounts: Object.fromEntries(proc.context.mounts) }) });
+		inside = make_process({ context: bindContext({ mounts: proc.context.mounts }) });
 	});
 
 	test('start with the same mounts, and change only theirs', async () => {
@@ -191,7 +255,7 @@ suite('Contexts with a mount table of their own', () => {
 		const fd = await create('/a/file');
 		await syscall(proc, 'write', fd, Uint8Array.of(1, 2, 3), -1);
 		await syscall(proc, 'close', fd);
-		const holder = make_process({ context: bindContext({ mounts: Object.fromEntries(proc.context.mounts) }) });
+		const holder = make_process({ context: bindContext({ mounts: proc.context.mounts }) });
 		const notifier = await syscall(holder, 'inotify_init', InitFlag.NonBlocking);
 		await syscall(holder, 'inotify_add_watch', notifier, directory + '/a', all_events);
 		const kept = await syscall(holder, 'open', directory + '/a/file', O_WRONLY, 0);
