@@ -58,7 +58,7 @@ import { DeviceHandle, fget, fget_raw } from '../fs/file.js';
 import { AnsweredError } from '../fs/ioctl.js';
 import type { KFSDir, KFSFile, KFSLink } from '../fs/kernfs.js';
 import { KernelFS } from '../fs/kernfs.js';
-import { do_mount, do_umount } from '../fs/namespace.js';
+import { do_mount, do_umount, pivot_root } from '../fs/namespace.js';
 import { creating, moving, notify_both, notify_entry, notify_file, notify_inode, notify_path, removing } from '../fs/notify.js';
 import { memfd_create } from '../fs/memfd.js';
 import { resolve_scoped } from '../fs/namei.js';
@@ -687,6 +687,7 @@ define_syscall('fallocate', (proc, fd, mode, offset, length) => {
 
 define_syscall('mount', do_mount);
 define_syscall('umount', do_umount);
+define_syscall('pivot_root', pivot_root);
 
 define_syscall('sync', async proc => {
 	await Promise.allSettled([...proc.context.mounts.values()].map(flush));

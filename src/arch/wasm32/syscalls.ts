@@ -835,6 +835,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		return ksys(proc, 'mount', text(source), path_of(proc, path), text(type), flags, text(data));
 	},
 	SYS_umount2: (proc, path, flags) => ksys(proc, 'umount', path_of(proc, path), flags),
+	SYS_pivot_root: (proc, new_root, put_old) => ksys(proc, 'pivot_root', path_of(proc, new_root), path_of(proc, put_old)),
 	SYS_flock: (proc, fd, operation) => ksys(proc, 'flock', fd, operation),
 	async SYS_ioctl(proc, fd, request, pointer) {
 		const memory = memory_of(proc);

@@ -39,7 +39,10 @@ let last_id = 0;
 const is_inside = (path: string, directory: string): boolean => directory == '/' || path == directory || path.startsWith(directory + '/');
 
 /** Where a path that is inside of `from` is when that is moved to `to` */
-const rebase = (path: string, from: string, to: string): string => join(to, path.slice(from == '/' ? 0 : from.length));
+function rebase(path: string, from: string, to: string): string {
+	const rest = path.slice(from == '/' ? 1 : from.length);
+	return rest ? join(to, rest) : to;
+}
 
 /** `struct mount` */
 export class Mount {
@@ -47,6 +50,12 @@ export class Mount {
 
 	/** What it is mounted in, once it is */
 	public namespace?: MountNamespace;
+
+	/** What it is on top of, i.e. `mnt_parent` */
+	public parent?: Mount;
+
+	/** Whether its path leads to it, which isn't the case while something else covers that */
+	public visible: boolean = false;
 
 	/** What open files that core opened through this mount have */
 	public readonly shown = new Set<CoreMount>();
@@ -91,7 +100,7 @@ export class Mount {
 
 /** What is mounted where, i.e. `struct mnt_namespace` */
 export class MountNamespace {
-	/** From first to last, where a later one hides the ones before it at the same path */
+	/** From first to last */
 	protected mounted: Mount[] = [];
 
 	/** What anyone looking at the mount table waits for */
@@ -104,76 +113,120 @@ export class MountNamespace {
 
 	/** Every mount, after picking up what was mounted from outside */
 	public get mounts(): readonly Mount[] {
-		this.mounted = this.mounted.filter(
-			({ path, fs }) => this.table.get(path) === fs || this.mounted.some(top => top.path == path && this.table.get(path) === top.fs)
-		);
+		const gone = new Set(this.mounted.filter(({ path, fs, visible }) => visible && this.table.get(path) !== fs).map(({ path }) => path));
+		const known = new Set(this.mounted.filter(({ path, visible }) => visible && !gone.has(path)).map(({ path }) => path));
+		if (!gone.size && known.size == this.table.size) return this.mounted;
+
+		this.mounted = this.mounted.filter(({ path }) => !gone.has(path));
 		for (const [path, fs] of this.table) {
-			if (this.top(path)?.fs === fs) continue;
+			if (known.has(path)) continue;
 			const shown = this.table.getAt(path)!;
 			const { prefix, readonly } = shown;
 			const flags = (fs.attributes.has('no_atime') ? Flag.NoAccessTime : 0) | (readonly ? Flag.ReadOnly : 0);
 			const mount = new Mount(path, fs, fs.label || fs.name, flags, prefix);
 			mount.namespace = this;
+			mount.visible = true;
 			mount.shown.add(shown);
 			this.mounted.push(mount);
 		}
+		for (const mount of this.mounted) if (!mount.parent || !this.mounted.includes(mount.parent)) mount.parent = this.around(mount.path);
 		return this.mounted;
 	}
 
-	protected top(path: string): Mount | undefined {
-		return this.mounted.findLast(mount => mount.path == path);
+	/** The innermost mount that a path is in, other than what is mounted at the path itself */
+	protected around(path: string): Mount | undefined {
+		return this.mounted
+			.filter(({ path: other }) => other != path && is_inside(path, other))
+			.reduce<Mount | undefined>((found, other) => (other.path.length >= (found?.path.length ?? 0) ? other : found), undefined);
+	}
+
+	/** Go down from the root like a path lookup does, where each mount covers what was at its path */
+	protected walk(path: string): Mount {
+		let found = this.mounted.find(({ parent }) => !parent)!;
+		while (true) {
+			const next = this.mounted.filter(mount => mount.parent === found && is_inside(path, mount.path));
+			if (!next.length) return found;
+			found = next.reduce((first, other) => (other.path.length <= first.path.length ? other : first));
+		}
 	}
 
 	/** The mount that a file is on @param path from the root of the namespace */
 	public mount_of(path: string): Mount {
-		return this.mounts
-			.filter(mount => is_inside(path, mount.path))
-			.reduce((found, mount) => (mount.path.length >= found.path.length ? mount : found));
+		void this.mounts;
+		return this.walk(path);
 	}
 
-	/** What a mount is on top of, i.e. `mnt_parent` */
-	public parent_of(mount: Mount): Mount | undefined {
-		const below = this.mounts.slice(0, this.mounts.indexOf(mount)).findLast(({ path }) => path == mount.path);
-		if (below) return below;
-		const around = this.mounts.filter(({ path }) => path != mount.path && is_inside(mount.path, path));
-		return around.reduce<Mount | undefined>((found, other) => (other.path.length >= (found?.path.length ?? 0) ? other : found), undefined);
-	}
-
-	/** The mounts inside of one, starting with itself */
+	/** The mounts on top of one and on top of those, starting with itself */
 	public tree(mount: Mount): Mount[] {
-		return [mount, ...this.mounts.filter(({ path }) => path != mount.path && is_inside(path, mount.path))];
+		const found = [mount];
+		for (const each of found) found.push(...this.mounts.filter(({ parent }) => parent === each));
+		return found;
 	}
 
-	/** Have core use a mount, i.e. the one that is on top at its path */
-	protected show({ path, fs, prefix, read_only, shown }: Mount): void {
-		this.table.set(path, fs, { prefix, readonly: read_only });
-		shown.add(this.table.getAt(path)!);
+	/** Have core use the mounts that paths lead to */
+	protected refresh(): void {
+		for (const mount of this.mounted) mount.visible = false;
+
+		for (const path of new Set([...this.table.keys(), ...this.mounted.map(mount => mount.path)])) {
+			const mount = this.walk(path);
+			if (mount.path != path) {
+				this.table.delete(path);
+				continue;
+			}
+
+			mount.visible = true;
+			const known = this.table.getAt(path);
+			if (known && mount.shown.has(known)) continue;
+			this.table.set(path, mount.fs, { prefix: mount.prefix, readonly: mount.read_only });
+			mount.shown.add(this.table.getAt(path)!);
+		}
+		this.events.notify();
 	}
 
 	public attach(mount: Mount): void {
-		this.mounted = [...this.mounts, mount];
-		this.show(mount);
+		mount.parent = this.mount_of(mount.path);
+		this.mounted = [...this.mounted, mount];
+		this.refresh();
 		mount.namespace = this;
 		mount.fs._mountPoint ??= mount.path;
-		this.events.notify();
 	}
 
+	/** @param mount one that nothing else is mounted on */
 	public detach(mount: Mount): void {
 		this.mounted = this.mounts.filter(other => other != mount);
-		const below = this.top(mount.path);
-		if (below) this.show(below);
-		else this.table.delete(mount.path);
+		this.refresh();
+		mount.visible = false;
 		mount.fs._mountPoint = this.mounted.find(({ fs }) => fs === mount.fs)?.path;
-		this.events.notify();
+	}
+
+	/**
+	 * Put a mount where another one is, along with everything on top of either.
+	 * @param on the mount that the old one ends up on, which is part of the new one
+	 * @param at where that is, before anything moves
+	 */
+	public pivot(mount: Mount, old: Mount, on: Mount, at: string): void {
+		const [from, to] = [mount.path, old.path];
+		const inner = this.tree(mount);
+		const outer = this.tree(old).filter(each => !inner.includes(each));
+
+		mount.parent = old.parent;
+		old.parent = on;
+		for (const each of inner) each.path = rebase(each.path, from, to);
+		for (const each of outer) each.path = rebase(each.path, to, rebase(at, from, to));
+		this.refresh();
 	}
 
 	/** i.e. `copy_mnt_ns` */
 	public copy(): MountNamespace {
-		const copy = new MountNamespace(new MountTable(this.table));
-		copy.mounted = this.mounts.map(mount => Object.assign(mount.copy(mount.path), { namespace: copy, unbindable: mount.unbindable }));
-		for (const path of copy.table.keys()) copy.top(path)!.shown.add(copy.table.getAt(path)!);
-		namespaces.set(copy.table, copy);
-		return copy;
+		const copies = new Map(this.mounts.map(mount => [mount, mount.copy(mount.path)]));
+		const namespace = new MountNamespace(new MountTable(this.table));
+		namespace.mounted = [...copies.values()];
+		for (const [{ parent, unbindable, visible }, copy] of copies) {
+			Object.assign(copy, { namespace, unbindable, visible, parent: parent && copies.get(parent) });
+			if (visible) copy.shown.add(namespace.table.getAt(copy.path)!);
+		}
+		namespaces.set(namespace.table, namespace);
+		return namespace;
 	}
 }
 
@@ -248,7 +301,7 @@ function attach(namespace: MountNamespace, mount: Mount): void {
 
 /** Unmount something, along with its copies in everywhere that heard about it, i.e. `propagate_umount` @returns what was unmounted */
 function detach(namespace: MountNamespace, mount: Mount): Mount[] {
-	const parent = namespace.parent_of(mount);
+	const { parent } = mount;
 	const internal = parent && rebase(mount.path, parent.path, parent.prefix);
 	const detached = [mount];
 
@@ -397,9 +450,9 @@ function change_type({ namespace, mount, is_root }: MountPoint, flags: number): 
 function move_mount(proc: Process, target: MountPoint, source: string): void {
 	if (!source) throw withErrno('EINVAL');
 	const { namespace, mount, is_root, is_directory } = find_mount_point(proc, source);
-	if (!is_root || mount.path == '/') throw withErrno('EINVAL');
+	if (!is_root || !mount.parent) throw withErrno('EINVAL');
 	if (is_directory != target.is_directory) throw withErrno('ENOTDIR');
-	if (namespace.parent_of(mount)?.group) throw withErrno('EINVAL');
+	if (mount.parent.group) throw withErrno('EINVAL');
 	const moving = namespace.tree(mount);
 	if (target.mount.group && moving.some(({ unbindable }) => unbindable)) throw withErrno('EINVAL');
 	if (is_inside(target.path, mount.path)) throw withErrno('ELOOP');
@@ -410,6 +463,54 @@ function move_mount(proc: Process, target: MountPoint, source: string): void {
 		each.path = rebase(each.path, from, target.path);
 		attach(namespace, each);
 	}
+	follow(namespace, path => (is_inside(path, from) ? rebase(path, from, target.path) : path));
+}
+
+/**
+ * Change the paths that processes use after mounts moved, since those are what files are found by.
+ * @param moved where a path from before is now
+ * @param entered the same for the root and working directory of processes
+ */
+function follow(namespace: MountNamespace, moved: (path: string) => string, entered: (path: string) => string = moved): void {
+	const seen = new Set<Handle>();
+	for (const context of live_contexts()) {
+		if (mount_namespace_of(context) !== namespace) continue;
+		const { root, pwd, descriptors } = context;
+		const new_root = entered(root);
+		const from_root = (path: string): string => (is_inside(path, new_root) ? rebase(path, new_root, '/') : path);
+
+		context.root = new_root;
+		context.pwd = from_root(entered(join(root, pwd)));
+		for (const handle of descriptors.values()) {
+			if (seen.has(handle) || !handle.mount) continue;
+			seen.add(handle);
+			(handle as { path: string }).path = from_root(moved(join(root, handle.path)));
+		}
+	}
+}
+
+/** Make a mount the root of everything that uses the current one, and put that somewhere inside of it, i.e. `path_pivot_root` */
+export function pivot_root(proc: Process, new_root: string, put_old: string): void {
+	const [target, old] = [new_root, put_old].map(path => {
+		const found = find_mount_point(proc, path);
+		if (!found.is_directory) throw withErrno('ENOTDIR');
+		return found;
+	});
+	require_capable(proc, Cap.SYS_ADMIN);
+
+	const { namespace, mount } = target;
+	const root = namespace.mount_of(proc.context.root);
+	if (old.mount.group || mount.parent?.group || root.parent?.group) throw withErrno('EINVAL');
+	if (mount === root || old.mount === root) throw withErrno('EBUSY');
+	if (root.path != proc.context.root || !target.is_root) throw withErrno('EINVAL');
+	if (!is_inside(old.path, target.path) || !is_inside(target.path, root.path)) throw withErrno('EINVAL');
+
+	const [from, to] = [target.path, root.path];
+	const kept = rebase(old.path, from, to);
+	namespace.pivot(mount, root, old.mount, old.path);
+
+	const moved = (path: string): string => (is_inside(path, from) ? rebase(path, from, to) : is_inside(path, to) ? rebase(path, to, kept) : path);
+	follow(namespace, moved, path => (path == to ? to : moved(path)));
 }
 
 /** Make a new file system and mount it, i.e. `do_new_mount` */
@@ -486,7 +587,7 @@ export async function do_umount(proc: Process, path: string, flags: number): Pro
 		return;
 	}
 
-	if (!namespace.parent_of(mount)) throw withErrno('EINVAL');
+	if (!mount.parent) throw withErrno('EINVAL');
 	if (!(flags & UnmountFlag.Detach) && (tree.length > 1 || is_used(namespace, mount))) throw withErrno('EBUSY');
 
 	const detached = tree.reverse().flatMap(each => detach(namespace, each));

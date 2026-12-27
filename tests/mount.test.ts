@@ -108,6 +108,19 @@ suite('Mounting', () => {
 		assert.deepEqual(await mounts(), []);
 	});
 
+	test('a mount covers the ones inside of what it is on', async () => {
+		fs.mkdirSync(directory + '/a/inner');
+		await mount('/a/inner');
+		await syscall(proc, 'close', await create('/a/inner/hidden'));
+		await mount('/a');
+		await syscall(proc, 'mkdir', directory + '/a/inner', 0o755);
+		assert.deepEqual(fs.readdirSync(directory + '/a/inner'), []);
+		assert.equal(await umount('/a/inner'), -Errno.EINVAL);
+		await umount('/a');
+		assert.deepEqual(fs.readdirSync(directory + '/a/inner'), ['hidden']);
+		assert.equal(await umount('/a/inner'), 0);
+	});
+
 	test('part of a file system can be mounted, and only read there', async () => {
 		await mount('/a');
 		await syscall(proc, 'mkdir', directory + '/a/inner', 0o755);
@@ -268,5 +281,65 @@ suite('Contexts with a mount table of their own', () => {
 		assert.equal(await umount('/a', UnmountFlag.Detach, holder), 0);
 		await syscall(holder, 'read', notifier, 4096, -1);
 		assert.ok(read_events(region_of(holder)).some(({ mask }) => mask & Mask.Unmount));
+	});
+});
+
+suite('Changing the root', () => {
+	let child: Process;
+
+	const pivot = (new_root: string, put_old: string): Promise<number> => syscall(child, 'pivot_root', new_root, put_old);
+	const names = (path: string): string[] => fs.readdirSync.call(child.context, path).sort() as string[];
+
+	beforeEach(async () => {
+		child = make_process({ parent: proc });
+		await syscall(child, 'unshare', CloneFlag.NewMounts);
+		await mount('/a', 0, '', 'none', 'tmpfs', child);
+		for (const name of ['old', 'proc']) await syscall(child, 'mkdir', `${directory}/a/${name}`, 0o755);
+		await syscall(child, 'mount', '/proc', directory + '/a/proc', '', Flag.Bind, '');
+	});
+
+	test('everything moves along', async () => {
+		const [old_root, new_root] = await Promise.all(['/', directory + '/a'].map(path => syscall(child, 'open', path, O_RDONLY, 0)));
+		await syscall(child, 'chdir', directory + '/a');
+		assert.equal(await pivot('.', 'old'), 0);
+
+		assert.deepEqual([child.context.root, child.context.pwd], ['/', '/']);
+		assert.deepEqual(names('/'), ['old', 'proc']);
+		assert.ok(names('/old' + directory).includes('file'));
+		assert.ok(names('/proc').includes('self'));
+		assert.ok(fs.existsSync(directory + '/file'));
+
+		await syscall(child, 'fchdir', old_root);
+		assert.equal(child.cwd, '/old');
+		await syscall(child, 'fchdir', new_root);
+		assert.equal(child.cwd, '/');
+
+		await syscall(child, 'close', old_root);
+		assert.equal(await syscall(child, 'umount', '/old', 0), -Errno.EBUSY);
+		assert.equal(await syscall(child, 'umount', '/old', UnmountFlag.Detach), 0);
+		assert.deepEqual(names('/old'), []);
+		assert.deepEqual([...child.context.mounts.keys()].sort(), ['/', '/proc']);
+	});
+
+	test('the old root can be on top of the new one', async () => {
+		await syscall(child, 'chdir', directory + '/a');
+		assert.equal(await pivot('.', '.'), 0);
+		assert.ok(fs.existsSync.call(child.context, directory + '/file'));
+		assert.equal(await syscall(child, 'umount', '.', UnmountFlag.Detach), 0);
+		assert.deepEqual(names('/'), ['old', 'proc']);
+		assert.ok(names('/proc').includes('self'));
+	});
+
+	test('mistakes', async () => {
+		const new_root = directory + '/a';
+		assert.equal(await pivot(directory + '/missing', new_root), -Errno.ENOENT);
+		assert.equal(await pivot(directory + '/file', new_root), -Errno.ENOTDIR);
+		assert.equal(await pivot(directory + '/b', new_root), -Errno.EBUSY);
+		assert.equal(await pivot(new_root, directory + '/b'), -Errno.EBUSY);
+		assert.equal(await pivot(new_root + '/old', new_root), -Errno.EINVAL);
+		await syscall(child, 'mount', '', new_root, '', Flag.Shared, '');
+		assert.equal(await pivot(new_root, new_root + '/old'), -Errno.EINVAL);
+		child.caps.effective = 0n;
+		assert.equal(await pivot(new_root, new_root + '/old'), -Errno.EPERM);
 	});
 });

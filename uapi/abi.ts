@@ -1117,6 +1117,7 @@ export interface Syscalls {
 	mount(source: string, path: string, type: string, flags: number, data: string): number;
 	/** @param flags some of `UnmountFlag` in `./mount.js` */
 	umount(path: string, flags: number): number;
+	pivot_root(new_root: string, put_old: string): number;
 	/** Write everything that is cached to every file system */
 	sync(): number;
 	syncfs(fd: number): number;

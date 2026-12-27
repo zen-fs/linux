@@ -144,7 +144,7 @@ function show_mountinfo(ctx: FSContext): string {
 			const access = mount.read_only ? 'ro' : 'rw';
 			const root = file_systems.get(fs.name)?.show_path?.(prefix, current) ?? prefix;
 			const tags = (group ? ` shared:${group}` : '') + (master ? ` master:${master}` : '') + (unbindable ? ' unbindable' : '');
-			const place = `${id} ${namespace.parent_of(mount)?.id ?? 0} 0:${get_anon_bdev(fs)} ${mangle(root)} ${mangle(path)}`;
+			const place = `${id} ${mount.parent?.id ?? 0} 0:${get_anon_bdev(fs)} ${mangle(root)} ${mangle(path)}`;
 			const super_access = fs.attributes.has('no_write') ? 'ro' : 'rw';
 			return `${place} ${access}${options.mount}${tags} - ${fs.name} ${mangle(source)} ${super_access}${options.sync}${options.filesystem}\n`;
 		})
