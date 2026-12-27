@@ -2,16 +2,15 @@
 import { fs } from '@zenfs/core';
 import { O_DIRECTORY, O_RDONLY, O_RDWR } from '@zenfs/core/constants';
 import type { DeviceMapping } from '@zenfs/linux';
-import { execve, Process, Signal, spawn, unix } from '@zenfs/linux';
+import { execve, Signal, spawn, unix } from '@zenfs/linux';
 import { AT_FDCWD, MapFlag, MremapFlag, read_dirents } from '@zenfs/linux/uapi/abi';
 import { Errno, withErrno } from 'kerium';
-import { decodeUTF8, encodeUTF8 } from 'utilium';
 import assert from 'node:assert/strict';
 import { before, suite, test } from 'node:test';
+import { decodeUTF8, encodeUTF8 } from 'utilium';
 import { boot, make_process, register_device, syscall } from './common.ts';
 import type { Call } from './guest/wasm.ts';
-import { process_program } from './guest/process.ts';
-import { assemble, run_program, start_program } from './guest/wasm.ts';
+import { assemble, read_program, run_program, start_program } from './guest/wasm.ts';
 
 before(boot);
 
@@ -321,11 +320,9 @@ suite('File handles', () => {
 });
 
 suite('Processes', () => {
-	const program = Uint8Array.from(atob(process_program), character => character.charCodeAt(0));
-
 	/** Run part of `guest/process.c` @returns what it printed */
 	async function run_part(name: string): Promise<string[]> {
-		const output = await run_program(program, { argv: ['program', name] });
+		const output = await run_program(await read_program('process'), { argv: ['program', name] });
 		return decodeUTF8(output).trim().split('\n');
 	}
 

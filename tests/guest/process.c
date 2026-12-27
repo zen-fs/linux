@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// A program for testing what needs a real call stack. `process.ts` has the result of building it with `process.sh`.
+// A program for testing what needs a real call stack. `process.wasm` is the result of building it with `process.sh`.
 
 #define WALI(name) __attribute__((import_module("wali"), import_name(#name)))
 

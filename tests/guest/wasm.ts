@@ -3,6 +3,7 @@ import { fs } from '@zenfs/core';
 import type { FileOperations, ProcessInit } from '@zenfs/linux';
 import { create_thread, execve, Process, set_thread_factory } from '@zenfs/linux';
 import { encodeUTF8 } from 'utilium';
+import { readFile } from 'node:fs/promises';
 import { register_device } from '../common.ts';
 
 const default_factory = create_thread;
@@ -64,6 +65,11 @@ export function assemble(calls: Call[], data: Uint8Array, size: number, shared: 
 		...section(10, vector([sized([0, ...code, 0x0b])])),
 		...section(11, vector([[0, ...constant(0), 0x0b, ...sized([...data])]])),
 	]);
+}
+
+/** Get one of the programs that are next to this, without the extension */
+export async function read_program(name: string): Promise<Uint8Array> {
+	return new Uint8Array(await readFile(new URL(name + '.wasm', import.meta.url)));
 }
 
 let programs = 0;

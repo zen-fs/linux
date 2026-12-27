@@ -6,12 +6,12 @@ import { pcm_worklet } from '@zenfs/linux/sound/webaudio/entry';
 import { build } from 'esbuild';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { globSync, mkdtempSync, rmSync } from 'node:fs';
+import { globSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { text } from 'node:stream/consumers';
 import { setTimeout } from 'node:timers/promises';
@@ -49,12 +49,16 @@ const { outputFiles } = await build({
 	inject: ['browser/process.ts'],
 	alias: {
 		'node:assert/strict': './browser/assert.ts',
+		'node:fs/promises': './browser/fs_promises.ts',
 		'node:test': './browser/test.ts',
 		'node:timers/promises': './browser/timers_promises.ts',
 		'node:worker_threads': './browser/worker_threads.ts',
 	},
 });
 const scripts = new Map(outputFiles.map(({ path, contents }) => [path, contents]));
+
+/** Every module is bundled into something at the root, so that is where programs are looked for */
+const programs = new Map(globSync('guest/*.wasm', { cwd: tests }).map(path => ['/' + basename(path), readFileSync(join(tests, path))]));
 
 const done = Promise.withResolvers<void>();
 let passed = 0;
@@ -91,6 +95,13 @@ async function respond(request: IncomingMessage, response: ServerResponse): Prom
 			response.end();
 			done.resolve();
 			return;
+	}
+
+	const program = programs.get(pathname);
+	if (program) {
+		response.setHeader('Content-Type', 'application/wasm');
+		response.end(program);
+		return;
 	}
 
 	const script = scripts.get(pathname.replace(/\.ts$/, '.js'));
