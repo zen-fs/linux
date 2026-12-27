@@ -244,8 +244,8 @@ export class Process {
 	/** What the process may use of everything, by `RLIMIT_*` */
 	public readonly limits: Limits;
 
-	/** Whether the process keeps its capabilities when it stops being root, i.e. `SECBIT_KEEP_CAPS` */
-	public keep_capabilities: boolean = false;
+	/** Some of `SecureBit` and the locks for them */
+	public secure_bits: number;
 
 	/** Whether programs can't give the process more privileges */
 	public no_new_privileges: boolean;
@@ -282,6 +282,7 @@ export class Process {
 		this.nice = init.parent?.nice ?? 0;
 		this.limits = init.parent ? { ...init.parent.limits } : initial_limits();
 		this.no_new_privileges = init.parent?.no_new_privileges ?? false;
+		this.secure_bits = init.parent?.secure_bits ?? 0;
 		this.caps = init.parent ? copy_capabilities(init.parent.caps) : initial_capabilities();
 
 		this.pgid = init.parent?.pgid ?? this.pid;

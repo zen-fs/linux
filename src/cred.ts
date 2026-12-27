@@ -3,15 +3,19 @@
 import type { Credentials } from '@zenfs/core';
 import { withErrno } from 'kerium';
 import { Cap, cap_empty, capable, require_capable } from './capability.js';
+import { SecureBit } from '@zenfs/linux/uapi/abi';
 import type { Process } from './process.js';
 
 /** Take capabilities away from a process that stops being root, and give them back to one that becomes it again, i.e. `cap_emulate_setxuid` */
 function fix_capabilities(proc: Process, old: Credentials): void {
+	if (proc.secure_bits & SecureBit.NoSetuidFixup) return;
+
 	const { uid, euid, suid } = proc.context.credentials;
 	const was_root = [old.uid, old.euid, old.suid].includes(0);
 
-	if (was_root && ![uid, euid, suid].includes(0) && !proc.keep_capabilities) {
-		proc.caps = { ...proc.caps, permitted: cap_empty, effective: cap_empty, ambient: cap_empty };
+	if (was_root && ![uid, euid, suid].includes(0)) {
+		const kept = proc.secure_bits & SecureBit.KeepCapabilities ? {} : { permitted: cap_empty, effective: cap_empty };
+		proc.caps = { ...proc.caps, ...kept, ambient: cap_empty };
 	}
 
 	if (!old.euid && euid) proc.caps = { ...proc.caps, effective: cap_empty };

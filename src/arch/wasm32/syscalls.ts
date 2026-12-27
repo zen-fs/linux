@@ -9,6 +9,7 @@ import { O_APPEND } from '@zenfs/core/constants';
 import { isFIFO, isFile, isSymbolicLink } from '@zenfs/core/internal/inode';
 import { isAbsolute } from '@zenfs/core/path';
 import type { Handle } from '@zenfs/core/vfs/file';
+import { cap_task_prctl } from '../../capability.js';
 import type { MountAttributeChange, MountRequest, ProgramState, Syscalls } from '@zenfs/linux/uapi/abi';
 import {
 	AtFlag,
@@ -439,7 +440,10 @@ function put_words(memory: ProcessMemory, values: number[], pointers: number[]):
 	return 0;
 }
 
-function prctl(proc: Process, option: ProcessControl, arg: number): number {
+function prctl(proc: Process, option: ProcessControl, arg: number, ...rest: number[]): number {
+	const result = cap_task_prctl(proc, option, arg, ...rest);
+	if (result !== undefined) return result;
+
 	const memory = memory_of(proc);
 	const flag = (): boolean => {
 		if (arg != 0 && arg != 1) throw withErrno('EINVAL');
@@ -456,11 +460,6 @@ function prctl(proc: Process, option: ProcessControl, arg: number): number {
 			return Number(proc.dumpable);
 		case ProcessControl.SetDumpable:
 			proc.dumpable = flag();
-			return 0;
-		case ProcessControl.GetKeepCapabilities:
-			return Number(proc.keep_capabilities);
-		case ProcessControl.SetKeepCapabilities:
-			proc.keep_capabilities = flag();
 			return 0;
 		case ProcessControl.SetName:
 			proc.comm = decodeUTF8(encodeUTF8(memory.read_string(arg)).subarray(0, comm_size - 1));
@@ -1080,7 +1079,8 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_getsockname: (proc, fd, address, length) => fill_sized(proc, address, length, 'getsockname', fd),
 	SYS_getpeername: (proc, fd, address, length) => fill_sized(proc, address, length, 'getpeername', fd),
 	SYS_shutdown: (proc, fd, how) => ksys(proc, 'shutdown', fd, how),
-	SYS_setsockopt: (proc, fd, level, option, value, length) => ksys(proc, 'setsockopt', fd, level, option, memory_of(proc).read(value, length)),
+	SYS_setsockopt: (proc, fd, level, option, value, length) =>
+		ksys(proc, 'setsockopt', fd, level, option, memory_of(proc).read(value, length)),
 	SYS_getsockopt(proc, fd, level, option, value, length) {
 		const size = new DataView(memory_of(proc).read(length, 4).buffer).getInt32(0, true);
 		return fill_sized(proc, value, length, 'getsockopt', fd, level, option, size);

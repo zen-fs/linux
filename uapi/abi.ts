@@ -1068,10 +1068,36 @@ export enum ProcessControl {
 	SetKeepCapabilities = 8,
 	SetName = 15,
 	GetName = 16,
+	ReadBoundingSet = 23,
+	DropFromBoundingSet = 24,
+	GetSecureBits = 27,
+	SetSecureBits = 28,
 	SetChildSubreaper = 36,
 	GetChildSubreaper = 37,
 	SetNoNewPrivileges = 38,
 	GetNoNewPrivileges = 39,
+	AmbientSet = 47,
+}
+
+/** What `ProcessControl.AmbientSet` does, i.e. `PR_CAP_AMBIENT_*` */
+export enum AmbientOperation {
+	IsSet = 1,
+	Raise = 2,
+	Lower = 3,
+	ClearAll = 4,
+}
+
+/** How a process treats root, i.e. `SECBIT_*`. The bit above each one keeps it from changing. */
+export enum SecureBit {
+	/** Root is a user like any other */
+	NoRoot = 1 << 0,
+	/** Capabilities stay the same when a process stops or starts being root */
+	NoSetuidFixup = 1 << 2,
+	/** Capabilities are kept when a process stops being root, until it runs another program */
+	KeepCapabilities = 1 << 4,
+	NoAmbientRaise = 1 << 6,
+	ExecRestrictFile = 1 << 8,
+	ExecDenyInteractive = 1 << 10,
 }
 
 /** The size of a process' name in bytes, with the NUL after it, i.e. `TASK_COMM_LEN` */

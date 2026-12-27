@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { allowedRestrictedNames } from '@zenfs/core/vfs/xattr';
 import type { FileCapabilities } from '@zenfs/linux/uapi/abi';
-import { capabilityXattr } from '@zenfs/linux/uapi/abi';
+import { AmbientOperation, capabilityXattr, ProcessControl, SecureBit } from '@zenfs/linux/uapi/abi';
 import { withErrno } from 'kerium';
 import type { Process } from './process.js';
 
@@ -95,15 +95,17 @@ export function copy_capabilities(from: Capabilities): Capabilities {
 /**
  * What `cap_bprm_creds_from_file` works out for a new image.
  */
-export function capabilities_on_exec(caps: Capabilities, euid: number, file?: FileCapabilities): Capabilities {
-	const root = euid === 0;
+export function capabilities_on_exec(caps: Capabilities, euid: number, file?: FileCapabilities, securebits: number = 0): Capabilities {
+	const root = euid === 0 && !(securebits & SecureBit.NoRoot);
 	const fP = root ? cap_full : (file?.permitted ?? cap_empty);
 	const fI = root ? cap_full : (file?.inheritable ?? cap_empty);
 
-	const permitted = (caps.bounding & fP) | (caps.inheritable & fI) | caps.ambient;
-	const effective = root || file?.effective ? permitted : caps.ambient;
+	const ambient = file ? cap_empty : caps.ambient;
 
-	return { ...caps, permitted, effective };
+	const permitted = (caps.bounding & fP) | (caps.inheritable & fI) | ambient;
+	const effective = root || file?.effective ? permitted : ambient;
+
+	return { ...caps, permitted, effective, ambient };
 }
 
 /** Whether the process may do something, i.e. `capable()` */
@@ -122,7 +124,87 @@ export function require_capable(proc: Process, cap: Cap): void {
 export function cap_set(caps: Capabilities, to: Pick<Capabilities, 'effective' | 'permitted' | 'inheritable'>): Capabilities {
 	if (to.permitted & ~caps.permitted) throw withErrno('EPERM', 'permitted set may not grow');
 	if (to.effective & ~to.permitted) throw withErrno('EPERM', 'effective set may not exceed the permitted set');
-	if (to.inheritable & ~(caps.inheritable | caps.permitted)) throw withErrno('EPERM', 'inheritable set may not grow');
+	const may_inherit = caps.effective & cap_bit(Cap.SETPCAP) ? caps.bounding : caps.permitted;
+	if (to.inheritable & ~(caps.inheritable | may_inherit)) throw withErrno('EPERM', 'inheritable set may not grow');
 
-	return { ...caps, effective: to.effective, permitted: to.permitted, inheritable: to.inheritable };
+	const { effective, permitted, inheritable } = to;
+	return { ...caps, effective, permitted, inheritable, ambient: caps.ambient & permitted & inheritable };
+}
+
+/** Every one of `SecureBit` */
+const secure_bits = Object.values(SecureBit)
+	.filter(bit => typeof bit == 'number')
+	.reduce((all, bit) => all | bit, 0);
+
+const secure_locks = secure_bits << 1;
+
+/** The ones that a process can set without being privileged, i.e. `SECURE_ALL_UNPRIVILEGED` */
+const unprivileged_bits = SecureBit.ExecRestrictFile | SecureBit.ExecDenyInteractive;
+
+function set_secure_bits(proc: Process, bits: number): void {
+	const changed = proc.secure_bits ^ bits;
+	const locked = ((proc.secure_bits & secure_locks) >> 1) | (proc.secure_bits & secure_locks);
+	if (changed & locked || bits & ~(secure_bits | secure_locks)) throw withErrno('EPERM');
+	if (changed & ~(unprivileged_bits | (unprivileged_bits << 1))) require_capable(proc, Cap.SETPCAP);
+	proc.secure_bits = bits;
+}
+
+function valid_bit(cap: number): bigint {
+	if (!(cap in Cap)) throw withErrno('EINVAL');
+	return cap_bit(cap);
+}
+
+function change_ambient(proc: Process, operation: AmbientOperation, cap: number): number {
+	if (operation == AmbientOperation.ClearAll) {
+		if (cap) throw withErrno('EINVAL');
+		proc.caps = { ...proc.caps, ambient: cap_empty };
+		return 0;
+	}
+
+	const bit = valid_bit(cap);
+	const { ambient, permitted, inheritable } = proc.caps;
+
+	switch (operation) {
+		case AmbientOperation.IsSet:
+			return Number(!!(ambient & bit));
+		case AmbientOperation.Raise:
+			if (!(permitted & inheritable & bit) || proc.secure_bits & SecureBit.NoAmbientRaise) throw withErrno('EPERM');
+			proc.caps = { ...proc.caps, ambient: ambient | bit };
+			return 0;
+		case AmbientOperation.Lower:
+			proc.caps = { ...proc.caps, ambient: ambient & ~bit };
+			return 0;
+		default:
+			throw withErrno('EINVAL');
+	}
+}
+
+/**
+ * The parts of `prctl` that are about capabilities, i.e. `cap_task_prctl`.
+ * @returns nothing for the other ones
+ */
+export function cap_task_prctl(proc: Process, option: ProcessControl, ...[first, second, third, fourth]: number[]): number | undefined {
+	switch (option) {
+		case ProcessControl.ReadBoundingSet:
+			return Number(!!(proc.caps.bounding & valid_bit(first)));
+		case ProcessControl.DropFromBoundingSet:
+			require_capable(proc, Cap.SETPCAP);
+			proc.caps = { ...proc.caps, bounding: proc.caps.bounding & ~valid_bit(first) };
+			return 0;
+		case ProcessControl.GetSecureBits:
+			return proc.secure_bits;
+		case ProcessControl.SetSecureBits:
+			set_secure_bits(proc, first);
+			return 0;
+		case ProcessControl.GetKeepCapabilities:
+			return Number(!!(proc.secure_bits & SecureBit.KeepCapabilities));
+		case ProcessControl.SetKeepCapabilities:
+			if (first != 0 && first != 1) throw withErrno('EINVAL');
+			if (proc.secure_bits & (SecureBit.KeepCapabilities << 1)) throw withErrno('EPERM');
+			proc.secure_bits = first ? proc.secure_bits | SecureBit.KeepCapabilities : proc.secure_bits & ~SecureBit.KeepCapabilities;
+			return 0;
+		case ProcessControl.AmbientSet:
+			if (third || fourth) throw withErrno('EINVAL');
+			return change_ambient(proc, first, second);
+	}
 }

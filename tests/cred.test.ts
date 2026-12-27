@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { CredentialsInit } from '@zenfs/core';
 import type { Process } from '@zenfs/linux';
+import { Cap, cap_bit, cap_set, cap_task_prctl, capabilities_on_exec } from '@zenfs/linux/capability';
 import { setgroups, setresuid, setreuid, setuid } from '@zenfs/linux/cred';
 import { do_prlimit } from '@zenfs/linux/rlimit';
 import { getpriority, setpriority } from '@zenfs/linux/sched';
-import { PriorityTarget, ResourceLimit } from '@zenfs/linux/uapi/abi';
+import { AmbientOperation, PriorityTarget, ProcessControl, ResourceLimit, SecureBit } from '@zenfs/linux/uapi/abi';
 import assert from 'node:assert/strict';
 import { before, suite, test } from 'node:test';
 import { boot, make_process } from './common.ts';
@@ -48,7 +49,7 @@ suite('Credentials', () => {
 
 	test('capabilities can be kept', () => {
 		const proc = make_process();
-		proc.keep_capabilities = true;
+		proc.secure_bits = SecureBit.KeepCapabilities;
 		setuid(proc, user);
 		assert.notEqual(proc.caps.permitted, 0n);
 		assert.equal(proc.caps.effective, 0n);
@@ -67,6 +68,67 @@ suite('Credentials', () => {
 		const child = make_process({ parent });
 		setgroups(child, []);
 		assert.deepEqual(parent.context.credentials.groups, [10, 20]);
+	});
+});
+
+suite('Capabilities', () => {
+	const chown = cap_bit(Cap.CHOWN);
+
+	const ambient = (proc: Process, operation: AmbientOperation, cap: number = 0) =>
+		cap_task_prctl(proc, ProcessControl.AmbientSet, operation, cap, 0, 0);
+
+	test('ambient ones are kept by programs', () => {
+		const proc = make_user();
+		proc.caps = { ...proc.caps, permitted: chown };
+		assert.throws(() => ambient(proc, AmbientOperation.Raise, Cap.CHOWN), { code: 'EPERM' });
+
+		proc.caps = { ...proc.caps, inheritable: chown };
+		assert.equal(ambient(proc, AmbientOperation.IsSet, Cap.CHOWN), 0);
+		ambient(proc, AmbientOperation.Raise, Cap.CHOWN);
+		assert.equal(ambient(proc, AmbientOperation.IsSet, Cap.CHOWN), 1);
+
+		const { permitted, effective } = capabilities_on_exec(proc.caps, user);
+		assert.deepEqual([permitted, effective], [chown, chown]);
+		const none = { permitted: 0n, inheritable: 0n, effective: false };
+		assert.equal(capabilities_on_exec(proc.caps, user, none as never).ambient, 0n);
+
+		assert.equal(cap_set(proc.caps, { ...proc.caps, inheritable: 0n }).ambient, 0n);
+		ambient(proc, AmbientOperation.ClearAll);
+		assert.equal(proc.caps.ambient, 0n);
+	});
+
+	test('arguments are checked', () => {
+		const proc = make_process();
+		assert.throws(() => ambient(proc, AmbientOperation.IsSet, 41), { code: 'EINVAL' });
+		assert.throws(() => ambient(proc, AmbientOperation.ClearAll, 1), { code: 'EINVAL' });
+		assert.throws(() => ambient(proc, 5 as AmbientOperation), { code: 'EINVAL' });
+		assert.throws(() => cap_task_prctl(proc, ProcessControl.AmbientSet, 1, 0, 1, 0), { code: 'EINVAL' });
+	});
+
+	test('the bounding set only shrinks', () => {
+		const proc = make_process();
+		assert.equal(cap_task_prctl(proc, ProcessControl.ReadBoundingSet, Cap.CHOWN), 1);
+		cap_task_prctl(proc, ProcessControl.DropFromBoundingSet, Cap.CHOWN);
+		assert.equal(cap_task_prctl(proc, ProcessControl.ReadBoundingSet, Cap.CHOWN), 0);
+		assert.equal(capabilities_on_exec(proc.caps, 0).permitted & chown, 0n);
+		assert.throws(() => cap_task_prctl(make_user(), ProcessControl.DropFromBoundingSet, Cap.CHOWN), { code: 'EPERM' });
+	});
+
+	test('secure bits can be locked, and are inherited', () => {
+		const proc = make_process();
+		const set = (bits: number) => cap_task_prctl(proc, ProcessControl.SetSecureBits, bits);
+
+		set(SecureBit.NoSetuidFixup);
+		setuid(proc, user);
+		assert.notEqual(proc.caps.effective, 0n);
+
+		const locked = SecureBit.NoRoot | (SecureBit.NoRoot << 1);
+		set(locked);
+		assert.throws(() => set(locked & ~SecureBit.NoRoot), { code: 'EPERM' });
+		assert.throws(() => set(0), { code: 'EPERM' });
+		assert.throws(() => set(1 << 20), { code: 'EPERM' });
+		assert.equal(cap_task_prctl(make_process({ parent: proc }), ProcessControl.GetSecureBits), locked);
+		assert.equal(capabilities_on_exec(proc.caps, 0, undefined, locked).permitted, 0n);
 	});
 });
 

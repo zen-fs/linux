@@ -4,7 +4,7 @@ import { fs, type FSContext } from '@zenfs/core';
 import { O_RDONLY, X_OK } from '@zenfs/core/constants';
 import * as xattr from '@zenfs/core/vfs/xattr';
 import type { FileCapabilities } from '@zenfs/linux/uapi/abi';
-import { capabilityXattr, VfsCapData, vfsCapRevision2 } from '@zenfs/linux/uapi/abi';
+import { capabilityXattr, SecureBit, VfsCapData, vfsCapRevision2 } from '@zenfs/linux/uapi/abi';
 import { Flag } from '@zenfs/linux/uapi/mount';
 import { UV } from 'kerium';
 import { warn } from 'kerium/log';
@@ -146,7 +146,6 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 	proc.argv = prm.argv;
 	proc.exe = prm.filename;
 	proc.comm = comm_of(path);
-	proc.keep_capabilities = false;
 	proc.dumpable = true;
 	proc.env = prm.env;
 	proc.code = undefined;
@@ -165,7 +164,8 @@ export async function execve(proc: Process, path: string, argv: string[] = [path
 		// this is fine
 	}
 
-	proc.caps = capabilities_on_exec(proc.caps, proc.context.credentials.euid, caps);
+	proc.caps = capabilities_on_exec(proc.caps, proc.context.credentials.euid, caps, proc.secure_bits);
+	proc.secure_bits &= ~SecureBit.KeepCapabilities;
 
 	proc.thread?.kill();
 	proc.thread = undefined;
