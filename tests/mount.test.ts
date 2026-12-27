@@ -54,7 +54,7 @@ suite('Mounting', () => {
 	test('a tmpfs hides what is there until it is unmounted', async () => {
 		fs.writeFileSync(directory + '/a/below', '');
 		assert.equal(await mount('/a', Flag.NoSetuid | Flag.NoDevices, 'mode=0750,size=1M', 'source'), 0);
-		assert.deepEqual(await mounts(), ['source /a tmpfs rw,nosuid,nodev,size=1024k,mode=750 0 0']);
+		assert.deepEqual(await mounts(), ['source /a tmpfs rw,nosuid,nodev,relatime,size=1024k,mode=750 0 0']);
 		assert.deepEqual(fs.readdirSync(directory + '/a'), []);
 		assert.equal(fs.statSync(directory + '/a').mode & 0o7777, 0o750);
 
@@ -78,7 +78,7 @@ suite('Mounting', () => {
 		await mount('/a', 0, '', 'first');
 		await syscall(proc, 'close', await create('/a/file'));
 		await mount('/a', 0, '', 'second');
-		assert.deepEqual(await mounts(), ['first /a tmpfs rw 0 0', 'second /a tmpfs rw 0 0']);
+		assert.deepEqual(await mounts(), ['first /a tmpfs rw,relatime 0 0', 'second /a tmpfs rw,relatime 0 0']);
 		assert.deepEqual(fs.readdirSync(directory + '/a'), []);
 		await umount('/a');
 		assert.deepEqual(fs.readdirSync(directory + '/a'), ['file']);
@@ -103,7 +103,7 @@ suite('Mounting', () => {
 		assert.equal(await umount('/a'), -Errno.EBUSY);
 		assert.equal(await mount('/a/inner', Flag.Move, '', directory + '/a'), -Errno.ELOOP);
 		assert.equal(await mount('/b', Flag.Move, '', directory + '/a'), 0);
-		assert.deepEqual(await mounts(), ['none /b tmpfs rw 0 0', 'inner /b/inner tmpfs rw,noexec 0 0']);
+		assert.deepEqual(await mounts(), ['none /b tmpfs rw,relatime 0 0', 'inner /b/inner tmpfs rw,noexec,relatime 0 0']);
 		assert.equal(await umount('/b', UnmountFlag.Detach), 0);
 		assert.deepEqual(await mounts(), []);
 	});
@@ -139,7 +139,7 @@ suite('Mounting', () => {
 		assert.equal(await create('/b/other'), -Errno.EROFS);
 		await syscall(proc, 'close', await create('/a/inner/other'));
 		assert.deepEqual(fs.readdirSync(directory + '/b'), ['file', 'other']);
-		assert.match(fs.readFileSync('/proc/self/mountinfo', 'utf8'), new RegExp(` /inner ${directory}/b ro - tmpfs none rw`));
+		assert.match(fs.readFileSync('/proc/self/mountinfo', 'utf8'), new RegExp(` /inner ${directory}/b ro,relatime - tmpfs none rw`));
 
 		assert.equal(await syscall(proc, 'rename', directory + '/a/inner/file', directory + '/b/moved'), -Errno.EXDEV);
 		assert.equal(await syscall(proc, 'rmdir', directory + '/b'), -Errno.EBUSY);
@@ -212,7 +212,7 @@ suite('Propagation', () => {
 
 	test('peers have the same mounts', async () => {
 		await mount('/a/inner', 0, '', 'inner');
-		assert.deepEqual((await mounts()).slice(2), ['inner /a/inner tmpfs rw 0 0', 'inner /b/inner tmpfs rw 0 0']);
+		assert.deepEqual((await mounts()).slice(2), ['inner /a/inner tmpfs rw,relatime 0 0', 'inner /b/inner tmpfs rw,relatime 0 0']);
 		assert.equal(await umount('/b/inner'), 0);
 		assert.equal((await mounts()).length, 2);
 	});
@@ -220,10 +220,10 @@ suite('Propagation', () => {
 	test('a slave only hears from others', async () => {
 		await mount('/b', Flag.Slave);
 		await mount('/b/inner', 0, '', 'slave');
-		assert.deepEqual((await mounts()).slice(2), ['slave /b/inner tmpfs rw 0 0']);
+		assert.deepEqual((await mounts()).slice(2), ['slave /b/inner tmpfs rw,relatime 0 0']);
 		await umount('/b/inner');
 		await mount('/a/inner', 0, '', 'master');
-		assert.deepEqual((await mounts()).slice(2), ['master /a/inner tmpfs rw 0 0', 'master /b/inner tmpfs rw 0 0']);
+		assert.deepEqual((await mounts()).slice(2), ['master /a/inner tmpfs rw,relatime 0 0', 'master /b/inner tmpfs rw,relatime 0 0']);
 	});
 
 	test('a private mount is left alone', async () => {
@@ -254,12 +254,12 @@ suite('Contexts with a mount table of their own', () => {
 
 		await mount('/a', 0, '', 'inside', 'tmpfs', inside);
 		await syscall(inside, 'close', await create('/a/file', inside));
-		assert.deepEqual(await mounts(inside), ['inside /a tmpfs rw 0 0']);
-		assert.deepEqual(await mounts(), ['outside /a tmpfs rw 0 0']);
+		assert.deepEqual(await mounts(inside), ['inside /a tmpfs rw,relatime 0 0']);
+		assert.deepEqual(await mounts(), ['outside /a tmpfs rw,relatime 0 0']);
 		assert.deepEqual(fs.readdirSync(directory + '/a'), []);
 
 		assert.equal(await umount('/a', 0, inside), 0);
-		assert.deepEqual(await mounts(), ['outside /a tmpfs rw 0 0']);
+		assert.deepEqual(await mounts(), ['outside /a tmpfs rw,relatime 0 0']);
 		await umount('/a');
 	});
 

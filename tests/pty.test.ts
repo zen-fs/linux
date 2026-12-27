@@ -336,7 +336,7 @@ suite('Pseudo-terminals', () => {
 		await syscall(proc, 'mkdir', '/other', 0o755);
 		await syscall(proc, 'mkdir', '/other/pts', 0o755);
 		assert.equal(await syscall(proc, 'mount', 'devpts', '/other/pts', 'devpts', 0, 'max=2,ptmxmode=0666'), 0);
-		assert.match(fs.readFileSync(`/proc/${proc.pid}/mounts`, 'utf8'), /\/other\/pts devpts rw,mode=600,ptmxmode=666,max=2/);
+		assert.match(fs.readFileSync(`/proc/${proc.pid}/mounts`, 'utf8'), /\/other\/pts devpts rw,relatime,mode=600,ptmxmode=666,max=2/);
 
 		const outside = await open_pty();
 		const master = await syscall(proc, 'open', '/other/pts/ptmx', O_RDWR, 0);

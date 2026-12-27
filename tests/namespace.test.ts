@@ -3,8 +3,9 @@ import { fs } from '@zenfs/core';
 import { O_CREAT, O_RDONLY, O_RDWR, O_WRONLY } from '@zenfs/core/constants';
 import type { Process } from '@zenfs/linux';
 import { EPOLLERR, EPOLLPRI } from '@zenfs/linux';
+import { _IOR } from '@zenfs/linux/uapi/ioctl';
 import { all_events, InitFlag, Mask, read_events } from '@zenfs/linux/uapi/inotify';
-import { CloneFlag, NamespaceIoctl } from '@zenfs/linux/uapi/sched';
+import { CloneFlag, MountNamespaceInfo, NamespaceIoctl } from '@zenfs/linux/uapi/sched';
 import { Errno } from 'kerium';
 import assert from 'node:assert/strict';
 import { before, beforeEach, suite, test } from 'node:test';
@@ -50,6 +51,39 @@ suite('Namespaces', () => {
 		assert.notEqual(await namespace('uts', child), await namespace('uts', proc));
 		assert.equal(await namespace('mnt', child), await namespace('mnt', proc));
 		assert.equal(await namespace('uts', make_process({ parent: child })), await namespace('uts', child));
+	});
+
+	test('mount namespaces can be gone through', async () => {
+		const sized = (command: NamespaceIoctl): number => (command | _IOR(0, 0, MountNamespaceInfo.size)) >>> 0;
+		const id_of = async (fd: number): Promise<bigint> => {
+			assert.equal(await syscall(proc, 'ioctl', fd, NamespaceIoctl.GetMountNamespaceId, undefined), 0);
+			return new BigUint64Array(region_of(proc).buffer)[0];
+		};
+
+		await syscall(child, 'unshare', CloneFlag.NewMounts);
+		const own = await syscall(proc, 'open', '/proc/self/ns/mnt', O_RDONLY, 0);
+		const other = await syscall(proc, 'open', `/proc/${child.pid}/ns/mnt`, O_RDONLY, 0);
+		const id = await id_of(other);
+		assert.equal(await id_of(own), 8n);
+		assert.ok(id > 8n);
+
+		const next = await syscall(proc, 'ioctl', own, sized(NamespaceIoctl.GetNextMounts), undefined);
+		const info = new MountNamespaceInfo(region_of(proc).buffer);
+		assert.ok(info.mnt_ns_id > 8n && info.mnt_ns_id <= id);
+		assert.equal(await id_of(next), info.mnt_ns_id);
+		assert.equal(await syscall(proc, 'ioctl', other, sized(NamespaceIoctl.GetNextMounts), undefined), -Errno.ENOENT);
+		assert.equal(await syscall(proc, 'ioctl', own, sized(NamespaceIoctl.GetPreviousMounts), undefined), -Errno.ENOENT);
+
+		assert.equal(await syscall(proc, 'ioctl', other, sized(NamespaceIoctl.GetMountInfo), undefined), 0);
+		assert.equal(new MountNamespaceInfo(region_of(proc).buffer).nr_mounts, (await read('/proc/self/mountinfo', child)).trim().split('\n').length);
+
+		// It has an id of its own for each mount
+		const request = { mount_id: 0xffffffffffffffffn, parameter: 0n, namespace_id: 0n, fd: 0 };
+		await syscall(proc, 'listmount', request, 100, 0);
+		const mounts = new BigUint64Array(region_of(proc).buffer);
+		assert.equal(await syscall(proc, 'listmount', { ...request, namespace_id: id }, 100, 0), mounts.length);
+		assert.ok(new BigUint64Array(region_of(proc).buffer).every(mount => !mounts.includes(mount)));
+		assert.equal(await syscall(proc, 'listmount', { ...request, fd: other }, 100, 0), mounts.length);
 	});
 
 	test('mistakes', async () => {

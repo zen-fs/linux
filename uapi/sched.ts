@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** @see `<linux>/include/uapi/linux/sched.h` and `nsfs.h` */
 import { struct, types as t } from 'memium';
-import { _IO } from './ioctl.js';
+import type { IoctlLayout, StructValue } from './ioctl.js';
+import { _IO, _IOR, define_ioctl, struct_codec, struct_layout } from './ioctl.js';
 
 /** What a new process shares with its parent, or gets anew, i.e. `CLONE_*` */
 export enum CloneFlag {
@@ -75,4 +76,44 @@ export const clone_args_sizes = [64, 80, 88] as const;
 export enum NamespaceIoctl {
 	/** Which `CloneFlag` makes a namespace of the same kind */
 	GetType = _IO(0xb7, 3),
+	/** Like `GetId`, for mount namespaces only */
+	GetMountNamespaceId = _IOR(0xb7, 5, 8),
+	/** This and the two after it have every size of the structure */
+	GetMountInfo = _IOR(0xb7, 10, 0),
+	/** Open the mount namespace with the next id */
+	GetNextMounts = _IOR(0xb7, 11, 0),
+	GetPreviousMounts = _IOR(0xb7, 12, 0),
+	/** The id of a namespace, which is never used again */
+	GetId = _IOR(0xb7, 13, 8),
 }
+
+/** `struct mnt_ns_info` */
+export class MountNamespaceInfo extends struct('mnt_ns_info', {
+	size: t.uint32,
+	nr_mounts: t.uint32,
+	mnt_ns_id: t.uint64,
+}) {}
+
+export type MountNamespaceInfoFields = StructValue<MountNamespaceInfo>;
+
+class NamespaceId extends struct('namespace_id', { id: t.uint64 }) {}
+
+define_ioctl(NamespaceIoctl.GetMountNamespaceId, { answer: struct_codec(NamespaceId) });
+define_ioctl(NamespaceIoctl.GetId, { answer: struct_codec(NamespaceId) });
+
+const { answer: info_codec } = struct_layout(MountNamespaceInfo);
+define_ioctl(NamespaceIoctl.GetMountInfo, { answer: info_codec });
+
+/** The answer for a namespace that was opened */
+export interface OpenedMountNamespace {
+	fd: number;
+	info: MountNamespaceInfoFields;
+}
+
+const opened_layout: IoctlLayout<never, OpenedMountNamespace> = {
+	optional: true,
+	answer: { ...info_codec, encode: ({ info }, into) => info_codec.encode(info, into) },
+	returns: (_, { fd }) => fd,
+};
+define_ioctl(NamespaceIoctl.GetNextMounts, opened_layout);
+define_ioctl(NamespaceIoctl.GetPreviousMounts, opened_layout);

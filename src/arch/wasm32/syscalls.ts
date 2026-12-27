@@ -9,7 +9,7 @@ import { O_APPEND } from '@zenfs/core/constants';
 import { isFIFO, isFile, isSymbolicLink } from '@zenfs/core/internal/inode';
 import { isAbsolute } from '@zenfs/core/path';
 import type { Handle } from '@zenfs/core/vfs/file';
-import type { MountAttributeChange, ProgramState, Syscalls } from '@zenfs/linux/uapi/abi';
+import type { MountAttributeChange, MountRequest, ProgramState, Syscalls } from '@zenfs/linux/uapi/abi';
 import {
 	AtFlag,
 	FileHandle,
@@ -39,7 +39,7 @@ import type { GuestMemory } from '@zenfs/linux/uapi/ioctl';
 import { gather_ioctl, scatter_ioctl } from '@zenfs/linux/uapi/ioctl';
 import { clone_args_sizes, CloneArgs, CloneFlag, exit_signal_mask, ExtendedCloneFlag } from '@zenfs/linux/uapi/sched';
 import type { ChildCode } from '@zenfs/linux/uapi/signal';
-import { ConfigCommand, MountAttributes } from '@zenfs/linux/uapi/mount';
+import { ConfigCommand, first_request_size, MountAttributes, RequestArgs } from '@zenfs/linux/uapi/mount';
 import { SignalCode } from '@zenfs/linux/uapi/signal';
 import { read_received, Timeval } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
@@ -53,7 +53,7 @@ import { fget, fget_raw } from '../../fs/file.js';
 import { AnsweredError } from '../../fs/ioctl.js';
 import { KernelFS } from '../../fs/kernfs.js';
 import type { MountNamespace } from '../../fs/namespace.js';
-import { foreign_location, lookup_at } from '../../fs/namespace.js';
+import { foreign_location, last_mount_of, lookup_at } from '../../fs/namespace.js';
 import { pidfd_send_signal } from '../../fs/pidfs.js';
 import { timerfd_gettime, timerfd_settime } from '../../fs/timerfd.js';
 import type { ProcessMemory } from '../../mm/nommu.js';
@@ -117,11 +117,21 @@ class Statx extends struct('statx', {
 	rdev_minor: t.uint32,
 	dev_major: t.uint32,
 	dev_minor: t.uint32,
-	__spare2: t.uint64(14),
+	mnt_id: t.uint64,
+	__spare2: t.uint64(13),
 }) {}
 
 /** Everything `struct stat` has, and when the file was made, i.e. `STATX_BASIC_STATS | STATX_BTIME` */
 const statx_mask = 0xfff;
+
+/** `STATX_MNT_ID` */
+const statx_mount_id = 0x1000;
+
+/** `STATX_MNT_ID_UNIQUE` */
+const statx_unique_mount_id = 0x4000;
+
+/** `STATX_ATTR_MOUNT_ROOT` */
+const statx_mount_root = 0x2000n;
 
 /** `struct sysinfo` */
 class Sysinfo extends struct('sysinfo', {
@@ -294,9 +304,12 @@ function do_fstatat(proc: Process, dirfd: number, path: number, flags: number): 
 	return at(proc, dirfd, path, path => ksys(proc, flags & AtFlag.NoFollow ? 'lstat' : 'stat', path), flags);
 }
 
-async function do_statx(proc: Process, dirfd: number, path: number, flags: number, pointer: number): Promise<number> {
+async function do_statx(proc: Process, dirfd: number, path: number, flags: number, wanted: number, pointer: number): Promise<number> {
 	const memory = memory_of(proc);
 	await do_fstatat(proc, dirfd, path, flags);
+	const target = is_descriptor(proc, dirfd, path, flags)
+		? fget_raw(proc.context, dirfd)
+		: at(proc, dirfd, path, path => handle_target(proc.context, path, !(flags & AtFlag.NoFollow)), flags);
 
 	const { answer } = thread_of(proc);
 	const stat = new Stat(answer.buffer, answer.byteOffset);
@@ -306,7 +319,28 @@ async function do_statx(proc: Process, dirfd: number, path: number, flags: numbe
 
 	memory.range(pointer, Statx.size).fill(0);
 	const statx = memory.struct(Statx, pointer);
-	Object.assign(statx, { mask: statx_mask, nlink, uid, gid, mode, ino, size, blocks, blksize, rdev_major, rdev_minor, dev_major, dev_minor });
+	const mount = last_mount_of(target);
+	const mask = statx_mask | (mount ? (wanted & statx_unique_mount_id ? statx_unique_mount_id : statx_mount_id) : 0);
+	const mnt_id = wanted & statx_unique_mount_id ? mount?.unique_id : BigInt(mount?.id ?? 0);
+	const attributes = mount && target.internalPath == mount.prefix ? statx_mount_root : 0n;
+	Object.assign(statx, {
+		mask,
+		mnt_id,
+		attributes,
+		attributes_mask: statx_mount_root,
+		nlink,
+		uid,
+		gid,
+		mode,
+		ino,
+		size,
+		blocks,
+		blksize,
+		rdev_major,
+		rdev_minor,
+		dev_major,
+		dev_minor,
+	});
 	Object.assign(statx.atime, { sec: stat.atime, nsec: stat.atime_nsec });
 	Object.assign(statx.btime, { sec: stat.btime, nsec: stat.btime_nsec });
 	Object.assign(statx.ctime, { sec: stat.ctime, nsec: stat.ctime_nsec });
@@ -797,10 +831,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_open: (proc, path, flags, mode) => ksys(proc, 'open', path_of(proc, path), flags, mode),
 	SYS_openat: (proc, dirfd, path, flags, mode) => at(proc, dirfd, path, path => ksys(proc, 'open', path, flags, mode)),
 	SYS_openat2(proc, dirfd, path, pointer, size) {
-		const memory = memory_of(proc);
-		if (size < OpenHow.size) throw withErrno('EINVAL');
-		if (memory.read(pointer + OpenHow.size, size - OpenHow.size).some(Boolean)) throw withErrno('E2BIG');
-		const { flags, mode, resolve } = memory.struct(OpenHow, pointer);
+		const { flags, mode, resolve } = read_versioned(proc, OpenHow, pointer, size);
 		return ksys(proc, 'openat2', dirfd, string_of(proc, path), Number(flags), Number(mode), Number(resolve));
 	},
 	SYS_close_range: (proc, first, last, flags) => ksys(proc, 'close_range', first >>> 0, last >>> 0, flags),
@@ -884,6 +915,13 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	},
 	SYS_mount_setattr: (proc, dirfd, path, flags, pointer, size) =>
 		ksys(proc, 'mount_setattr', dirfd, string_of(proc, path), flags, read_attributes(proc, pointer, size)),
+	SYS_statmount: (proc, request, pointer, size, flags) => fill(proc, pointer, 'statmount', read_mount_request(proc, request), size >>> 0, flags),
+	async SYS_listmount(proc, request, pointer, count, flags) {
+		const memory = memory_of(proc);
+		const given = await ksys(proc, 'listmount', read_mount_request(proc, request), count >>> 0, flags);
+		memory.write(pointer, thread_of(proc).answer);
+		return given;
+	},
 	SYS_flock: (proc, fd, operation) => ksys(proc, 'flock', fd, operation),
 	async SYS_ioctl(proc, fd, request, pointer) {
 		const memory = memory_of(proc);
@@ -958,7 +996,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_fstatat: (proc, dirfd, path, pointer, flags) => handlers.SYS_newfstatat(proc, dirfd, path, pointer, flags),
 	SYS_name_to_handle_at: name_to_handle_at,
 	SYS_open_by_handle_at: open_by_handle_at,
-	SYS_statx: (proc, dirfd, path, flags, _mask, pointer) => do_statx(proc, dirfd, path, flags, pointer),
+	SYS_statx: (proc, dirfd, path, flags, mask, pointer) => do_statx(proc, dirfd, path, flags, mask, pointer),
 	SYS_statfs: (proc, path, pointer) => fill(proc, pointer, 'statfs', path_of(proc, path)),
 	SYS_fstatfs: (proc, fd, pointer) => fill(proc, pointer, 'fstatfs', fd),
 	SYS_access: (proc, path, mode) => ksys(proc, 'access', path_of(proc, path), mode),
@@ -1322,13 +1360,35 @@ function fsconfig(proc: Process, fd: number, command: ConfigCommand, name: numbe
 	return ksys(proc, 'fsconfig', fd, command, name ? text(name) : undefined, value ? read_value() : undefined, extra);
 }
 
-/** i.e. `copy_struct_from_user` for `struct mount_attr` */
-function read_attributes(proc: Process, pointer: number, size: number): MountAttributeChange {
+/**
+ * Copy a structure that programs can have an older or newer version of, i.e. `copy_struct_from_user`
+ * @param smallest the size of the first version in bytes
+ */
+function read_versioned<T>(
+	proc: Process,
+	Struct: { new (buffer: ArrayBuffer, offset: number): T; readonly size: number },
+	pointer: number,
+	size: number,
+	smallest: number = Struct.size
+): T {
 	if (size > 4096) throw withErrno('E2BIG');
-	if (size < MountAttributes.size) throw withErrno('EINVAL');
-	const memory = memory_of(proc);
-	if (memory.read(pointer + MountAttributes.size, size - MountAttributes.size).some(Boolean)) throw withErrno('E2BIG');
-	const { attr_set, attr_clr, propagation, userns_fd } = memory.struct(MountAttributes, pointer);
+	if (size < smallest) throw withErrno('EINVAL');
+	const given = memory_of(proc).read(pointer, size);
+	if (given.subarray(Struct.size).some(Boolean)) throw withErrno('E2BIG');
+	const bytes = new Uint8Array(Struct.size);
+	bytes.set(given.subarray(0, Struct.size));
+	return new Struct(bytes.buffer, 0);
+}
+
+/** i.e. `copy_mnt_id_req` */
+function read_mount_request(proc: Process, pointer: number): MountRequest {
+	const [size] = new Uint32Array(memory_of(proc).read(pointer, 4).buffer);
+	const { fd, mnt_id, param, mnt_ns_id } = read_versioned(proc, RequestArgs, pointer, size, first_request_size);
+	return { fd, mount_id: mnt_id, parameter: param, namespace_id: mnt_ns_id };
+}
+
+function read_attributes(proc: Process, pointer: number, size: number): MountAttributeChange {
+	const { attr_set, attr_clr, propagation, userns_fd } = read_versioned(proc, MountAttributes, pointer, size);
 	// Every flag there is fits in 32 bits
 	if ((attr_set | attr_clr | propagation) >> 31n) throw withErrno('EINVAL');
 	return { set: Number(attr_set), clear: Number(attr_clr), propagation: Number(propagation), user_namespace: Number(userns_fd) };
@@ -1352,8 +1412,8 @@ function name_to_handle_at(proc: Process, dirfd: number, path: number, pointer: 
 	const handle = name_to_handle(context, target, room, flags);
 	Object.assign(header, { handle_bytes: handle.size, handle_type: handle.type });
 	memory.write(pointer + FileHandle.size, handle.bytes);
-	const id = flags & UniqueMountId ? new BigUint64Array([BigInt(handle.mount_id)]) : new Int32Array([handle.mount_id]);
-	memory.write(mount_id, new Uint8Array(id.buffer));
+	const { id = 0, unique_id = 0n } = handle.mount ?? {};
+	memory.write(mount_id, new Uint8Array((flags & UniqueMountId ? new BigUint64Array([unique_id]) : new Int32Array([id])).buffer));
 	if (handle.size > room) throw withErrno('EOVERFLOW');
 	return 0;
 }
@@ -1401,15 +1461,7 @@ const clone3_flags = 0xffffff80 & ~CloneFlag.Detached;
 
 /** i.e. `copy_clone_args_from_user` and `clone3_args_valid` */
 function sys_clone3(proc: Process, state: ProgramState, pointer: number, size: number): Promise<number> {
-	const memory = memory_of(proc);
-	if (size > 4096) throw withErrno('E2BIG');
-	if (size < clone_args_sizes[0]) throw withErrno('EINVAL');
-
-	const given = memory.read(pointer, size);
-	if (given.subarray(CloneArgs.size).some(Boolean)) throw withErrno('E2BIG');
-	const bytes = new Uint8Array(CloneArgs.size);
-	bytes.set(given.subarray(0, CloneArgs.size));
-	const args = new CloneArgs(bytes.buffer, 0);
+	const args = read_versioned(proc, CloneArgs, pointer, size, clone_args_sizes[0]);
 
 	const flags = Number(args.flags & 0xffffffffn);
 	const extended = Number(args.flags >> 32n);

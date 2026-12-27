@@ -7,9 +7,9 @@ import { withErrno } from 'kerium';
 import { Cap, require_capable } from './capability.js';
 import { init_cgroup_namespace } from './cgroup/cgroup.js';
 import { CgroupNamespace } from './cgroup/namespace.js';
-import { DeviceHandle, fget } from './fs/file.js';
+import { fget } from './fs/file.js';
 import type { MountNamespace } from './fs/namespace.js';
-import { live_contexts, mount_namespace_of, put_mount_namespace } from './fs/namespace.js';
+import { mount_namespace_of, mount_namespaces, put_mount_namespace } from './fs/namespace.js';
 import { namespace_of_file } from './fs/nsfs.js';
 import { pidfd_process } from './fs/pidfs.js';
 import type { Process } from './process.js';
@@ -26,6 +26,8 @@ export interface NamespaceType<Namespace extends object = object> {
 	readonly initial: () => Namespace;
 	/** The inode number of that */
 	readonly initial_ino: bigint;
+	/** The id of that, which is what `NamespaceIoctl.GetId` gives */
+	readonly initial_id: bigint;
 	get(proc: Process): Namespace;
 	/** Make a new one that starts out like the one of a process */
 	copy(proc: Process): Namespace;
@@ -33,34 +35,39 @@ export interface NamespaceType<Namespace extends object = object> {
 	install(proc: Process, namespace: Namespace): void;
 }
 
+export const mount_namespace_type = {
+	name: 'mnt',
+	flag: CloneFlag.NewMounts,
+	initial: () => mount_namespace_of(defaultContext),
+	initial_ino: 0xeffffff8n,
+	initial_id: 8n,
+	get: proc => mount_namespace_of(proc.context),
+	copy: proc => mount_namespace_of(proc.context).copy(),
+	install(proc, { table }) {
+		const previous = mount_namespace_of(proc.context);
+		proc.context.mounts = table;
+		put_unused(previous);
+	},
+} satisfies NamespaceType<MountNamespace>;
+
 export const namespace_types: readonly NamespaceType[] = [
 	{
 		name: 'cgroup',
 		flag: CloneFlag.NewCgroup,
 		initial: () => init_cgroup_namespace,
 		initial_ino: 0xeffffffbn,
+		initial_id: 5n,
 		get: proc => proc.cgroup_namespace,
 		copy: proc => new CgroupNamespace(proc.cgroup),
 		install: (proc, namespace) => void (proc.cgroup_namespace = namespace),
 	} satisfies NamespaceType<CgroupNamespace>,
-	{
-		name: 'mnt',
-		flag: CloneFlag.NewMounts,
-		initial: () => mount_namespace_of(defaultContext),
-		initial_ino: 0xeffffff8n,
-		get: proc => mount_namespace_of(proc.context),
-		copy: proc => mount_namespace_of(proc.context).copy(),
-		install(proc, { table }) {
-			const previous = mount_namespace_of(proc.context);
-			proc.context.mounts = table;
-			put_unused(previous);
-		},
-	} satisfies NamespaceType<MountNamespace>,
+	mount_namespace_type,
 	{
 		name: 'uts',
 		flag: CloneFlag.NewHostname,
 		initial: () => init_uts,
 		initial_ino: 0xeffffffen,
+		initial_id: 2n,
 		get: proc => proc.uts,
 		copy: proc => ({ ...proc.uts }),
 		install: (proc, namespace) => void (proc.uts = namespace),
@@ -71,12 +78,7 @@ const namespace_flags = namespace_types.reduce((flags, { flag }) => flags | flag
 
 /** Unmount everything in a mount namespace if no process is in it or has it open */
 export function put_unused(namespace: MountNamespace): void {
-	const is_used = live_contexts().some(
-		context =>
-			context.mounts === namespace.table ||
-			context.descriptors.values().some(handle => handle instanceof DeviceHandle && handle.file.private_data === namespace)
-	);
-	if (!is_used) finish_later(put_mount_namespace(namespace), 'unmounting what is left of a namespace');
+	if (!mount_namespaces().has(namespace)) finish_later(put_mount_namespace(namespace), 'unmounting what is left of a namespace');
 }
 
 /** Flags of things that a process never shares with others */

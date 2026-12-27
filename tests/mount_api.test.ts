@@ -2,8 +2,23 @@
 import { fs } from '@zenfs/core';
 import { O_CREAT, O_DIRECTORY, O_RDONLY, O_RDWR, O_WRONLY } from '@zenfs/core/constants';
 import type { Process } from '@zenfs/linux';
-import { AT_FDCWD, AtFlag, O_CLOEXEC, read_dirents } from '@zenfs/linux/uapi/abi';
-import { Attribute, ConfigCommand, Flag, MoveMountFlag, OpenTreeFlag, PickFlag, UnmountFlag } from '@zenfs/linux/uapi/mount';
+import type { MountRequest } from '@zenfs/linux/uapi/abi';
+import { AT_FDCWD, AtFlag, O_CLOEXEC, O_PATH, read_dirents } from '@zenfs/linux/uapi/abi';
+import {
+	Attribute,
+	ConfigCommand,
+	Flag,
+	list_root,
+	ListFlag,
+	MoveMountFlag,
+	OpenTreeFlag,
+	PickFlag,
+	Status,
+	StatusField,
+	StatusFlag,
+	unique_id_offset,
+	UnmountFlag,
+} from '@zenfs/linux/uapi/mount';
 import { CloneFlag } from '@zenfs/linux/uapi/sched';
 import { Errno } from 'kerium';
 import assert from 'node:assert/strict';
@@ -199,7 +214,12 @@ suite('Copying mounts', () => {
 		const all = await clone('/a', AtFlag.Recursive | O_CLOEXEC);
 		assert.deepEqual(await names(await open_at(all, 'dir')), ['inner']);
 		assert.equal(await move(all, '/b'), 0);
-		assert.deepEqual(mounts(), ['outer /a tmpfs rw 0 0', 'inner /a/dir tmpfs rw 0 0', 'outer /b tmpfs rw 0 0', 'inner /b/dir tmpfs rw 0 0']);
+		assert.deepEqual(mounts(), [
+			'outer /a tmpfs rw,relatime 0 0',
+			'inner /a/dir tmpfs rw,relatime 0 0',
+			'outer /b tmpfs rw,relatime 0 0',
+			'inner /b/dir tmpfs rw,relatime 0 0',
+		]);
 	});
 
 	test('changing a copy leaves the original alone', async () => {
@@ -229,7 +249,7 @@ suite('Copying mounts', () => {
 		const flags = AtFlag.Recursive | OpenTreeFlag.Clone;
 		const attributes = { set: Attribute.NoExec, clear: 0, propagation: 0, user_namespace: 0 };
 		await move(await syscall(proc, 'open_tree_attr', AT_FDCWD, directory + '/a', flags, attributes), '/b');
-		assert.deepEqual(mounts().slice(2), ['outer /b tmpfs rw,noexec 0 0', 'inner /b/dir tmpfs rw,noexec 0 0']);
+		assert.deepEqual(mounts().slice(2), ['outer /b tmpfs rw,noexec,relatime 0 0', 'inner /b/dir tmpfs rw,noexec,relatime 0 0']);
 	});
 });
 
@@ -304,5 +324,156 @@ suite('Attributes', () => {
 		assert.equal(await syscall(proc, 'fsopen', 'tmpfs', 0), -Errno.EPERM);
 		assert.equal(await clone('/a'), -Errno.EPERM);
 		assert.equal(await move(mount, '/a'), -Errno.EPERM);
+	});
+});
+
+suite('Asking about mounts', () => {
+	const all_fields = 0x7fff;
+
+	interface Answer {
+		status: Status;
+		text(name: 'fs_type' | 'mnt_root' | 'mnt_point' | 'mnt_opts' | 'sb_source'): string;
+	}
+
+	/** @returns 0 or what went wrong */
+	async function ask(request: Partial<MountRequest>, size: number = 4096, flags: number = 0): Promise<number> {
+		const given = await syscall(
+			proc,
+			'statmount',
+			{ mount_id: 0n, parameter: BigInt(all_fields), namespace_id: 0n, fd: 0, ...request },
+			size,
+			flags
+		);
+		return Math.min(given, 0);
+	}
+
+	async function status_of(path: string): Promise<Answer> {
+		const fd = await syscall(proc, 'open', path, O_PATH, 0);
+		assert.equal(await ask({ fd }, 4096, StatusFlag.ByDescriptor), 0);
+		await syscall(proc, 'close', fd);
+		return answer();
+	}
+
+	function answer(): Answer {
+		const region = region_of(proc);
+		const status = new Status(region.buffer, region.byteOffset);
+		assert.equal(status.size, region.byteLength);
+		return { status, text: name => decodeUTF8(region.subarray(Status.size + status[name])).split('\0')[0] };
+	}
+
+	async function list(id: bigint, last: bigint = 0n, count: number = 100, flags: number = 0): Promise<bigint[]> {
+		const given = await syscall(proc, 'listmount', { mount_id: id, parameter: last, namespace_id: 0n, fd: 0 }, count, flags);
+		assert.ok(given >= 0, `listmount: ${given}`);
+		return [...new BigUint64Array(region_of(proc).buffer)].slice(0, given);
+	}
+
+	test('what a mount is', async () => {
+		await syscall(proc, 'mount', 'from', directory + '/a', 'tmpfs', Flag.NoExec | Flag.ReadOnly, 'size=64k');
+		const parent = await status_of(directory);
+		const { status, text } = await status_of(directory + '/a');
+		assert.deepEqual([text('fs_type'), text('mnt_root'), text('mnt_point'), text('sb_source')], ['tmpfs', '/', directory + '/a', 'from']);
+		assert.equal(text('mnt_opts'), 'size=64k');
+		assert.equal(status.opt_num, 1);
+		assert.equal(status.mnt_parent_id, parent.status.mnt_id);
+		assert.equal(status.mnt_id, unique_id_offset + BigInt(status.mnt_id_old));
+		assert.equal(status.mnt_attr, BigInt(Attribute.ReadOnly | Attribute.NoExec));
+		assert.equal(status.mnt_propagation, BigInt(Flag.Private));
+		assert.equal(status.sb_magic, 0x1021994n);
+		assert.equal(status.supported_mask, BigInt(all_fields));
+		assert.equal(status.mnt_ns_id, 8n);
+
+		assert.equal(await ask({ mount_id: status.mnt_id }), 0);
+		assert.equal(answer().status.mnt_id, status.mnt_id);
+	});
+
+	test('how much room there has to be', async () => {
+		const { mnt_id: mount_id } = (await status_of(directory)).status;
+		const parameter = BigInt(StatusField.Type);
+		assert.equal(await ask({ mount_id, parameter }, Status.size + 6), -Errno.EOVERFLOW);
+		assert.equal(await ask({ mount_id, parameter }, Status.size + 7), 0);
+		assert.equal(await ask({ mount_id, parameter: BigInt(StatusField.Subtype) }, Status.size), -Errno.EOVERFLOW);
+		assert.equal(await ask({ mount_id, parameter: BigInt(StatusField.Mount) }, 100), 0);
+		assert.equal(region_of(proc).byteLength, 100);
+	});
+
+	test('which mounts there are', async () => {
+		for (const path of ['/a', '/b']) await syscall(proc, 'mount', path, directory + path, 'tmpfs', 0, '');
+		fs.mkdirSync(directory + '/a/inner');
+		await syscall(proc, 'mount', 'inner', directory + '/a/inner', 'tmpfs', 0, '');
+		const ids: bigint[] = [];
+		for (const path of ['', '/a', '/b', '/a/inner']) ids.push((await status_of(directory + path)).status.mnt_id);
+		const [base, first, second, inner] = ids;
+
+		assert.deepEqual(await list(base), [first, second, inner]);
+		assert.deepEqual(await list(base, 0n, 2, ListFlag.Reverse), [inner, second]);
+		assert.deepEqual(await list(base, first), [second, inner]);
+		assert.deepEqual(await list(base, second, 100, ListFlag.Reverse), [first]);
+		assert.deepEqual(await list(first), [inner]);
+		assert.deepEqual((await list(list_root)).slice(-4), [base, first, second, inner]);
+
+		await syscall(proc, 'chroot', directory + '/a');
+		assert.deepEqual(await list(list_root), [first, inner]);
+		assert.equal((await status_of('/inner')).text('mnt_point'), '/inner');
+		proc.caps.effective = 0n;
+		assert.equal(await ask({ mount_id: base }), -Errno.EPERM);
+	});
+
+	test('mounts that are not anywhere', async () => {
+		const loose = await detached('loose');
+		assert.equal(await ask({ fd: loose }, 4096, StatusFlag.ByDescriptor), 0);
+		const { status, text } = answer();
+		assert.deepEqual([text('mnt_point'), text('sb_source'), status.mnt_ns_id], ['/', 'loose', 0n]);
+		assert.equal(await ask({ mount_id: status.mnt_id }), -Errno.ENOENT);
+
+		await syscall(proc, 'mount', 'gone', directory + '/a', 'tmpfs', 0, '');
+		const fd = await syscall(proc, 'open', directory + '/a', O_PATH, 0);
+		await syscall(proc, 'umount', directory + '/a', UnmountFlag.Detach);
+		assert.equal(await ask({ fd }, 4096, StatusFlag.ByDescriptor), 0);
+		const unmounted = answer();
+		assert.equal(unmounted.text('sb_source'), 'gone');
+		assert.equal(unmounted.status.mask & BigInt(StatusField.Path | StatusField.Namespace), 0n);
+		assert.equal(unmounted.status.mnt_parent_id, unmounted.status.mnt_id);
+	});
+
+	test('what a slave hears from', async () => {
+		for (const path of ['/c', '/a/x', '/b/x', '/c/x']) fs.mkdirSync(directory + path, { recursive: true });
+		await syscall(proc, 'mount', 'top', directory + '/a', 'tmpfs', 0, '');
+		await syscall(proc, 'mount', '', directory + '/a', '', Flag.Shared, '');
+		await syscall(proc, 'mount', directory + '/a', directory + '/b', '', Flag.Bind, '');
+		for (const type of [Flag.Slave, Flag.Shared]) await syscall(proc, 'mount', '', directory + '/b', '', type, '');
+		await syscall(proc, 'mount', directory + '/b', directory + '/c', '', Flag.Bind, '');
+		await syscall(proc, 'mount', '', directory + '/c', '', Flag.Slave, '');
+
+		const top = (await status_of(directory + '/a')).status;
+		const middle = (await status_of(directory + '/b')).status;
+		const { status } = await status_of(directory + '/c');
+		assert.equal(status.mnt_propagation, BigInt(Flag.Slave));
+		assert.equal(middle.mnt_master, top.mnt_peer_group);
+		assert.deepEqual([status.mnt_master, status.propagate_from], [middle.mnt_peer_group, middle.mnt_peer_group]);
+
+		// Only the top one and the last one stay in the namespace of the process
+		const other = make_process({ parent: proc });
+		await syscall(other, 'unshare', CloneFlag.NewMounts);
+		await syscall(proc, 'umount', directory + '/b', 0);
+		const after = (await status_of(directory + '/c')).status;
+		assert.deepEqual([after.mnt_master, after.propagate_from], [middle.mnt_peer_group, top.mnt_peer_group]);
+		assert.match(fs.readFileSync(`/proc/${proc.pid}/mountinfo`, 'utf8'), / master:\d+ propagate_from:\d+ - tmpfs top/);
+		other.exit();
+	});
+
+	test('mistakes', async () => {
+		const { mnt_id: mount_id } = (await status_of(directory)).status;
+		const request = { mount_id, parameter: 0n, namespace_id: 0n, fd: 0 };
+		assert.equal(await ask(request, 4096, 2), -Errno.EINVAL);
+		assert.equal(await ask({ mount_id: 5n }), -Errno.EINVAL);
+		assert.equal(await ask({ mount_id: mount_id + 1000n }), -Errno.ENOENT);
+		assert.equal(await ask({ mount_id, namespace_id: 8n, fd: 1 }), -Errno.EINVAL);
+		assert.equal(await ask({ mount_id, namespace_id: 1000n }), -Errno.ENOENT);
+		assert.equal(await ask({ mount_id, fd: 99 }), -Errno.EBADF);
+		assert.equal(await syscall(proc, 'listmount', request, 1, 2), -Errno.EINVAL);
+		assert.equal(await syscall(proc, 'listmount', request, 1000001, 0), -Errno.EOVERFLOW);
+		assert.equal(await syscall(proc, 'listmount', { ...request, parameter: 7n }, 1, 0), -Errno.EINVAL);
+		await syscall(proc, 'pipe', 0);
+		assert.equal(await ask({ fd: Math.max(...proc.context.descriptors.keys()) }, 4096, StatusFlag.ByDescriptor), -Errno.EINVAL);
 	});
 });

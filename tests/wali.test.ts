@@ -83,6 +83,29 @@ suite('Running', () => {
 		assert.deepEqual(fs.readdirSync('/mounted').sort(), ['first', 'second']);
 	});
 
+	test('which mount a file is on', async () => {
+		fs.mkdirSync('/other');
+		await syscall(make_process(), 'mount', 'other', '/other', 'tmpfs', 0, '');
+		const [request, path, status, list] = [900, 960, 128, 2048];
+		const { results, memory } = await run(
+			[
+				{ name: 'SYS_statx', args: [AT_FDCWD, path, 0, 0x4000, status] },
+				{ name: 'SYS_open', args: [path, O_RDONLY, 0] },
+				{ name: 'SYS_statmount', args: [request, status + 256, 1000, 1] },
+				{ name: 'SYS_listmount', args: [request + 100, list, 100, 0] },
+				{ name: 'SYS_statmount', args: [request + 132, status, 1000, 0] },
+			],
+			memory_with({ [request]: '\x20\0\0\0\x03\0\0\0'.padEnd(16, '\0') + '\x02', [path]: '/other', [request + 100]: '\x18' })
+		);
+		assert.deepEqual(results.slice(0, 3), [0, opened, 0]);
+		// No mount has the id 0, and the size of the structure can't be 0 either
+		assert.deepEqual(results.slice(3), [-Errno.EINVAL, -Errno.EINVAL]);
+		const view = new DataView(memory.buffer, memory.byteOffset);
+		assert.equal(view.getUint32(status, true) & 0x5000, 0x4000);
+		assert.equal(view.getBigUint64(status + 8, true), 0x2000n);
+		assert.equal(view.getBigUint64(status + 0x90, true), view.getBigUint64(status + 256 + 40, true));
+	});
+
 	test('exit codes', async () => {
 		const { proc } = await start_program(assemble([{ name: 'SYS_exit_group', args: [7] }], new Uint8Array(), 0));
 		assert.equal(await proc.exited, 7);

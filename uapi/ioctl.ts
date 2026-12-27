@@ -103,6 +103,8 @@ export interface IoctlLayout<Argument = any, Answer = any> {
 	 * @default 0
 	 */
 	returns?: (length: number, answer: Answer) => number;
+	/** Whether the pointer can be NULL */
+	optional?: boolean;
 	pointers?: IoctlPointers;
 }
 
@@ -325,7 +327,7 @@ export function struct_layout<T extends object>(
 export function gather_ioctl(command: number, pointer: number, memory: GuestMemory): unknown {
 	const layout = ioctl_layout(command);
 	if (layout?.argument == 'value') return pointer;
-	if (!pointer && layout && (layout.argument || layout.answer || layout.pointers)) throw withErrno('EFAULT');
+	if (!pointer && layout && !layout.optional && (layout.argument || layout.answer || layout.pointers)) throw withErrno('EFAULT');
 	if (!pointer) return undefined;
 	if (layout?.pointers) return layout.pointers.gather(pointer, memory, command);
 

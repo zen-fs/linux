@@ -76,6 +76,7 @@ import { memfd_create } from '../fs/memfd.js';
 import { resolve_scoped } from '../fs/namei.js';
 import { close_file, linked_handle, open_file, open_path, path_flags, saw_events } from '../fs/open.js';
 import { create_pipe } from '../fs/pipe.js';
+import { listmount, statmount } from '../fs/statmount.js';
 import { get_anon_bdev } from '../fs/super.js';
 import { sock_from_file, sock_read, sock_write } from '../net/socket.js';
 import type { Process } from '../process.js';
@@ -711,6 +712,8 @@ define_syscall('open_tree', open_tree);
 define_syscall('open_tree_attr', open_tree_attr);
 define_syscall('move_mount', move_mount);
 define_syscall('mount_setattr', mount_setattr);
+define_syscall('statmount', statmount);
+define_syscall('listmount', listmount);
 
 define_syscall('sync', async proc => {
 	await Promise.allSettled([...proc.context.mounts.values()].map(flush));

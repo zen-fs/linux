@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** Naming files without their path. @see `<linux>/fs/fhandle.c` */
-import type { FileSystem, FSContext, InodeLike, Mount } from '@zenfs/core';
+import type { FileSystem, FSContext, InodeLike, Mount as CoreMount } from '@zenfs/core';
 import { StoreFS } from '@zenfs/core';
 import { O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDWR, O_WRONLY } from '@zenfs/core/constants';
 import { isDirectory } from '@zenfs/core/internal/inode';
@@ -11,6 +11,7 @@ import { Cap, require_capable } from '../capability.js';
 import { CgroupFS } from '../cgroup/cgroup.js';
 import type { Process } from '../process.js';
 import { fget_raw } from './file.js';
+import type { Mount } from './namespace.js';
 import { mount_namespace_of, mount_of_handle, mount_shown_as } from './namespace.js';
 import { linked_handle } from './open.js';
 import { pidfd_create, pidfs } from './pidfs.js';
@@ -90,22 +91,24 @@ function operations_of(fs: FileSystem): ExportOperations | undefined {
 export interface HandleTarget {
 	readonly fs: FileSystem;
 	readonly inode: InodeLike;
-	readonly mount?: Mount;
+	/** Where it is on the file system */
+	readonly internalPath: string;
+	readonly mount?: CoreMount;
 }
 
 /** Find what a handle is wanted for by its path, i.e. `filename_lookup` */
 export function handle_target($: FSContext, path: string, follow: boolean): HandleTarget {
 	const linked = follow || path.endsWith('/') ? linked_handle($, path) : undefined;
 	if (linked) return linked;
-	const { fs, stats, mount } = vfs.resolve($, path, !follow && !path.endsWith('/'));
+	const { fs, stats, path: internalPath, mount } = vfs.resolve($, path, !follow && !path.endsWith('/'));
 	if (!stats) throw withErrno('ENOENT');
-	return { fs, inode: stats, mount };
+	return { fs, inode: stats, internalPath, mount };
 }
 
 /**
  * Make a handle for a file, i.e. `do_sys_name_to_handle`.
  * @param size how many bytes there are for the handle
- * @returns the handle, which has no bytes when it needs more of them than there are, and the id of the mount
+ * @returns the handle, which has no bytes when it needs more of them than there are, and the mount
  * @throws ENOTSUP when the file system couldn't find the file again
  */
 export function name_to_handle(
@@ -113,7 +116,7 @@ export function name_to_handle(
 	{ fs, inode, mount }: HandleTarget,
 	size: number,
 	flags: number
-): EncodedHandle & { size: number; mount_id: number } {
+): EncodedHandle & { size: number; mount?: Mount } {
 	// Pipes and everything else that is never mounted can't be found again, other than processes
 	const operations = mount || fs === pidfs ? operations_of(mount?.fs ?? fs) : undefined;
 	const identifier = !!(flags & HandleFlag.Identifier);
@@ -123,10 +126,9 @@ export function name_to_handle(
 	let { type, bytes } = (operations ?? { encode: encode_identifier }).encode(inode);
 	if (connectable) type |= TypeFlag.Connectable | (isDirectory(inode) ? TypeFlag.Directory : 0);
 
-	const mount_id = mount_of_handle({ mount })?.id ?? 0;
 	const { byteLength } = bytes;
 	if (byteLength > size) [type, bytes] = [HandleType.Invalid, new Uint8Array()];
-	return { type, bytes, size: byteLength, mount_id };
+	return { type, bytes, size: byteLength, mount: mount_of_handle({ mount }) };
 }
 
 function encode_identifier(inode: InodeLike): EncodedHandle {

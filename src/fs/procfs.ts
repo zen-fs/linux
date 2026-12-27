@@ -30,7 +30,7 @@ import { KernelFS } from './kernfs.js';
 import { get_anon_bdev } from './super.js';
 import { proc_cgroup_show, proc_cgroupstats_show } from '../cgroup/cgroup.js';
 import type { Mount } from './namespace.js';
-import { mount_namespace_of } from './namespace.js';
+import { dominating_group, mount_namespace_of, visible_mounts } from './namespace.js';
 import { file_systems, is_number, is_text, parse_number, register_filesystem, single_filesystem } from './filesystems.js';
 
 /** A file in procfs. Unlike sysfs attributes, most of these are generated wholesale when read. */
@@ -107,6 +107,7 @@ const flag_names: [Flag, string][] = [
 	[Flag.NoExec, 'noexec'],
 	[Flag.NoAccessTime, 'noatime'],
 	[Flag.NoDirectoryAccessTime, 'nodiratime'],
+	[Flag.RelativeAccessTime, 'relatime'],
 	[Flag.NoSymlinkFollow, 'nosymfollow'],
 ];
 
@@ -118,15 +119,6 @@ function show_options({ fs, flags }: Mount): { sync: string; mount: string; file
 		mount: names.join(''),
 		filesystem: file_systems.get(fs.name)?.show_options?.(fs) ?? '',
 	};
-}
-
-/** The mounts that a process can get to, with where they are for it */
-function visible_mounts(ctx: FSContext): { mount: Mount; path: string }[] {
-	const mounts = mount_namespace_of(ctx).mounts.toSorted((first, second) => first.id - second.id);
-	if (ctx.root == '/') return mounts.map(mount => ({ mount, path: mount.path }));
-	return mounts
-		.filter(({ path }) => path == ctx.root || path.startsWith(ctx.root + '/'))
-		.map(mount => ({ mount, path: mount.path.slice(ctx.root.length) || '/' }));
 }
 
 /** The mount table, shared by `/proc/mounts` and `/proc/<pid>/mounts` */
@@ -142,15 +134,19 @@ function show_mounts(ctx: FSContext): string {
 
 /** `/proc/<pid>/mountinfo` */
 function show_mountinfo(ctx: FSContext): string {
-	const namespace = mount_namespace_of(ctx);
 	return visible_mounts(ctx)
 		.map(({ mount, path }) => {
 			const { id, fs, source, group, master, unbindable, prefix } = mount;
 			const options = show_options(mount);
 			const access = mount.read_only ? 'ro' : 'rw';
 			const root = file_systems.get(fs.name)?.show_path?.(prefix, current) ?? prefix;
-			const tags = (group ? ` shared:${group}` : '') + (master ? ` master:${master}` : '') + (unbindable ? ' unbindable' : '');
-			const place = `${id} ${mount.parent?.id ?? 0} 0:${get_anon_bdev(fs)} ${mangle(root)} ${mangle(path)}`;
+			const dominating = dominating_group(ctx, mount);
+			const tags =
+				(group ? ` shared:${group}` : '') +
+				(master ? ` master:${master}` : '') +
+				(dominating && dominating != master ? ` propagate_from:${dominating}` : '') +
+				(unbindable ? ' unbindable' : '');
+			const place = `${id} ${(mount.parent ?? mount).id} 0:${get_anon_bdev(fs)} ${mangle(root)} ${mangle(path)}`;
 			const super_access = fs.attributes.has('no_write') ? 'ro' : 'rw';
 			return `${place} ${access}${options.mount}${tags} - ${fs.name} ${mangle(source)} ${super_access}${options.sync}${options.filesystem}\n`;
 		})

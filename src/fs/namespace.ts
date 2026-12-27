@@ -11,7 +11,7 @@ import * as vfs from '@zenfs/core/vfs/sync';
 import { cacheOf, caches } from '@zenfs/core/vfs/vcache';
 import type { MountAttributeChange } from '@zenfs/linux/uapi/abi';
 import { AT_FDCWD, AtFlag, O_CLOEXEC, O_PATH } from '@zenfs/linux/uapi/abi';
-import { Attribute, CreateFlag, Flag, MoveMountFlag, OpenTreeFlag, UnmountFlag } from '@zenfs/linux/uapi/mount';
+import { Attribute, CreateFlag, Flag, MoveMountFlag, OpenTreeFlag, unique_id_offset, UnmountFlag } from '@zenfs/linux/uapi/mount';
 import { withErrno } from 'kerium';
 import { crit } from 'kerium/log';
 import { Cap, require_capable } from '../capability.js';
@@ -20,7 +20,7 @@ import { processes } from '../process.js';
 import { finish_later } from '../wait.js';
 import { anon_inode_data } from './anon_inodes.js';
 import { fd_install } from './fcntl.js';
-import { fget, fget_raw } from './file.js';
+import { DeviceHandle, fget, fget_raw } from './file.js';
 import { file_systems } from './filesystems.js';
 import { FileSystemContext, fscontext_ops } from './fs_context.js';
 import { FileEvents } from './kernfs.js';
@@ -42,6 +42,9 @@ const propagation_flags = Flag.Shared | Flag.Private | Flag.Slave | Flag.Unbinda
 
 let last_id = 0;
 
+/** Which mount each one of core's is, even after it is unmounted */
+const shown_mounts = new WeakMap<CoreMount, Mount>();
+
 const is_inside = (path: string, directory: string): boolean => directory == '/' || path == directory || path.startsWith(directory + '/');
 
 /** Where a path that is inside of `from` is when that is moved to `to` */
@@ -53,6 +56,9 @@ function rebase(path: string, from: string, to: string): string {
 /** `struct mount` */
 export class Mount {
 	public readonly id: number = ++last_id;
+
+	/** i.e. `mnt_id_unique` */
+	public readonly unique_id: bigint = unique_id_offset + BigInt(this.id);
 
 	/** What it is mounted in, once it is */
 	public namespace?: MountNamespace;
@@ -90,6 +96,12 @@ export class Mount {
 	/** Whether nothing can be changed through this mount, whatever others of the same file system allow */
 	public get read_only(): boolean {
 		return !!(this.flags & Flag.ReadOnly);
+	}
+
+	/** Have files that core opens through its own mount be on this one */
+	public show(shown: CoreMount): void {
+		this.shown.add(shown);
+		shown_mounts.set(shown, this);
 	}
 
 	/** i.e. `clone_mnt` */
@@ -132,11 +144,11 @@ export class MountNamespace {
 			if (known.has(path)) continue;
 			const shown = this.table.getAt(path)!;
 			const { prefix, readonly } = shown;
-			const flags = (fs.attributes.has('no_atime') ? Flag.NoAccessTime : 0) | (readonly ? Flag.ReadOnly : 0);
+			const flags = (fs.attributes.has('no_atime') ? Flag.NoAccessTime : Flag.RelativeAccessTime) | (readonly ? Flag.ReadOnly : 0);
 			const mount = new Mount(path, fs, fs.label || fs.name, flags, prefix);
 			mount.namespace = this;
 			mount.visible = true;
-			mount.shown.add(shown);
+			mount.show(shown);
 			this.mounted.push(mount);
 		}
 		for (const mount of this.mounted) if (!mount.parent || !this.mounted.includes(mount.parent)) mount.parent = this.around(mount.path);
@@ -189,7 +201,7 @@ export class MountNamespace {
 			const known = this.table.getAt(path);
 			if (known && mount.shown.has(known)) continue;
 			this.table.set(path, mount.fs, { prefix: mount.prefix, readonly: mount.read_only });
-			mount.shown.add(this.table.getAt(path)!);
+			mount.show(this.table.getAt(path)!);
 		}
 		this.events.notify();
 	}
@@ -245,7 +257,7 @@ export class MountNamespace {
 		namespace.mounted = [...copies.values()];
 		for (const [{ parent, unbindable, visible }, copy] of copies) {
 			Object.assign(copy, { namespace, unbindable, visible, parent: parent && copies.get(parent) });
-			if (visible) copy.shown.add(namespace.table.getAt(copy.path)!);
+			if (visible) copy.show(namespace.table.getAt(copy.path)!);
 		}
 		return namespace;
 	}
@@ -266,10 +278,18 @@ export function live_contexts(): FSContext[] {
 	return [defaultContext, ...[...boundContexts.values()].filter(({ id }) => !processes.get(id)?.zombie)];
 }
 
+/** Every mount namespace that a process is in or has open */
+export function mount_namespaces(): Set<MountNamespace> {
+	const contexts = live_contexts();
+	const opened = contexts
+		.flatMap(({ descriptors }) => [...descriptors.values()])
+		.flatMap(handle => (handle instanceof DeviceHandle && handle.file.private_data instanceof MountNamespace ? [handle.file.private_data] : []));
+	return new Set([...contexts.map(mount_namespace_of), ...opened]);
+}
+
 /** Every mount in any namespace */
 export function all_mounts(): Mount[] {
-	const used = new Set([...live_contexts().map(mount_namespace_of), ...detached_namespaces]);
-	return [...used].flatMap(({ mounts }) => mounts);
+	return [...mount_namespaces(), ...detached_namespaces].flatMap(({ mounts }) => mounts);
 }
 
 /** The lowest number that no peer group has, i.e. `mnt_alloc_group_id` */
@@ -294,7 +314,37 @@ export function mount_shown_as($: FSContext, shown: CoreMount): Mount | undefine
 
 /** The mount that an open file is on, if it is still mounted anywhere */
 export function mount_of_handle({ mount }: Pick<Handle, 'mount'>): Mount | undefined {
-	return mount && all_mounts().find(({ shown }) => shown.has(mount));
+	const found = last_mount_of({ mount });
+	return found && is_attached(found) ? found : undefined;
+}
+
+/** Whether a mount is still in a namespace, which can be one for detached mounts */
+export const is_attached = (mount: Mount): boolean => all_mounts().includes(mount);
+
+/** The mount that an open file is on, even if that isn't mounted anymore */
+export function last_mount_of({ mount }: Pick<Handle, 'mount'>): Mount | undefined {
+	return mount && shown_mounts.get(mount);
+}
+
+/**
+ * The mounts of a namespace that a process can get to, with where they are for it, from the oldest to the newest.
+ * In another namespace this goes by the root of that, or what is mounted there for detached mounts, i.e. `grab_requested_root`.
+ */
+export function visible_mounts($: FSContext, namespace: MountNamespace = mount_namespace_of($)): { mount: Mount; path: string }[] {
+	const mounts = namespace.mounts.toSorted((first, second) => first.id - second.id);
+	const outer = namespace.origin && mounts.find(({ parent }) => parent && !parent.parent);
+	const root = namespace === mount_namespace_of($) ? $.root : (outer?.path ?? '/');
+	return mounts.filter(({ path }) => is_inside(path, root)).map(mount => ({ mount, path: rebase(mount.path, root, '/') }));
+}
+
+/** The closest group that a slave hears from with a mount that the process can see, i.e. `get_dominating_id` */
+export function dominating_group($: FSContext, { master, namespace }: Mount): number {
+	if (!master || namespace !== mount_namespace_of($)) return 0;
+	const visible = new Set(visible_mounts($).map(({ mount }) => mount.group));
+	const mounts = all_mounts();
+	let group: number | undefined = master;
+	while (group && !visible.has(group)) group = mounts.find(mount => mount.group == group)?.master;
+	return group ?? 0;
 }
 
 /** Where a file is, from the root of a namespace */
@@ -536,6 +586,12 @@ export function set_read_only(fs: FileSystem, read_only: boolean): void {
 
 const access_time_flags = Flag.NoAccessTime | Flag.NoDirectoryAccessTime | Flag.RelativeAccessTime | Flag.StrictAccessTime;
 
+/** Access times are relative by default */
+function with_access_time(flags: number): number {
+	if (flags & Flag.StrictAccessTime) return flags & ~(Flag.RelativeAccessTime | Flag.NoAccessTime);
+	return flags & Flag.NoAccessTime ? flags : flags | Flag.RelativeAccessTime;
+}
+
 function set_flags(mount: Mount, flags: number): void {
 	if (flags & Flag.Remount && !(flags & access_time_flags)) flags |= mount.flags & access_time_flags;
 	mount.flags = flags & mount_flags;
@@ -727,6 +783,17 @@ const all_attributes = attribute_flags.reduce<number>((all, [attribute]) => all 
 const flags_of_attributes = (attributes: number): number =>
 	attribute_flags.reduce((flags, [attribute, flag]) => (attributes & attribute ? flags | flag : flags), 0);
 
+/** i.e. `mnt_to_attr_flags` */
+export function attributes_of({ flags }: Mount): number {
+	const access_time =
+		flags & Flag.NoAccessTime
+			? Attribute.NoAccessTime
+			: flags & Flag.RelativeAccessTime
+				? Attribute.RelativeAccessTime
+				: Attribute.StrictAccessTime;
+	return attribute_flags.reduce<number>((all, [attribute, flag]) => (flags & flag ? all | attribute : all), access_time);
+}
+
 export function fsmount(proc: Process, fd: number, flags: number, attributes: number): number {
 	if (flags & ~CreateFlag.CloseOnExec) throw withErrno('EINVAL');
 	require_capable(proc, Cap.SYS_ADMIN);
@@ -896,13 +963,13 @@ export async function do_mount(proc: Process, source: string, path: string, type
 	if (flags & Flag.NoUser) throw withErrno('EINVAL');
 	require_capable(proc, Cap.SYS_ADMIN);
 
-	if (flags & Flag.Remount) remount(proc, target, flags, data);
+	if (flags & Flag.Remount) remount(proc, target, flags & access_time_flags ? with_access_time(flags) : flags, data);
 	else if (flags & Flag.Bind) bind(proc, target, source, !!(flags & Flag.Recursive));
 	else if (flags & propagation_flags) change_type(target, flags);
 	else if (flags & Flag.Move) {
 		if (!source) throw withErrno('EINVAL');
 		do_move_mount(proc, find_mount_point(proc, source), target);
-	} else await new_mount(proc, target, type, flags, source, data);
+	} else await new_mount(proc, target, type, with_access_time(flags), source, data);
 }
 
 /** Finish with a file system if it isn't mounted anywhere anymore, i.e. `deactivate_super` */

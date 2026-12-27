@@ -7,21 +7,29 @@ import { Inode } from '@zenfs/core/internal/inode';
 import { Handle } from '@zenfs/core/vfs/file';
 import { cacheOf } from '@zenfs/core/vfs/vcache';
 import { VNode } from '@zenfs/core/vfs/vnode';
-import { NamespaceIoctl } from '@zenfs/linux/uapi/sched';
+import { _IOC_SIZE } from '@zenfs/linux/uapi/ioctl';
+import type { MountNamespaceInfoFields, OpenedMountNamespace } from '@zenfs/linux/uapi/sched';
+import { MountNamespaceInfo, NamespaceIoctl } from '@zenfs/linux/uapi/sched';
 import { withErrno } from 'kerium';
+import { Cap, require_capable } from '../capability.js';
 import type { NamespaceType } from '../nsproxy.js';
-import type { FileOperations } from './devtmpfs.js';
+import { mount_namespace_type } from '../nsproxy.js';
+import type { DeviceIoctlContext, FileOperations } from './devtmpfs.js';
+import { fd_install } from './fcntl.js';
 import { DeviceHandle, OpenDeviceFile } from './file.js';
+import { mount_namespaces, MountNamespace } from './namespace.js';
 
 interface NamespaceFile {
 	readonly type: NamespaceType;
 	readonly namespace: object;
 	readonly inode: InodeLike;
+	readonly id: bigint;
 }
 
 /** The file system that namespaces are files on, which is never mounted. Nothing is stored on it. */
 class NamespaceFS extends StoreFS<InMemoryStore> {
-	protected next = 0xf0000000n;
+	/** The ones before this are for the namespaces that were there first, i.e. `NS_LAST_INIT_ID` */
+	protected next = 9n;
 
 	protected readonly files = new WeakMap<object, NamespaceFile>();
 	protected readonly by_path = new Map<string, WeakRef<NamespaceFile>>();
@@ -36,8 +44,10 @@ class NamespaceFS extends StoreFS<InMemoryStore> {
 	/** The file that a namespace is, which has a number that no other namespace ever has */
 	public file_of(type: NamespaceType, namespace: object): NamespaceFile {
 		return this.files.getOrInsertComputed(namespace, () => {
-			const ino = namespace === type.initial() ? type.initial_ino : this.next++;
-			const file = { type, namespace, inode: new Inode({ ino, mode: S_IFREG | 0o444, nlink: 1 }) };
+			const is_initial = namespace === type.initial();
+			const id = is_initial ? type.initial_id : this.next++;
+			const ino = is_initial ? type.initial_ino : 0xf0000000n + id;
+			const file = { type, namespace, id, inode: new Inode({ ino, mode: S_IFREG | 0o444, nlink: 1 }) };
 			this.by_path.set(`/${ino}`, new WeakRef(file));
 			return file;
 		});
@@ -53,9 +63,50 @@ class NamespaceFS extends StoreFS<InMemoryStore> {
 
 export const nsfs = new NamespaceFS();
 
+/** What a file is for if that is a mount namespace, or fail with `EINVAL` */
+function mounts_at(path: string): NamespaceFile & { namespace: MountNamespace } {
+	const file = nsfs.at(path);
+	const { namespace } = file;
+	if (!(namespace instanceof MountNamespace)) throw withErrno('EINVAL');
+	return { ...file, namespace };
+}
+
+const info_of = (id: bigint, { mounts }: MountNamespace): MountNamespaceInfoFields => ({
+	size: MountNamespaceInfo.size,
+	nr_mounts: mounts.length,
+	mnt_ns_id: id,
+});
+
+/** Open the mount namespace after or before another one, i.e. `get_sequential_mnt_ns` */
+function open_adjacent({ process, command }: DeviceIoctlContext, path: string, previous: boolean): OpenedMountNamespace {
+	require_capable(process!, Cap.SYS_ADMIN);
+	const { id } = mounts_at(path);
+	if (_IOC_SIZE(command) < MountNamespaceInfo.size) throw withErrno('ENOTTY');
+
+	const files = [...mount_namespaces()]
+		.map(namespace => nsfs.file_of(mount_namespace_type, namespace))
+		.sort((first, second) => Number(first.id - second.id));
+	const found = previous ? files.findLast(file => file.id < id) : files.find(file => file.id > id);
+	if (!found) throw withErrno('ENOENT');
+
+	const { context } = process!;
+	const namespace = found.namespace as MountNamespace;
+	const handle = open_namespace(context, namespace_handle(context, mount_namespace_type, namespace), O_RDONLY);
+	return { fd: fd_install(process!, handle, true), info: info_of(found.id, namespace) };
+}
+
 const nsfs_ops: FileOperations<object> = {
 	ioctl: {
 		[NamespaceIoctl.GetType]: (_, { path }) => nsfs.at(path).type.flag,
+		[NamespaceIoctl.GetId]: (_, { path }) => ({ id: nsfs.at(path).id }),
+		[NamespaceIoctl.GetMountNamespaceId]: (_, { path }) => ({ id: mounts_at(path).id }),
+		[NamespaceIoctl.GetMountInfo]({ command }, { path }) {
+			const { id, namespace } = mounts_at(path);
+			if (_IOC_SIZE(command) < MountNamespaceInfo.size) throw withErrno('ENOTTY');
+			return info_of(id, namespace);
+		},
+		[NamespaceIoctl.GetNextMounts]: (context, { path }) => open_adjacent(context, path, false),
+		[NamespaceIoctl.GetPreviousMounts]: (context, { path }) => open_adjacent(context, path, true),
 	},
 };
 

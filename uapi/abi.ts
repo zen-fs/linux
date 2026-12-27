@@ -987,6 +987,18 @@ export interface MountAttributeChange {
 	user_namespace: number;
 }
 
+/** Which mount `statmount` or `listmount` is about, i.e. `struct mnt_id_req` */
+export interface MountRequest {
+	/** The id that is never used again, or `list_root` in `./mount.js` */
+	mount_id: bigint;
+	/** Some of `StatusField` in `./mount.js`, or the last id that was listed */
+	parameter: bigint;
+	/** 0 to go by `fd` */
+	namespace_id: bigint;
+	/** A mount namespace, 0 for the one of the process, or an open file with `StatusFlag.ByDescriptor` */
+	fd: number;
+}
+
 /** Flags of `name_to_handle_at`, along with `AtFlag.Follow` and `AtFlag.EmptyPath` */
 export enum HandleFlag {
 	/** Give the 64-bit id of the mount */
@@ -1178,6 +1190,19 @@ export interface Syscalls {
 	move_mount(from_dirfd: number, from: string, to_dirfd: number, to: string, flags: number): number;
 	/** @param flags some of `AtFlag` */
 	mount_setattr(dirfd: number, path: string, flags: number, attributes: MountAttributeChange): number;
+	/**
+	 * Leaves a `struct statmount` in the region
+	 * @param size how many bytes there are for that and the text after it
+	 * @param flags some of `StatusFlag` in `./mount.js`
+	 */
+	statmount(request: MountRequest, size: number, flags: number): number;
+	/**
+	 * Leaves the ids of the mounts on top of one and on top of those in the region
+	 * @param count the most ids to give
+	 * @param flags some of `ListFlag` in `./mount.js`
+	 * @returns how many there are
+	 */
+	listmount(request: MountRequest, count: number, flags: number): number;
 	/** Write everything that is cached to every file system */
 	sync(): number;
 	syncfs(fd: number): number;
