@@ -817,6 +817,20 @@ export enum MapFlag {
 	Anonymous = 0x20,
 }
 
+/** What can be done to mapped memory, i.e. `PROT_*` */
+export enum MemoryProtection {
+	Read = 1,
+	Write = 2,
+	Execute = 4,
+}
+
+/** Flags of `msync` */
+export enum SyncFlag {
+	Async = 1,
+	Invalidate = 2,
+	Sync = 4,
+}
+
 /** Flags of `mremap` */
 export enum MremapFlag {
 	MayMove = 1,

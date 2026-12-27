@@ -70,7 +70,7 @@ export async function clone(parent: Process, state: ProgramState, options: Clone
 	if (types.length) require_capable(parent, Cap.SYS_ADMIN);
 	const cgroup = extended & ExtendedCloneFlag.IntoCgroup ? cgroup_for_child(parent, options.cgroup!) : undefined;
 
-	const { memory, sections } = parent.mm.duplicate();
+	const { memory, sections, areas } = parent.mm.duplicate();
 	const child = new Process({ parent, argv: [...parent.argv], env: { ...parent.env }, cgroup });
 	let pidfd: number | undefined;
 
@@ -104,7 +104,7 @@ export async function clone(parent: Process, state: ProgramState, options: Clone
 
 		if (flags & CloneFlag.ProcessDescriptor) pidfd = pidfd_create(parent, child);
 		options.created?.(child, pidfd);
-		await child.thread.start({ ...image, state: { ...state, memory }, sections });
+		await child.thread.start({ ...image, state: { ...state, memory }, sections, areas });
 	} catch (error) {
 		if (pidfd !== undefined) await close_file(parent.context, pidfd);
 		child.exit_signal = 0;

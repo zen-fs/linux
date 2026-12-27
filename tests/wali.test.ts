@@ -369,6 +369,16 @@ suite('Processes', () => {
 		assert.deepEqual(await run_part('stop'), ['stopped 4991', 'continued 65535', 'exited 1280', 'told 1']);
 	});
 
+	test('sharing memory', async () => {
+		assert.deepEqual(await run_part('memory'), [
+			...['read what was mapped 97', 'mapped what was written 1', 'cut off 0'],
+			...['parent sees 2', 'parent sees the file 100', 'child sees 3', 'child sees the file 101', 'after the child 102'],
+			...['synced 0', 'read only -13', 'mapped twice 101', 'both 103', 'unmapped 104'],
+		]);
+		const contents = fs.readFileSync('/shared');
+		assert.deepEqual([contents.length, contents[50], contents[60], contents[4095]], [6000, 103, 104, 98]);
+	});
+
 	test('fork in a program without Asyncify', async () => {
 		const { results } = await run([{ name: 'SYS_fork', args: [] }]);
 		assert.deepEqual(results, [-Errno.ENOSYS]);
@@ -432,7 +442,7 @@ suite('Memory', () => {
 			],
 			memory_with({ [scratch]: '/mapped', [scratch + 32]: '/copied' })
 		);
-		assert.deepEqual(results, [opened, wasm_page, opened + 1, 4, 4, -Errno.ENODEV, -Errno.ENODEV, -Errno.EINVAL, -Errno.EBADF]);
+		assert.deepEqual(results, [opened, wasm_page, opened + 1, 4, 4, -Errno.EACCES, -Errno.ENODEV, -Errno.EINVAL, -Errno.EBADF]);
 		assert.deepEqual([...memory.subarray(scratch + 64, scratch + 68)], [2, 2, 0, 0]);
 	});
 

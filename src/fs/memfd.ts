@@ -10,6 +10,7 @@ import type { VNode } from '@zenfs/core/vfs/vnode';
 import { FileSeal, MemfdFlag } from '@zenfs/linux/uapi/abi';
 import { withErrno } from 'kerium';
 import { encodeUTF8 } from 'utilium';
+import { is_writably_mapped } from '../mm/shared.js';
 import type { Process } from '../process.js';
 import { fd_install } from './fcntl.js';
 import { tmpfs_magic } from './tmpfs.js';
@@ -122,6 +123,15 @@ export function memfd_create(proc: Process, name: string, flags: number): number
 	return fd_install(proc, new MemFdHandle(proc.context, `/memfd:${name} (deleted)`, path, O_RDWR, vnode), !!(flags & MemfdFlag.CloseOnExec));
 }
 
+/** Make a file for memory that is shared without one, i.e. `shmem_zero_setup` */
+export function shmem_file_setup($: FSContext, size: number): MemFdHandle {
+	const { path, vnode } = memfd_fs.create($, 0o777);
+	const handle = new MemFdHandle($, '/dev/zero (deleted)', path, O_RDWR, vnode);
+	handle.truncateSync(size);
+	seals.set(vnode, FileSeal.Seal);
+	return handle;
+}
+
 /** Keep things from being done to a file */
 export function memfd_add_seals(handle: Handle, added: number): void {
 	if (!(handle.flag & (O_WRONLY | O_RDWR))) throw withErrno('EPERM');
@@ -131,6 +141,7 @@ export function memfd_add_seals(handle: Handle, added: number): void {
 
 	// Something that is sealed to be a program can't change either
 	if (added & FileSeal.Exec && handle.inode.mode & 0o111) added |= FileSeal.Shrink | FileSeal.Grow | FileSeal.Write | FileSeal.FutureWrite;
+	if (added & FileSeal.Write && is_writably_mapped(handle.vnode)) throw withErrno('EBUSY');
 	seals.set(handle.vnode, existing | added);
 }
 

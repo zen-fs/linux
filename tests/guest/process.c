@@ -20,6 +20,12 @@ WALI(SYS_mkdir) i64 mkdir(const char *path, int mode);
 WALI(SYS_execve) i64 execve(const char *path, const char **argv, const char **envp);
 WALI(SYS_wait4) i64 wait4(int pid, int *status, int options, void *usage);
 WALI(SYS_kill) i64 kill(int pid, int signal);
+WALI(SYS_mmap) i64 mmap(void *address, int length, int protection, int flags, int fd, i64 offset);
+WALI(SYS_msync) i64 msync(void *address, int length, int flags);
+WALI(SYS_munmap) i64 munmap(void *address, int length);
+WALI(SYS_ftruncate) i64 ftruncate(int fd, i64 length);
+WALI(SYS_pread64) i64 pread(int fd, void *data, int length, i64 offset);
+WALI(SYS_pwrite64) i64 pwrite(int fd, const void *data, int length, i64 offset);
 WALI(SYS_getpid) i64 getpid(void);
 WALI(SYS_getppid) i64 getppid(void);
 WALI(SYS_rt_sigaction) i64 rt_sigaction(int signal, const void *action, void *old, int size);
@@ -289,6 +295,68 @@ static void test_clone(void) {
 	print("done", status);
 }
 
+enum { PROT_READ = 1, PROT_WRITE = 2, MAP_SHARED = 1, MAP_ANONYMOUS = 0x20, MS_SYNC = 4 };
+
+static volatile char *map_shared(int protection, int fd, int length) {
+	return (volatile char *)(int)mmap(0, length, protection, MAP_SHARED | (fd < 0 ? MAP_ANONYMOUS : 0), fd, 0);
+}
+
+static void test_shared(void) {
+	char byte = 0;
+	int status, to_child[2], to_parent[2];
+	int fd = open("/shared", 0102, 0644);
+	ftruncate(fd, 6000);
+
+	volatile char *file = map_shared(PROT_READ | PROT_WRITE, fd, 8192);
+	volatile char *anonymous = map_shared(PROT_READ | PROT_WRITE, -1, 4096);
+
+	file[10] = 'a';
+	pread(fd, &byte, 1, 10);
+	print("read what was mapped", byte);
+	pwrite(fd, "bc", 2, 4095);
+	print("mapped what was written", file[4095] == 'b' && file[4096] == 'c');
+	ftruncate(fd, 4096);
+	ftruncate(fd, 6000);
+	print("cut off", file[4096]);
+
+	pipe(to_child);
+	pipe(to_parent);
+	anonymous[0] = 1;
+	if (!fork()) {
+		anonymous[1] = anonymous[0] + 1;
+		file[20] = 'd';
+		write(to_parent[1], "x", 1);
+		read(to_child[0], &byte, 1);
+		print("child sees", anonymous[2]);
+		print("child sees the file", file[30]);
+		file[40] = 'f';
+		exit_group(0);
+	}
+
+	read(to_parent[0], &byte, 1);
+	print("parent sees", anonymous[1]);
+	print("parent sees the file", file[20]);
+	anonymous[2] = 3;
+	file[30] = 'e';
+	write(to_child[1], "x", 1);
+	wait4(-1, &status, 0, 0);
+	print("after the child", file[40]);
+
+	print("synced", msync((void *)file, 8192, MS_SYNC));
+	int reader = open("/shared", 0, 0);
+	print("read only", mmap(0, 4096, PROT_WRITE, MAP_SHARED, reader, 0));
+	volatile char *again = map_shared(PROT_READ, reader, 4096);
+	print("mapped twice", again[30]);
+	file[50] = 'g';
+	getpid();
+	print("both", again[50]);
+	munmap((void *)again, 4096);
+	file[60] = 'h';
+	munmap((void *)file, 8192);
+	pread(fd, &byte, 1, 60);
+	print("unmapped", byte);
+}
+
 void _start(void) {
 	char name[16];
 	copy_argument(name, 1);
@@ -304,5 +372,6 @@ void _start(void) {
 		break;
 	case 'j': test_jumps(); break;
 	case 'c': test_clone(); break;
+	case 'm': test_shared(); break;
 	}
 }

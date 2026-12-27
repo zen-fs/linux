@@ -828,13 +828,14 @@ const nothing = (): number => 0;
 
 const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<SyscallHandler<never>>> = {
 	// Memory
-	SYS_mmap(proc, _address, length, _protection, flags, fd, offset) {
+	SYS_mmap(proc, _address, length, protection, flags, fd, offset) {
 		const file = flags & MapFlag.Anonymous ? undefined : fget(proc.context, fd);
-		return memory_of(proc).mmap(length, flags, file, offset);
+		return memory_of(proc).mmap(proc.context, length, protection, flags, file, offset);
 	},
 	SYS_munmap: (proc, address, length) => memory_of(proc).munmap(address, length),
 	SYS_mremap: (proc, address, old_length, length, flags) => memory_of(proc).mremap(address, old_length, length, flags),
-	SYS_mprotect: nothing,
+	SYS_mprotect: (proc, address, length, protection) => memory_of(proc).mprotect(address, length, protection),
+	SYS_msync: (proc, address, length, flags) => memory_of(proc).msync(address, length, flags),
 	SYS_madvise: nothing,
 	/** There is no break to move, which makes the C library use `mmap` */
 	SYS_brk: nothing,

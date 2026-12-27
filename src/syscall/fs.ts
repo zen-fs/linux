@@ -79,6 +79,7 @@ import { create_pipe } from '../fs/pipe.js';
 import { listmount, statmount } from '../fs/statmount.js';
 import { get_anon_bdev } from '../fs/super.js';
 import { sock_from_file, sock_read, sock_write } from '../net/socket.js';
+import { flush_mappings, refresh_mappings } from '../mm/shared.js';
 import type { Process } from '../process.js';
 import { interruptible, wait_event, wait_event_any, watch_interrupts, watch_thread } from '../wait.js';
 import { define_syscall, thread_of } from './table.js';
@@ -135,6 +136,7 @@ async function do_open(proc: Process, path: string, flags: number, mode: number)
 
 	const fd = fd_install(proc, handle, !!(flags & O_CLOEXEC));
 	notify_file(handle, Mask.Open);
+	if (flags & O_TRUNC) refresh_mappings(handle.vnode, 0, Infinity);
 	if (flags & O_TRUNC && (!created || created.stats)) notify_file(handle, Mask.Modify);
 	return fd;
 }
@@ -278,7 +280,10 @@ async function do_read(proc: Process, fd: number, into: Uint8Array, position: nu
 
 	if (isDirectory(handle.inode)) throw withErrno('EISDIR');
 	if (handle.fs instanceof KernelFS && !isCharacterDevice(handle.inode)) return give(await read_shown(proc, handle, handle.fs, length, start));
-	if (!(handle instanceof DeviceHandle)) return handle.readSync(into, 0, length, start);
+	if (!(handle instanceof DeviceHandle)) {
+		flush_mappings(handle.vnode);
+		return handle.readSync(into, 0, length, start);
+	}
 
 	handle.assert_readable();
 	const interrupted = watch_interrupts(proc);
@@ -356,7 +361,17 @@ async function do_write(proc: Process, handle: Handle, data: Uint8Array, positio
 		}
 	}
 
-	return handle.writeSync(data, 0, data.byteLength, start);
+	const count = handle.writeSync(data, 0, data.byteLength, start);
+	const end = start === undefined ? handle.position : start + count;
+	refresh_mappings(handle.vnode, end - count, end);
+	return count;
+}
+
+/** Change the size of an open file, along with what is mapped of it */
+function truncate_file(handle: Handle, length: number): void {
+	const { size } = handle.inode;
+	handle.truncateSync(length);
+	refresh_mappings(handle.vnode, Math.min(size, length), Infinity);
 }
 
 define_syscall('write', async (proc, fd, data, position) => {
@@ -390,13 +405,15 @@ define_syscall('lseek', (proc, fd, offset, whence) => {
 
 define_syscall('ftruncate', (proc, fd, length) => {
 	const handle = fget(proc.context, fd);
-	handle.truncateSync(length);
+	truncate_file(handle, length);
 	notify_file(handle, Mask.Modify);
 });
 
 function fsync(proc: Process, fd: number): void | Promise<void> {
 	const handle = fget(proc.context, fd);
-	return handle instanceof DeviceHandle ? handle.fsync() : handle.syncSync();
+	if (handle instanceof DeviceHandle) return handle.fsync();
+	flush_mappings(handle.vnode);
+	handle.syncSync();
 }
 
 define_syscall('fsync', fsync);
@@ -629,7 +646,8 @@ define_syscall('readlink', (proc, path) => thread_of(proc).put(encodeUTF8(vfs.re
 define_syscall('realpath', (proc, path) => thread_of(proc).put(encodeUTF8(fs.realpathSync.call(proc.context, path) as string)));
 
 define_syscall('truncate', (proc, path, length) => {
-	fs.truncateSync.call(proc.context, path, length);
+	using handle = vfs.open(proc.context, path, { flag: O_WRONLY });
+	truncate_file(handle, length);
 	notify_path(proc.context, path, Mask.Modify);
 });
 define_syscall('chmod', (proc, path, mode) => {
@@ -690,14 +708,17 @@ define_syscall('fallocate', (proc, fd, mode, offset, length) => {
 	const end = offset + length;
 
 	if (!mode) {
-		if (end > inode.size) handle.truncateSync(end);
+		if (end > inode.size) truncate_file(handle, end);
 		notify_file(handle, Mask.Modify);
 		return;
 	}
 
 	if (mode & ~(FallocateFlag.KeepSize | FallocateFlag.PunchHole) || !(mode & FallocateFlag.KeepSize)) throw withErrno('ENOTSUP');
 	const hole = mode & FallocateFlag.PunchHole ? Math.min(end, inode.size) - offset : 0;
-	if (hole > 0) handle.writeSync(new Uint8Array(hole), 0, hole, offset);
+	if (hole > 0) {
+		handle.writeSync(new Uint8Array(hole), 0, hole, offset);
+		refresh_mappings(handle.vnode, offset, offset + hole);
+	}
 	notify_file(handle, Mask.Modify);
 });
 

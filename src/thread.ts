@@ -4,6 +4,8 @@ import { defaultRegionSize, ERESTARTSYS, regionOffset, SyscallData, SyscallStatu
 import { Errno, withErrno } from 'kerium';
 import { err, warn } from 'kerium/log';
 import type { Section } from 'memium/memory';
+import type { CopiedArea } from './mm/nommu.js';
+import { fput } from './fs/file_table.js';
 import { ProcessMemory } from './mm/nommu.js';
 import type { Process } from './process.js';
 import { Signal } from './signal.js';
@@ -36,6 +38,8 @@ export interface ThreadImage {
 	state?: ProgramState;
 	/** What is mapped in the memory of such a program */
 	sections?: Section[];
+	/** Which of those are shared with the process that it is a copy of */
+	areas?: CopiedArea[];
 }
 
 /** The parts of a web worker this uses, so the kernel does not need the DOM to be typed */
@@ -185,12 +189,17 @@ export class Thread {
 		this.region = new Uint8Array(this.page, regionOffset, regionSize);
 	}
 
+	/** What to map once the thread has memory */
+	protected copied_areas?: CopiedArea[];
+
 	/**
 	 * Start the thread.
 	 */
 	public async start(image: ThreadImage): Promise<void> {
-		const { script, exe, interpreter, module, state, sections } = image;
-		this.image = image;
+		const { areas, ...rest } = image;
+		const { script, exe, interpreter, module, state, sections } = rest;
+		this.image = rest;
+		this.copied_areas = areas;
 		const host = (this.host = await create_thread(script));
 
 		host.onMessage(message => {
@@ -199,7 +208,8 @@ export class Thread {
 					void this.syscall(message);
 					break;
 				case 'memory':
-					this.proc.mm = new ProcessMemory(message.memory, sections);
+					this.proc.mm = new ProcessMemory(message.memory, sections, this.copied_areas);
+					this.copied_areas = undefined;
 					break;
 				case 'fault':
 					this.fault(message.reason);
@@ -261,9 +271,14 @@ export class Thread {
 		this.control.length = 0;
 		const interrupts = this._interrupts;
 
+		const { mm } = proc;
+		mm?.sync_shared();
+
 		this.in_syscall = sync;
+		if (mm) mm.running = false;
 		let value = interruptible && this.signal_pending ? -ERESTARTSYS : await dispatch(proc, name, args, this.image?.syscalls);
 		this.in_syscall = false;
+		if (mm) mm.running = true;
 		if (value == -Errno.EINTR && sync && this._interrupts != interrupts) value = -ERESTARTSYS;
 
 		await proc.hold();
@@ -291,6 +306,8 @@ export class Thread {
 	public kill(): void {
 		this.host?.terminate();
 		this.host = undefined;
+		for (const { file } of this.copied_areas ?? []) fput(file);
+		this.copied_areas = undefined;
 		this._exited.resolve(this.proc.code ?? 128);
 	}
 }
