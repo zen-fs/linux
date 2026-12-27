@@ -77,11 +77,11 @@ export const binfmt_wali = {
 			throw withErrno('ENOEXEC', `${filename}: ${String(error)}`);
 		});
 
-		const can_link = WebAssembly.Module.imports(module).every(({ module, kind }) => module == 'wali' && kind == 'function');
+		const unknown = WebAssembly.Module.imports(module).find(({ module, kind }) => module != 'wali' || kind != 'function');
+		if (unknown) throw withErrno('ENOEXEC', `${filename} imports ${unknown.kind} ${unknown.name} from ${unknown.module}, which WALI doesn't have`);
+
 		const exported = new Set(WebAssembly.Module.exports(module).map(({ kind, name }) => `${kind} ${name}`));
-		if (!can_link || !exported.has('memory memory') || !exported.has('function _start')) {
-			throw withErrno('ENOEXEC', `${filename} is not a WALI program`);
-		}
+		if (!exported.has('memory memory') || !exported.has('function _start')) throw withErrno('ENOEXEC', `${filename} is not a WALI program`);
 
 		return {
 			script: wasm_entry,
