@@ -304,6 +304,8 @@ export class ConfigFS extends KernelFS<ConfigItem, ConfigAttribute, ConfigLink> 
 	}
 
 	public override mkdirSync(path: string): InodeLike {
+		if (path == '/') throw withErrno('EEXIST');
+
 		const parent = this._lookup(dirname(path));
 		if (!(parent instanceof ConfigItem)) throw withErrno('ENOTDIR');
 

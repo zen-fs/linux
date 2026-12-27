@@ -60,6 +60,8 @@ suite('Cgroups', () => {
 		assert.equal(await read(group + '/cgroup.max.depth'), 'max\n');
 		assert.ok(!fs.readdirSync(root).includes('cgroup.events'));
 		assert.equal(await syscall(shell, 'mkdir', group, 0o755), -Errno.EEXIST);
+		assert.equal(await syscall(shell, 'mkdir', root, 0o755), -Errno.EEXIST);
+		assert.ok(!fs.readdirSync(root).includes(''));
 		assert.equal(await write(group + '/cgroup.events', '1'), -Errno.EACCES);
 	});
 

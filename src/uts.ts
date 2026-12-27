@@ -6,12 +6,15 @@ import { encodeUTF8 } from 'utilium';
 import { FileEvents } from './fs/kernfs.js';
 import $pkg from '../package.json' with { type: 'json' };
 
-/** The UTS namespace that processes are in unless they get another, i.e. `init_uts_ns`. */
+/**
+ * The UTS namespace that processes are in unless they get another, i.e. `init_uts_ns`.
+ * `release` is the version of Linux that is emulated, which programs compare with the one they need.
+ */
 export const init_uts: UtsNameFields = {
 	sysname: 'Linux',
 	nodename: '(none)',
-	release: $pkg.version,
-	version: `@zenfs/linux (core ${_version})`,
+	release: '7.4.0-zenfs',
+	version: `@zenfs/linux ${$pkg.version} (core ${_version})`,
 	machine: 'wasm64',
 	domainname: '(none)',
 };

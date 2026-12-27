@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { IoctlContext, IoctlOps } from '@zenfs/core/internal/ioctl.js';
+import { BlkIoctl } from '@zenfs/linux/uapi/block';
+import { _IOC_ANY_SIZE } from '@zenfs/linux/uapi/ioctl';
 import { withErrno } from 'kerium';
 import type { DevNode, DevT, DeviceAttribute, DeviceType } from '../device.js';
 import { Device, format_dev_t, toDev } from '../device.js';
@@ -17,26 +19,7 @@ export const diskMaxParts = 256;
 /** Sizes in the block layer are always counted in sectors this big */
 export const sectorSize = 512;
 
-/*
- * The block ioctls, i.e. the `BLK*` half of `<linux>/include/uapi/linux/fs.h`.
- * Only the ones that mean something without real hardware are here.
- */
-export enum BlkIoctl {
-	/** Make the device read only, or writable again */
-	RoSet = 0x125d,
-	/** Whether the device is read only */
-	RoGet = 0x125e,
-	/** How big the device is, in {@link sectorSize | sectors} */
-	GetSize = 0x1260,
-	/** How big a logical sector is */
-	SSzGet = 0x1268,
-	/** How big a block is */
-	BSzGet = 0x80081270,
-	/** How big the device is, in bytes */
-	GetSize64 = 0x80081272,
-	/** How big a physical sector is */
-	PbSzGet = 0x127b,
-}
+export { BlkIoctl };
 
 /**
  * What every block device answers, for
@@ -50,6 +33,10 @@ export interface BlockIoctlOps extends IoctlOps {
 	[BlkIoctl.BSzGet](): number;
 	[BlkIoctl.GetSize64](): number;
 	[BlkIoctl.PbSzGet](): number;
+	[BlkIoctl.IoMin](): number;
+	[BlkIoctl.IoOpt](): number;
+	[BlkIoctl.AlignOff](): number;
+	[BlkIoctl.GetDiskSeq](): number;
 }
 
 /**
@@ -265,10 +252,14 @@ export class BlockDevice {
 				},
 				[BlkIoctl.RoGet]: (): boolean => this.read_only,
 				[BlkIoctl.GetSize]: (): number => this.nr_sectors,
-				[BlkIoctl.GetSize64]: (): number => this.nr_sectors * sectorSize,
+				[_IOC_ANY_SIZE(BlkIoctl.GetSize64)]: (): number => this.nr_sectors * sectorSize,
 				[BlkIoctl.SSzGet]: (): number => sectorSize,
-				[BlkIoctl.BSzGet]: (): number => sectorSize,
+				[_IOC_ANY_SIZE(BlkIoctl.BSzGet)]: (): number => sectorSize,
 				[BlkIoctl.PbSzGet]: (): number => sectorSize,
+				[BlkIoctl.IoMin]: (): number => sectorSize,
+				[BlkIoctl.IoOpt]: (): number => 0,
+				[BlkIoctl.AlignOff]: (): number => 0,
+				[BlkIoctl.GetDiskSeq]: (): number => this.disk.diskseq,
 			},
 		};
 	}

@@ -522,6 +522,8 @@ export class CgroupFS extends KernelFS<CgroupDir, KFSFile, KFSLink> {
 	protected readonly owners = new Map<string, Pick<CreationOptions, 'uid' | 'gid'>>();
 
 	public override mkdirSync(path: string, { mode, uid, gid }: CreationOptions): InodeLike {
+		if (path == '/') throw withErrno('EEXIST');
+
 		const parent = this._lookup(dirname(path));
 		if (!this.is_dir(parent)) throw withErrno('ENOTDIR');
 		const name = basename(path);
