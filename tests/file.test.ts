@@ -44,6 +44,14 @@ function counted(extra: FileOperations = {}) {
 	return { counts, ops };
 }
 
+suite('Names', () => {
+	test('can have backslashes', async () => {
+		const proc = make_process();
+		assert.equal(await syscall(proc, 'mkdir', '/dev\\x2ddisk', 0o755), 0);
+		assert(fs.readdirSync('/').includes('dev\\x2ddisk'));
+	});
+});
+
 suite('stat', () => {
 	test('each file system is its own device', async () => {
 		const proc = make_process();

@@ -281,6 +281,7 @@ export class Process {
 
 		const parent = init.parent?.context ?? defaultContext;
 		this.context = init.context ?? bindContext.call(parent, { pwd: init.cwd ?? parent.pwd });
+		this.context.literalBackslashes = true;
 
 		this.argv = init.argv ?? [];
 		this.env = init.env ?? {};
