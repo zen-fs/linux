@@ -47,6 +47,7 @@ export * from './drivers/tty/serial/index.js';
 export * from './drivers/webstorage/index.js';
 export * from './drivers/bluetooth/index.js';
 
+export * from './net/netlink/index.js';
 export * from './net/socket.js';
 export * from './net/core/sock.js';
 export * from './net/bluetooth/index.js';

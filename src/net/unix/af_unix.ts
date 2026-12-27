@@ -267,7 +267,9 @@ async function send_datagram(sk: UnixSock, { name, data }: Message, sent: Contro
 		await wait_for([sk.wait, target.peer_wait], () => can_send() || other !== target, proc, flags, sk.sndtimeo);
 	}
 
-	queue_packet(sk, other, data.slice(), sent, proc);
+	const wanted = other.filter_packet(data);
+	if (wanted) queue_packet(sk, other, wanted.slice(), sent, proc);
+	else scm_destroy(sent);
 	return data.byteLength;
 }
 

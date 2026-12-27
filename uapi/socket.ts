@@ -15,6 +15,7 @@ export enum AddressFamily {
 	Unix = 1,
 	Inet = 2,
 	Inet6 = 10,
+	Netlink = 16,
 	Bluetooth = 31,
 }
 
@@ -79,12 +80,17 @@ export enum SocketOption {
 	PeerCredentials = 17,
 	ReceiveTimeoutOld = 20,
 	SendTimeoutOld = 21,
+	/** Takes a `struct sock_fprog`, or the instructions themselves when it isn't a program setting it */
+	AttachFilter = 26,
+	DetachFilter = 27,
 	TimestampOld = 29,
 	AcceptsConnections = 30,
 	SendBufferForce = 32,
 	ReceiveBufferForce = 33,
 	Protocol = 38,
 	Domain = 39,
+	/** Whether the filter has to stay the way it is */
+	LockFilter = 44,
 	PeerGroups = 59,
 	ReceiveTimeoutNew = 66,
 	SendTimeoutNew = 67,

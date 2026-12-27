@@ -89,6 +89,7 @@ export class KObject {
 			action,
 			kobject: this,
 			path: this.path,
+			sequence: ++uevent_seqnum,
 			env: { ACTION: action, DEVPATH: this.path, ...env },
 		};
 
@@ -289,14 +290,20 @@ export interface UEvent {
 	kobject: KObject;
 	/** The path of `kobject`, relative to the root of sysfs */
 	path: string;
+	/** The number of the event, which programs get as `SEQNUM` */
+	sequence: number;
 	env: UEventEnv;
 }
 
 export type UEventListener = (event: UEvent) => unknown;
 
+/** The number of the last uevent, i.e. `/sys/kernel/uevent_seqnum` */
+let uevent_seqnum = 0;
+
 export const uevent_listeners = new Set<UEventListener>();
 
 export function kobj_init() {
+	kernel_kobj.create_attribute('uevent_seqnum', () => uevent_seqnum + '\n');
 	new KObject('firmware');
 	new KObject('hypervisor');
 }

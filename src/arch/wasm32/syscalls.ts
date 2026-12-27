@@ -42,7 +42,8 @@ import { clone_args_sizes, CloneArgs, CloneFlag, exit_signal_mask, ExtendedClone
 import type { ChildCode } from '@zenfs/linux/uapi/signal';
 import { ConfigCommand, first_request_size, MountAttributes, RequestArgs } from '@zenfs/linux/uapi/mount';
 import { SignalCode } from '@zenfs/linux/uapi/signal';
-import { read_received, Timeval } from '@zenfs/linux/uapi/socket';
+import { Instruction } from '@zenfs/linux/uapi/filter';
+import { read_received, SocketOption, SOL_SOCKET, Timeval } from '@zenfs/linux/uapi/socket';
 import { withErrno } from 'kerium';
 import { packed, struct, types as t } from 'memium';
 import { decodeUTF8, encodeUTF8 } from 'utilium';
@@ -220,6 +221,9 @@ function put_sigset(memory: ProcessMemory, pointer: number, size: number, set: S
 	if (size > sigset_size) throw withErrno('EINVAL');
 	memory.write(pointer, new Uint8Array(new BigUint64Array([set >> 1n]).buffer, 0, size));
 }
+
+/** `struct sock_fprog` */
+class FilterProgram extends struct('sock_fprog', { len: t.uint16, __pad: t.uint16, filter: t.uint32 }) {}
 
 /** How `pselect6` gets a `sigset_t`, i.e. `struct sigset_argpack` with 64-bit members */
 class SigsetArgument extends struct('sigset_argpack', { mask: ulong, size: ulong }) {}
@@ -419,6 +423,15 @@ async function copy_file_range(
 	add_offset(memory, from_offset, written);
 	add_offset(memory, to_offset, written);
 	return written;
+}
+
+/** Read the value of a socket option, along with what it points to */
+function read_option(proc: Process, level: number, option: SocketOption, pointer: number, length: number): Uint8Array {
+	const memory = memory_of(proc);
+	if (level != SOL_SOCKET || option != SocketOption.AttachFilter) return memory.read(pointer, length);
+	if (length != FilterProgram.size) throw withErrno('EINVAL');
+	const { len, filter } = memory.struct(FilterProgram, pointer);
+	return memory.read(filter, len * Instruction.size);
 }
 
 function read_limit(memory: ProcessMemory, pointer: number): Limit {
@@ -1080,7 +1093,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 	SYS_getpeername: (proc, fd, address, length) => fill_sized(proc, address, length, 'getpeername', fd),
 	SYS_shutdown: (proc, fd, how) => ksys(proc, 'shutdown', fd, how),
 	SYS_setsockopt: (proc, fd, level, option, value, length) =>
-		ksys(proc, 'setsockopt', fd, level, option, memory_of(proc).read(value, length)),
+		ksys(proc, 'setsockopt', fd, level, option, read_option(proc, level, option, value, length)),
 	SYS_getsockopt(proc, fd, level, option, value, length) {
 		const size = new DataView(memory_of(proc).read(length, 4).buffer).getInt32(0, true);
 		return fill_sized(proc, value, length, 'getsockopt', fd, level, option, size);

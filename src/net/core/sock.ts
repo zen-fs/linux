@@ -9,6 +9,8 @@ import { wait_event_any } from '../../wait.js';
 import type { Socket } from '../socket.js';
 import type { SocketCredentials } from './scm.js';
 import { pidfd_create } from '../../fs/pidfs.js';
+import type { Filter } from './filter.js';
+import { read_filter, run_filter } from './filter.js';
 import { no_credentials } from './scm.js';
 
 /** Which ways a socket has been shut down, i.e. `RCV_SHUTDOWN` and `SEND_SHUTDOWN` */
@@ -67,6 +69,11 @@ export abstract class Sock {
 	public sndtimeo: number = -1;
 	public rcvtimeo: number = -1;
 
+	/** What decides which packets the socket gets */
+	public filter?: Filter;
+
+	public filter_locked: boolean = false;
+
 	public constructor(
 		socket: Socket,
 		public readonly family: number,
@@ -95,6 +102,13 @@ export abstract class Sock {
 		if (!error) return;
 		this.error = undefined;
 		throw error;
+	}
+
+	/** @returns how much of a packet the socket wants, or nothing when it doesn't want it, i.e. `sk_filter` */
+	public filter_packet(packet: Uint8Array): Uint8Array | undefined {
+		if (!this.filter) return packet;
+		const size = run_filter(this.filter, packet);
+		return size ? packet.subarray(0, size) : undefined;
 	}
 
 	/**
@@ -181,6 +195,8 @@ export function sk_getsockopt(sk: Sock, option: abi.SocketOption, length: number
 		case abi.SocketOption.PeerGroups:
 			if (sk.peer_credentials === no_credentials) throw withErrno('ENODATA');
 			return new Uint8Array(new Uint32Array(sk.peer_groups).buffer);
+		case abi.SocketOption.LockFilter:
+			return int_bytes(Number(sk.filter_locked));
 		case abi.SocketOption.TimestampOld:
 			return int_bytes(Number(sk.timestamps));
 		case abi.SocketOption.AcceptsConnections:
@@ -222,6 +238,19 @@ export function sk_setsockopt(sk: Sock, option: abi.SocketOption, value: Uint8Ar
 			break;
 		case abi.SocketOption.TimestampOld:
 			sk.timestamps = !!int;
+			break;
+		case abi.SocketOption.AttachFilter:
+			if (sk.filter_locked) throw withErrno('EPERM');
+			sk.filter = read_filter(value);
+			break;
+		case abi.SocketOption.DetachFilter:
+			if (sk.filter_locked) throw withErrno('EPERM');
+			if (!sk.filter) throw withErrno('ENOENT');
+			sk.filter = undefined;
+			break;
+		case abi.SocketOption.LockFilter:
+			if (sk.filter_locked && !int) throw withErrno('EPERM');
+			sk.filter_locked = !!int;
 			break;
 		// A size that is negative is as big as it can be
 		case abi.SocketOption.SendBuffer:
