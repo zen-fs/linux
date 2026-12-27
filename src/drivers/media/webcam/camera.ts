@@ -3,6 +3,7 @@ import * as v4l2 from '@zenfs/linux/uapi/videodev2';
 import { withErrno } from 'kerium';
 import { warn } from 'kerium/log';
 import type { Device } from '../../../device.js';
+import { ktime_get } from '../../../timer.js';
 import type { VideoControl } from '../v4l2-core/ctrls.js';
 import { VideoControlHandler } from '../v4l2-core/ctrls.js';
 import type { FrameInterval, FrameSize, PixelFormat } from '../v4l2-core/dev.js';
@@ -221,7 +222,7 @@ export class Camera {
 
 		try {
 			for await (const source of track_frames(track, signal)) {
-				const timestamp = performance.timeOrigin + performance.now();
+				const timestamp = ktime_get();
 				const sequence = captured++;
 				const buffer = queue.next();
 				if (!buffer) continue;

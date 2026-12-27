@@ -6,6 +6,7 @@ import { IIODevice, industrialio, request_sensors, Signal, wait_for_device_probe
 import { IioIoctl } from '@zenfs/linux/uapi/iio';
 import { Errno } from 'kerium';
 import { decodeUTF8 } from 'utilium';
+import { boot_time } from '@zenfs/linux/timer';
 import assert from 'node:assert/strict';
 import { afterEach, before, beforeEach, suite, test } from 'node:test';
 import { setImmediate, setTimeout } from 'node:timers/promises';
@@ -426,7 +427,7 @@ suite('Buffers', () => {
 		const view = new DataView(region_of(proc).buffer);
 		assert.deepEqual([view.getInt32(0, true), view.getInt32(4, true), view.getInt32(8, true)], [1e6, -2e6, 3e6]);
 		assert.equal(view.getInt32(12, true), 0);
-		assert.equal(view.getBigInt64(16, true), 1234500000n);
+		assert.equal(view.getBigInt64(16, true), BigInt(Math.round(1234500 - Math.round(boot_time * 1000))) * 1000n);
 
 		assert.equal(await syscall(proc, 'read', fd, 23, -1), -Errno.EINVAL);
 		for (let x = 0; x < 6; x++) sensor.report({ x });

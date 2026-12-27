@@ -10,7 +10,7 @@ import { Errno } from 'kerium';
 import { wasmPageSize } from 'memium/memory';
 import { CallStack } from './stack.js';
 
-const { module, state } = await ready;
+const { module, state, boot_time } = await ready;
 
 let memory: WebAssembly.Memory;
 
@@ -30,7 +30,7 @@ function clock_time(clock: Clock): number | undefined {
 		case Clock.MonotonicRaw:
 		case Clock.MonotonicCoarse:
 		case Clock.Boottime:
-			return performance.timeOrigin + performance.now();
+			return performance.timeOrigin + performance.now() - boot_time;
 		case Clock.ProcessCpu:
 		case Clock.ThreadCpu:
 			return performance.now();

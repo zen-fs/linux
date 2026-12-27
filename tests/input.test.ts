@@ -32,6 +32,7 @@ import * as js from '@zenfs/linux/uapi/joystick';
 import type { GuestMemory } from '@zenfs/linux/uapi/ioctl';
 import { gather_ioctl, scatter_ioctl } from '@zenfs/linux/uapi/ioctl';
 import { Errno, withErrno } from 'kerium';
+import { boot_time } from '@zenfs/linux/timer';
 import assert from 'node:assert/strict';
 import { after, before, suite, test } from 'node:test';
 import { setImmediate, setTimeout } from 'node:timers/promises';
@@ -515,7 +516,8 @@ suite('evdev', () => {
 		await syscall(proc, 'read', fd, 240, -1);
 		const [dropped, event] = events_of(region_of(proc));
 		assert.equal(dropped.code, codes.SynchronizationEvent.DROPPED);
-		assert.deepEqual([event.sec, event.usec, event.code], [2, 500000, codes.Key.A]);
+		assert.equal(event.code, codes.Key.A);
+		assert.ok(Math.abs(event.sec * 1000 + event.usec / 1000 - (2500 - boot_time)) < 0.01);
 		input_unregister_device(dev);
 	});
 

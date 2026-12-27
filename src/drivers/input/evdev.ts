@@ -28,6 +28,7 @@ import { withErrno } from 'kerium';
 import type { DeviceFile, DeviceIoctl, FileOperations } from '../../fs/devtmpfs.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT } from '../../fs/devtmpfs.js';
 import { Module } from '../../module.js';
+import { boot_time } from '../../timer.js';
 import { WaitQueue } from '../../wait.js';
 import type { Bitmap } from './bitmap.js';
 import { input_ff_erase, input_ff_upload } from './ff-core.js';
@@ -91,7 +92,7 @@ class EvdevClient {
 	/** When the current packet happened */
 	protected now(): number {
 		const timestamp = input_get_timestamp(this.evdev.dev);
-		return this.clock == ClockId.RealTime ? performance.timeOrigin + timestamp : timestamp;
+		return this.clock == ClockId.RealTime ? performance.timeOrigin + timestamp : timestamp - boot_time;
 	}
 
 	public pass_values(values: readonly InputValue[]): void {

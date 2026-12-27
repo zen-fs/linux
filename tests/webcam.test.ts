@@ -19,6 +19,7 @@ import { gather_ioctl, ioctl_layout, scatter_ioctl } from '@zenfs/linux/uapi/ioc
 import * as v4l2 from '@zenfs/linux/uapi/videodev2';
 import { Errno } from 'kerium';
 import { encodeUTF8 } from 'utilium';
+import { ktime_get } from '@zenfs/linux/timer';
 import assert from 'node:assert/strict';
 import { after, afterEach, before, beforeEach, suite, test } from 'node:test';
 import { setImmediate, setTimeout } from 'node:timers/promises';
@@ -407,7 +408,7 @@ suite('Cameras', () => {
 		assert.equal(await syscall(proc, 'read', streaming, 10, -1), -Errno.EBUSY);
 
 		const waiting = syscall(proc, 'ioctl', streaming, v4l2.Ioctl.DequeueBuffer, buffer_of(0));
-		const now = performance.timeOrigin + performance.now();
+		const now = ktime_get();
 		const frame = await camera.capture(10);
 		assert.equal(await waiting, 0);
 		assert.equal(frame.closed, true);

@@ -7,6 +7,7 @@ import { alloc_region, CharDevice, unregister_region } from '../../fs/char_dev.j
 import type { FileOperations } from '../../fs/devtmpfs.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN } from '../../fs/devtmpfs.js';
 import { Module } from '../../module.js';
+import { boot_time } from '../../timer.js';
 import { BusType } from '../base/bus.js';
 import type { IIOSamples } from './buffer.js';
 import { IIOBuffer } from './buffer.js';
@@ -174,7 +175,7 @@ export class IIODevice extends Device {
 	 * @returns nanoseconds
 	 */
 	public time_ns(time: number = performance.now()): bigint {
-		const origin = clocks[this.clock] ? microseconds(performance.timeOrigin) : 0n;
+		const origin = microseconds(clocks[this.clock] ? performance.timeOrigin : -boot_time);
 		return (origin + microseconds(time)) * 1000n;
 	}
 

@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { processes } from './process.js';
-
-/** When the kernel was loaded, which is as close to a boot time as there is */
-const boot = performance.now();
+import { ktime_get } from './timer.js';
 
 /** How long the kernel has been running, in seconds */
 export function uptime(): number {
-	return (performance.now() - boot) / 1000;
+	return ktime_get() / 1000;
 }
 
 /** What browsers say is the most there can be, in GiB. This is used when the host doesn't say how much memory it has. */

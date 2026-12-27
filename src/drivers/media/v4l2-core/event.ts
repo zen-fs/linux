@@ -4,6 +4,7 @@ import { O_NONBLOCK } from '@zenfs/core/constants';
 import * as v4l2 from '@zenfs/linux/uapi/videodev2';
 import { withErrno } from 'kerium';
 import type { DeviceIoctlContext } from '../../../fs/devtmpfs.js';
+import { ktime_get } from '../../../timer.js';
 import type { WaitQueue } from '../../../wait.js';
 import { wait_event } from '../../../wait.js';
 
@@ -46,7 +47,7 @@ export class VideoEventQueue {
 		const index = this.available.findIndex(({ type, id }) => type == event.type && id == event.id);
 		const [replaced] = index < 0 ? [] : this.available.splice(index, 1);
 
-		const now = performance.timeOrigin + performance.now();
+		const now = ktime_get();
 		const sec = Math.floor(now / 1000);
 		this.available.push({
 			...event,

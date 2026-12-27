@@ -7,6 +7,7 @@ import type { Section } from 'memium/memory';
 import { ProcessMemory } from './mm/nommu.js';
 import type { Process } from './process.js';
 import { Signal } from './signal.js';
+import { boot_time } from './timer.js';
 import type { SyscallTable } from './syscall/table.js';
 import { dispatch } from './syscall/table.js';
 
@@ -216,6 +217,7 @@ export class Thread {
 			env: this.proc.env,
 			cwd: this.proc.cwd,
 			exe,
+			boot_time: performance.timeOrigin + boot_time,
 			interpreter,
 			module,
 			state,

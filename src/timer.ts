@@ -12,9 +12,12 @@ export interface TimerSetting {
 /** The longest that a timeout of the host can be, in milliseconds */
 export const max_timeout = 2 ** 31 - 1;
 
-/** `CLOCK_MONOTONIC`, i.e. `ktime_get`, in milliseconds */
+/** When the kernel was loaded, which is as close to a boot time as there is. This is a `DOMHighResTimeStamp`, so in milliseconds since the page started. */
+export const boot_time: number = performance.now();
+
+/** `CLOCK_MONOTONIC`, i.e. `ktime_get`, in milliseconds since the kernel started */
 export function ktime_get(): number {
-	return performance.timeOrigin + performance.now();
+	return performance.now() - boot_time;
 }
 
 /** A timer that can go off over and over, i.e. `struct k_itimer` */

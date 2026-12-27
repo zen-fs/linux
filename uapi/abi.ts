@@ -1380,6 +1380,8 @@ export interface InitMessage {
 	env: Record<string, string>;
 	cwd: string;
 	exe: string;
+	/** When the kernel started, in milliseconds since the epoch. Monotonic clocks start there. */
+	boot_time: number;
 	/** What the thread runs, which loads the program itself unless there is a `module` */
 	interpreter: string;
 	/** The program, when the kernel is what loaded it */

@@ -20,6 +20,7 @@ import { MapFlag } from '@zenfs/linux/uapi/abi';
 import * as asound from '@zenfs/linux/uapi/asound';
 import { gather_ioctl, ioctl_layout, scatter_ioctl } from '@zenfs/linux/uapi/ioctl';
 import { Errno } from 'kerium';
+import { ktime_get } from '@zenfs/linux/timer';
 import assert from 'node:assert/strict';
 import { after, afterEach, before, beforeEach, suite, test } from 'node:test';
 import { setImmediate, setTimeout } from 'node:timers/promises';
@@ -822,7 +823,7 @@ suite('Streams', () => {
 			const latency = 0.04 * 48000;
 			assert.deepEqual([status.hw_ptr, status.appl_ptr, status.avail, status.delay], [256, 1024, 256, 768 + latency]);
 			assert.deepEqual([status.audio_tstamp_data, status.audio_tstamp_nsec], [0x30001, 5333333]);
-			const now = (performance.timeOrigin + performance.now()) / 1000;
+			const now = ktime_get() / 1000;
 			assert.ok(Math.abs(now - status.tstamp_sec) < 5 && Math.abs(now - status.trigger_tstamp_sec) < 5);
 			assert.equal(await ask(proc, fd, Ioctl.Delay), 768 + latency);
 			assert.deepEqual(await ask<asound.PcmStatus>(proc, fd, Ioctl.Status).then(({ avail_max }) => avail_max), 256);
