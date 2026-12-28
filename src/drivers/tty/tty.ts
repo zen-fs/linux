@@ -43,7 +43,7 @@ export const tty_class = new Class('tty', { dev_node: (): DevNode => ({ mode: 0o
  * One of a terminal's ioctls. Like {@link DeviceIoctl} except that the terminal has already been
  * worked out from the device file, redirect and all, so a driver never sees a minor.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// oxlint-disable-next-line typescript/no-explicit-any
 export type TTYIoctl = (context: DeviceIoctlContext, tty: TTY, ...args: any[]) => any;
 
 /**

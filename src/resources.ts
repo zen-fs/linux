@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-/* eslint-disable @typescript-eslint/no-duplicate-enum-values */
+/* oxlint-disable typescript/no-duplicate-enum-values */
 export enum IoResourceFlag {
 	/*
 	 * IO resources have these defined flags.

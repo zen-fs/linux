@@ -1,4 +1,4 @@
-/* eslint-disable no-debugger */
+/* oxlint-disable no-debugger */
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { Syscalls } from '@zenfs/linux/uapi/abi';
 import { Errno, withErrno } from 'kerium';

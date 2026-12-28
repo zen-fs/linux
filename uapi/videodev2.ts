@@ -15,7 +15,7 @@ export const VIDEO_MAX_FRAME = 32;
 
 /** A pixel format, i.e. `fourcc` */
 export function fourcc(code: string): number {
-	return [...code].reduce((format, character, i) => format + character.charCodeAt(0) * 2 ** (i * 8), 0);
+	return Array.from(code).reduce((format, character, i) => format + character.charCodeAt(0) * 2 ** (i * 8), 0);
 }
 
 /** `V4L2_PIX_FMT_*`, where the names of the ones with colors are the order of the bytes in memory */

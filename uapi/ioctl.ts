@@ -89,7 +89,7 @@ export interface IoctlPointers {
 /**
  * How a command's argument and answer are encoded.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// oxlint-disable-next-line typescript/no-explicit-any
 export interface IoctlLayout<Argument = any, Answer = any> {
 	/** How many bytes of memory the command covers, when that is not what its number says */
 	size?: number;

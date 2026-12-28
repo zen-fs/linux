@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-/* eslint-disable @typescript-eslint/only-throw-error */
+/* oxlint-disable typescript/only-throw-error */
 import { fs, type FSContext } from '@zenfs/core';
 import { O_RDONLY, X_OK } from '@zenfs/core/constants';
 import * as xattr from '@zenfs/core/vfs/xattr';

@@ -26,7 +26,7 @@ import { is_octal, is_text, register_filesystem, single_filesystem } from './fil
  * That one is released when it hasn't been used for a few seconds, and opened again by the next call.
  * Whatever a driver keeps with it is lost then, such as interfaces that were claimed or input that wasn't read.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// oxlint-disable-next-line typescript/no-explicit-any
 export interface DeviceFile<PrivateData = any> {
 	/** The path of the file, relative to the root of the file system it is on */
 	readonly path: string;
@@ -54,7 +54,7 @@ export interface DeviceIoctlContext extends IoctlContext {
 	readonly process?: Process;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// oxlint-disable-next-line typescript/no-explicit-any
 export type DeviceIoctl<PrivateData = any> = (context: DeviceIoctlContext, file: DeviceFile<PrivateData>, ...args: any[]) => any;
 
 /** Memory of a program that is mapped to a device, i.e. `struct vm_area_struct` */
@@ -75,7 +75,7 @@ export interface DeviceMapping {
  * With `nowait` set the caller can't wait for one, i.e. `IOCB_NOWAIT`:
  * the operation has to finish right away, or throw `ENOTSUP` before it has done anything.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// oxlint-disable-next-line typescript/no-explicit-any
 export interface FileOperations<PrivateData = any> {
 	/** The file isn't released if this fails */
 	open?: (file: DeviceFile<PrivateData>) => void | Promise<void>;

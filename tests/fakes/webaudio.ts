@@ -59,7 +59,7 @@ export class FakeAudio extends EventTarget {
 
 	/** Take the place of the real thing */
 	public install(mediaDevices: boolean = true): void {
-		// eslint-disable-next-line @typescript-eslint/no-this-alias
+		// oxlint-disable-next-line typescript/no-this-alias
 		const audio = this;
 
 		class AudioContext extends FakeContext {

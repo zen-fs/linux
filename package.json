@@ -39,7 +39,7 @@
 	"scripts": {
 		"format": "prettier --write .",
 		"format:check": "prettier --check .",
-		"lint": "eslint src uapi",
+		"lint": "oxlint src uapi",
 		"build": "tsc -b",
 		"test": "npx zenfs-test -abcf",
 		"test:browser": "node tests/browser/run.ts",
@@ -47,13 +47,14 @@
 		"prepublishOnly": "npm run build"
 	},
 	"devDependencies": {
-		"@zenfs/devel": "^2.0.1",
+		"@zenfs/devel": "^3.0.0",
 		"assert": "^2.1.0",
 		"esbuild": "^0.28.2",
-		"eslint": "^10.1.0",
+		"oxlint": "^1.100.0",
+		"oxlint-tsgolint": "^7.1.2000",
 		"prettier": "^3.2.5",
-		"typedoc": "^0.28.18",
-		"typescript": "^6.0.0"
+		"typedoc": "npm:typedoc-ts7@0.28.22",
+		"typescript": "^7.1.2"
 	},
 	"peerDependencies": {
 		"@types/node": "^26.0.0",

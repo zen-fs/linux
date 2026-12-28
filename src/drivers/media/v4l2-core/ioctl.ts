@@ -10,7 +10,7 @@ import type { FrameSize, PixelFormat, VideoDevice, VideoFile } from './dev.js';
 
 type Fields<T> = Partial<Omit<T, 'constructor'>>;
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// oxlint-disable-next-line typescript/no-explicit-any
 type VideoIoctlHandler = (device: VideoDevice, argument: any, file: DeviceFile<VideoFile>, context: DeviceIoctlContext) => unknown;
 
 /** The device of a file that something is done with @throws ENODEV when it is gone */

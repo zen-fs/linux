@@ -27,7 +27,7 @@ export interface FileLocation {
  * The synchronous methods fail with EAGAIN while the driver is still opening the file.
  */
 export class OpenDeviceFile implements DeviceFile {
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	// oxlint-disable-next-line typescript/no-explicit-any
 	public private_data: any;
 
 	/** Set while the driver is opening the file */

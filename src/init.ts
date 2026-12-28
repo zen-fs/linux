@@ -88,7 +88,7 @@ function known_param(param: string, val?: string): boolean {
 			return true;
 		case 'loglevel': {
 			const level = Number(val);
-			// eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison
+			// oxlint-disable-next-line typescript/no-unsafe-enum-comparison
 			if (!Number.isInteger(level) || level < Level.EMERG || level > Level.DEBUG) {
 				warn(`Malformed early option 'loglevel'`);
 				return true;
@@ -185,7 +185,7 @@ function panic(message: string): never {
 }
 
 /** Colors the host console can't render when it isn't a terminal */
-// eslint-disable-next-line no-control-regex
+// oxlint-disable-next-line no-control-regex
 const ansi = /\x1b\[[0-9;]*m/g;
 
 /** Messages logged before there was a console to put them on, i.e. what the printk ring buffer holds */

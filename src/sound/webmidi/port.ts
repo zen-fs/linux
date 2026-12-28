@@ -77,7 +77,9 @@ export class InputOps extends PortOps<MIDIInput> {
 			return;
 		}
 
-		this.listener = ({ data }) => void (data && substream.receive(data));
+		this.listener = ({ data }) => {
+			if (data) substream.receive(data);
+		};
 		this.port.addEventListener('midimessage', this.listener);
 	}
 }

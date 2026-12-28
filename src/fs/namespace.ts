@@ -174,6 +174,7 @@ export class MountNamespace {
 
 	/** The mount that a file is on @param path from the root of the namespace */
 	public mount_of(path: string): Mount {
+		// oxlint-disable-next-line typescript/no-meaningless-void-operator
 		void this.mounts;
 		return this.walk(path);
 	}

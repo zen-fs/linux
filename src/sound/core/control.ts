@@ -114,7 +114,7 @@ function find_element({ card }: ControlFile, id: asound.CtlElemId): SoundElement
 	return element;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// oxlint-disable-next-line typescript/no-explicit-any
 export type ControlIoctl = (control: ControlFile, argument: any) => unknown;
 
 const control_ioctls: Record<number, DeviceIoctl<ControlFile>> = {};

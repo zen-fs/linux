@@ -9,6 +9,7 @@ tmp
 !.github
 !.gitattributes
 !.gitignore
+!.oxlintrc.json
 !.prettierignore
 !.prettierrc
 *.tsbuildinfo

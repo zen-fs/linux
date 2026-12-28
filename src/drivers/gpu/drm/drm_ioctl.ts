@@ -32,7 +32,7 @@ export interface DrmIoctl {
 	/** {@link DrmIoctlFlag} */
 	readonly flags: number;
 	/** @returns the structure for the program, or nothing to leave it as it is */
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	// oxlint-disable-next-line typescript/no-explicit-any
 	run(this: void, file: DrmFile<any>, argument: any, context: DrmIoctlContext): unknown;
 }
 
