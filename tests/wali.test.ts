@@ -238,6 +238,62 @@ suite('Syscalls', () => {
 		assert.equal(new DataView(memory.buffer, memory.byteOffset).getInt32(header + 4, true), 7);
 	});
 
+	test('vectors at an offset', async () => {
+		const [path, vector, text, received] = [512, 600, 700, 800];
+		const data = memory_with({ [path]: '/vectors', [text]: 'abcdef' });
+		new Uint32Array(data.buffer, vector, 8).set([text, 2, text + 2, 4, received, 3, received + 10, 10]);
+		const { results, memory } = await run(
+			[
+				{ name: 'SYS_open', args: [path, 0o102, 0o644] },
+				{ name: 'SYS_pwritev', args: [opened, vector, 2, 2n, 0n] },
+				{ name: 'SYS_preadv', args: [opened, vector + 16, 2, 3n, 0n] },
+				{ name: 'SYS_lseek', args: [opened, 0n, 1] },
+				{ name: 'SYS_preadv', args: [opened, vector, 2, -1n, 0n] },
+				{ name: 'SYS_pwritev', args: [99, vector, 2, -1n, 0n] },
+				{ name: 'SYS_pipe', args: [900] },
+				{ name: 'SYS_preadv', args: [opened + 1, vector, 2, 0n, 0n] },
+				{ name: 'SYS_pwritev', args: [opened + 2, vector, 2, 0n, 0n] },
+			],
+			data
+		);
+		assert.deepEqual(results, [opened, 6, 5, 0, -Errno.EINVAL, -Errno.EBADF, 0, -Errno.ESPIPE, -Errno.ESPIPE]);
+		assert.equal(fs.readFileSync('/vectors', 'utf8'), '\0\0abcdef');
+		assert.equal(decodeUTF8(memory.subarray(received, received + 3)), 'bcd');
+		assert.equal(decodeUTF8(memory.subarray(received + 10, received + 12)), 'ef');
+	});
+
+	test('sending a file', async () => {
+		const contents = new Uint8Array(3 * 1024 * 1024).map((_, i) => i % 251);
+		fs.writeFileSync('/sent', contents);
+		const [from, to, offset, received] = [512, 530, 600, 800];
+		const { results, memory } = await run(
+			[
+				{ name: 'SYS_open', args: [from, O_RDONLY, 0] },
+				{ name: 'SYS_open', args: [to, 0o102, 0o644] },
+				{ name: 'SYS_sendfile', args: [opened + 1, opened, 0, 0x7fffffff] },
+				{ name: 'SYS_sendfile', args: [opened + 1, opened, 0, 10] },
+				{ name: 'SYS_lseek', args: [opened, 0n, 1] },
+				{ name: 'SYS_pipe', args: [900] },
+				{ name: 'SYS_sendfile', args: [opened + 3, opened, offset, 4] },
+				{ name: 'SYS_read', args: [opened + 2, received, 10] },
+				{ name: 'SYS_sendfile', args: [opened + 1, opened + 2, 0, 4] },
+				{ name: 'SYS_sendfile', args: [opened + 1, opened + 2, offset, 4] },
+				{ name: 'SYS_sendfile', args: [opened, opened + 1, 0, 4] },
+				{ name: 'SYS_open', args: [to, 0o2001, 0] },
+				{ name: 'SYS_sendfile', args: [opened + 4, opened, 0, 4] },
+				{ name: 'SYS_sendfile', args: [opened + 1, opened + 4, 0, 4] },
+			],
+			memory_with({ [from]: '/sent', [to]: '/sent_copy', [offset]: '\x05' })
+		);
+		assert.deepEqual(results, [
+			...[opened, opened + 1, contents.length, 0, contents.length, 0, 4, 4],
+			...[-Errno.EINVAL, -Errno.ESPIPE, -Errno.EBADF, opened + 4, -Errno.EINVAL, -Errno.EBADF],
+		]);
+		assert.deepEqual(new Uint8Array(fs.readFileSync('/sent_copy')), contents);
+		assert.deepEqual([...memory.subarray(received, received + 4)], [5, 6, 7, 8]);
+		assert.equal(memory[offset], 9);
+	});
+
 	test('interrupting', async () => {
 		const data = new Uint8Array(1024);
 		new Uint32Array(data.buffer)[scratch / 4] = 5; // the handler of a struct k_sigaction
@@ -339,7 +395,7 @@ suite('Processes', () => {
 		assert.equal(await syscall(proc, 'mount', '', '/cgroup', 'cgroup2', 0, ''), 0);
 		assert.deepEqual(await run_part('clone'), [
 			...['thread -22', 'small -22', 'child has its id 1', 'status 256', 'parent has it too 1', 'descriptor 3'],
-			...['not found -10', 'found 1', 'waited 1', '0::/cloned', 'done 0'],
+			...['not found -10', 'found 1', 'waited 1', 'vfork waited 1', 'vfork status 768', '0::/cloned', 'done 0'],
 		]);
 	});
 

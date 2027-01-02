@@ -137,7 +137,7 @@ export class CallStack {
 	}
 
 	/** Make a copy of the process @param name which syscall to do that with */
-	public fork(name: 'SYS_fork' | 'SYS_clone' | 'SYS_clone3', args: readonly unknown[] = []): bigint {
+	public fork(name: 'SYS_fork' | 'SYS_vfork' | 'SYS_clone' | 'SYS_clone3', args: readonly unknown[] = []): bigint {
 		if (this.is_resuming) return this.resumed() as bigint;
 
 		// The handler was called from outside of the program, which can't be put back on the stack of another process

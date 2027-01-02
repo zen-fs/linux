@@ -13,6 +13,7 @@ WALI(SYS_read) i64 read(int fd, void *data, int length);
 WALI(SYS_close) i64 close(int fd);
 WALI(SYS_pipe) i64 pipe(int *fds);
 WALI(SYS_fork) i64 fork(void);
+WALI(SYS_vfork) i64 wait_fork(void);
 WALI(SYS_clone) i64 clone(unsigned flags, void *stack, int *parent_tid, int *child_tid, void *tls);
 WALI(SYS_clone3) i64 clone3(const void *args, int size);
 WALI(SYS_open) i64 open(const char *path, int flags, int mode);
@@ -280,6 +281,11 @@ static void test_clone(void) {
 		exit_group(0);
 	}
 	print("waited", wait4(pid, &status, WNOHANG, 0) == pid);
+
+	pid = wait_fork();
+	if (!pid) exit_group(3);
+	print("vfork waited", wait4(pid, &status, WNOHANG, 0) == pid);
+	print("vfork status", status);
 
 	mkdir("/cgroup/cloned", 0755);
 	args = (struct clone_args){CLONE_INTO_CGROUP};

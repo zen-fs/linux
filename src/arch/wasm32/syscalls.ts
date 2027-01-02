@@ -5,8 +5,8 @@
  *
  * Structures are laid out like on x86-64, except for the size of the pointers in them.
  */
-import { O_APPEND } from '@zenfs/core/constants';
-import { isFIFO, isFile, isSymbolicLink } from '@zenfs/core/internal/inode';
+import { O_APPEND, O_RDWR, O_WRONLY } from '@zenfs/core/constants';
+import { isDirectory, isFIFO, isFile, isSymbolicLink } from '@zenfs/core/internal/inode';
 import { isAbsolute } from '@zenfs/core/path';
 import type { Handle } from '@zenfs/core/vfs/file';
 import { cap_task_prctl } from '../../capability.js';
@@ -52,7 +52,7 @@ import { setgid, setgroups, setregid, setresgid, setresuid, setreuid, setuid } f
 import { decode_dev } from '../../device.js';
 import { EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI } from '../../fs/devtmpfs.js';
 import { epoll_wait } from '../../fs/eventpoll.js';
-import { fget, fget_raw } from '../../fs/file.js';
+import { DeviceHandle, fget, fget_raw } from '../../fs/file.js';
 import { AnsweredError } from '../../fs/ioctl.js';
 import { KernelFS } from '../../fs/kernfs.js';
 import type { MountNamespace } from '../../fs/namespace.js';
@@ -153,8 +153,11 @@ class Sysinfo extends struct('sysinfo', {
 	mem_unit: t.uint32,
 }) {}
 
-/** How much one call of `copy_file_range` copies at most, in bytes */
+/** How much is copied between files at once, in bytes */
 const copy_size = 1024 * 1024;
+
+/** How much one call of `sendfile` copies at most, in bytes, i.e. `MAX_RW_COUNT` */
+const max_count = 0x7ffff000;
 
 class Itimerval extends struct('itimerval', { interval: Timeval, value: Timeval }) {}
 
@@ -424,6 +427,40 @@ async function copy_file_range(
 	add_offset(memory, from_offset, written);
 	add_offset(memory, to_offset, written);
 	return written;
+}
+
+/** Copy from a file that has positions to anything, i.e. `do_sendfile` */
+async function sendfile(proc: Process, to: number, from: number, offset: number, length: number): Promise<number> {
+	const memory = memory_of(proc);
+	const source = fget(proc.context, from);
+	if (source.flag & O_WRONLY) throw withErrno('EBADF');
+	const is_stream = source instanceof DeviceHandle && source.file.ops.stream;
+	if (offset && is_stream) throw withErrno('ESPIPE');
+	const start = offset ? copy_offset(memory, offset) : source.position;
+	if (start < 0) throw withErrno('EINVAL');
+
+	const target = fget(proc.context, to);
+	if (!(target.flag & (O_WRONLY | O_RDWR))) throw withErrno('EBADF');
+	if (is_stream || isDirectory(source.inode) || target.flag & O_APPEND) throw withErrno('EINVAL');
+
+	const count = Math.min(length >>> 0, max_count);
+	const buffer = new Uint8Array(Math.min(count, copy_size));
+	let sent = 0;
+	try {
+		while (sent < count) {
+			const got = await ksys_read(proc, from, buffer.subarray(0, count - sent), start + sent);
+			if (!got) break;
+			const written = await write(proc, to, buffer.subarray(0, got));
+			sent += written;
+			if (written < got) break;
+		}
+	} catch (error) {
+		if (!sent) throw error;
+	}
+
+	if (offset) add_offset(memory, offset, sent);
+	else source.position = start + sent;
+	return sent;
 }
 
 /** Read the value of a socket option, along with what it points to */
@@ -699,6 +736,14 @@ function strings_of(memory: ProcessMemory, pointer: number): string[] {
 	}
 }
 
+async function readv(proc: Process, fd: number, pointer: number, count: number, position: number): Promise<number> {
+	const buffers = iovecs(memory_of(proc), pointer, count);
+	const data = new Uint8Array(total_length(buffers));
+	const length = await ksys_read(proc, fd, data, position);
+	scatter(buffers, data.subarray(0, length));
+	return length;
+}
+
 /** Write for a program that didn't ask for errors about nothing reading it, i.e. what `pipe_write` does */
 async function write(proc: Process, fd: number, data: Uint8Array): Promise<number> {
 	try {
@@ -856,12 +901,11 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		if (offset < 0) throw withErrno('EINVAL');
 		return ksys_read(proc, fd, memory_of(proc).range(pointer, count), offset);
 	},
-	async SYS_readv(proc, fd, pointer, count) {
-		const buffers = iovecs(memory_of(proc), pointer, count);
-		const data = new Uint8Array(total_length(buffers));
-		const length = await ksys_read(proc, fd, data, -1);
-		scatter(buffers, data.subarray(0, length));
-		return length;
+	SYS_readv: (proc, fd, pointer, count) => readv(proc, fd, pointer, count, -1),
+	SYS_preadv(proc, fd, pointer, count, offset) {
+		fget(proc.context, fd);
+		if (offset < 0) throw withErrno('EINVAL');
+		return readv(proc, fd, pointer, count, offset);
 	},
 	SYS_write: (proc, fd, pointer, count) => write(proc, fd, memory_of(proc).read(pointer, count)),
 	SYS_pwrite64: (proc, fd, pointer, count, offset) => {
@@ -869,6 +913,11 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		return ksys(proc, 'write', fd, memory_of(proc).read(pointer, count), offset);
 	},
 	SYS_writev: (proc, fd, pointer, count) => write(proc, fd, gather(iovecs(memory_of(proc), pointer, count))),
+	SYS_pwritev(proc, fd, pointer, count, offset) {
+		fget(proc.context, fd);
+		if (offset < 0) throw withErrno('EINVAL');
+		return ksys(proc, 'write', fd, gather(iovecs(memory_of(proc), pointer, count)), offset);
+	},
 	SYS_lseek: (proc, fd, offset, whence) => ksys(proc, 'lseek', fd, offset, whence),
 	SYS_truncate: (proc, path, length) => ksys(proc, 'truncate', path_of(proc, path), length),
 	SYS_ftruncate: (proc, fd, length) => ksys(proc, 'ftruncate', fd, length),
@@ -881,6 +930,7 @@ const handlers: Record<string, (proc: Process, ...args: number[]) => ReturnType<
 		return 0;
 	},
 	SYS_copy_file_range: copy_file_range,
+	SYS_sendfile: sendfile,
 	SYS_sync: proc => ksys(proc, 'sync'),
 	SYS_syncfs: (proc, fd) => ksys(proc, 'syncfs', fd),
 	SYS_dup: (proc, fd) => ksys(proc, 'dup', fd),
@@ -1521,6 +1571,7 @@ export const wasm32_syscalls: SyscallTable = new Map<string, SyscallHandler<neve
 		([name, handler]) => [name, (proc: Process, ...args: (number | bigint)[]) => handler(proc, ...args.map(narrow))] as const
 	),
 	['SYS_fork', async (proc: Process, state: ProgramState) => (await clone(proc, state)).pid],
+	['SYS_vfork', async (proc: Process, state: ProgramState) => (await clone(proc, state, { flags: CloneFlag.SharedMemory | CloneFlag.Wait })).pid],
 	['SYS_clone', sys_clone],
 	['SYS_clone3', sys_clone3],
 	/** Go back to what was blocked before a handler, i.e. `rt_sigreturn` */

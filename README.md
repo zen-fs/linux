@@ -73,7 +73,7 @@ Memory can be mapped with `mmap`, but only anonymously, as a private copy of a f
 `fork`, `setjmp` and `longjmp` need the program to be built with Binaryen's [Asyncify](https://github.com/WebAssembly/binaryen/blob/main/src/passes/Asyncify.cpp), which can be done to one that is already compiled:
 
 ```sh
-wasm-opt program.wasm --asyncify --pass-arg=asyncify-imports@wali.SYS_fork,wali.SYS_clone,wali.SYS_clone3,wali.setjmp,wali.sigsetjmp -o program
+wasm-opt program.wasm --asyncify --pass-arg=asyncify-imports@wali.SYS_fork,wali.SYS_vfork,wali.SYS_clone,wali.SYS_clone3,wali.setjmp,wali.sigsetjmp -o program
 ```
 
 `clone` and `clone3` make processes with their own copy of the memory, so they can't be used for threads.
